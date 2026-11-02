@@ -742,6 +742,7 @@ class NzbQueue:
 
         # Save bookkeeping in case of crash
         if file_done and (post_done or nzo.next_save is None or time.time() > nzo.next_save):
+            sabnzbd.Assembler.wait_for_writes(nzf)
             nzo.save_to_disk()
             sabnzbd.BPSMeter.save()
             if nzo.save_timeout is None:
