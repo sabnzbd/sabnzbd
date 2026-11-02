@@ -27,7 +27,15 @@ import pytest
 
 import sabnzbd
 import sabnzbd.cfg as cfg
-from sabnzbd.constants import DEF_COMPLETE_DIR, DEF_DOWNLOAD_DIR
+from sabnzbd.articlecache import ArticleCache
+from sabnzbd.constants import (
+    DEF_COMPLETE_DIR,
+    DEF_DOWNLOAD_DIR,
+    MEBI,
+    WRITE_BEHIND_MAX_MEMORY,
+    WRITE_BEHIND_MIN_MEMORY,
+    WRITE_BEHIND_THREADS,
+)
 
 
 class TestValidators:
@@ -184,3 +192,22 @@ class TestValidators:
         with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror):
             assert not cfg.validate_host("0.0.0.0.")[1]  # Trailing dot
             assert not cfg.validate_host("kajkdjflkjasd")[1]  # does not resolve
+
+
+class TestCacheLimit:
+    @pytest.mark.parametrize(
+        "cache_limit, expected",
+        [("100M", 100 * MEBI), ("0", WRITE_BEHIND_MIN_MEMORY), ("2G", WRITE_BEHIND_MAX_MEMORY)],
+    )
+    def test_changing_the_cache_limit_resizes_write_behind(self, cache_limit, expected):
+        with mock.patch("sabnzbd.articlecache.get_memory", return_value=0):
+            article_cache = ArticleCache()
+        with (
+            mock.patch.object(sabnzbd, "__INITIALIZED__", True),
+            mock.patch.object(sabnzbd, "ArticleCache", article_cache, create=True),
+            mock.patch.object(sabnzbd, "Assembler", create=True),
+            mock.patch.object(cfg.cache_limit, "get", return_value=cache_limit),
+            mock.patch("sabnzbd.misc.sabctools.set_write_behind") as set_write_behind,
+        ):
+            cfg.new_limit()
+        set_write_behind.assert_called_once_with(WRITE_BEHIND_THREADS, expected)
