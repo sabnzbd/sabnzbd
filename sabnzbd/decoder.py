@@ -137,6 +137,11 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
         else:
             logging.error(T("Disk error on creating file %s"), error.filename)
         logging.info("Traceback: ", exc_info=True)
+        # Earlier streamed writes may have failed too, and the handle refuses every later write
+        try:
+            sabnzbd.Assembler.flush_writer(article.nzf)
+        except (OSError, ValueError):
+            pass
         sabnzbd.Downloader.pause()
         article.allow_new_fetcher()
         return
@@ -190,7 +195,7 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
     elif article_success and not nzo.precheck:
         # The decoder streamed it straight to the file. A failed article is not on disk,
         # so a retry of the job fetches it again; the assembler skips it as failed.
-        article.on_disk = True
+        article.nzf.streamed_to_disk(article)
 
     sabnzbd.NzbQueue.register_article(article, article_success)
 

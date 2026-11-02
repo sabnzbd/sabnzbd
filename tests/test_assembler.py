@@ -19,6 +19,8 @@
 tests.test_assembler - Testing functions in assembler.py
 """
 
+import errno
+import gc
 import os
 import threading
 import weakref
@@ -32,7 +34,7 @@ import rars
 import sabctools
 
 import sabnzbd
-from sabnzbd.assembler import Assembler, check_encrypted_and_unwanted_files
+from sabnzbd.assembler import Assembler, AssemblerTask, check_encrypted_and_unwanted_files
 from sabnzbd.constants import ASSEMBLER_MAX_IDLE_WRITERS, GIGI, Status
 from sabnzbd.filesystem import Diskspace
 from sabnzbd.misc import pp_to_opts
@@ -376,6 +378,16 @@ class TestAssembler:
         writer.write(b"world", 5)
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         self._assert_expected_content(self.nzf, expected)
+
+    def test_a_finished_file_is_flushed_before_it_is_assembled(self, assembler):
+        self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
+        assembled_at_flush = []
+        with mock.patch.object(
+            sabnzbd.Assembler, "flush_writer", side_effect=lambda nzf: assembled_at_flush.append(nzf.assembled)
+        ):
+            Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        assert assembled_at_flush == [False]
+        assert self.nzf.assembled
 
     def test_no_stream_until_file_size_is_known(self, assembler, streaming):
         _data, expected = self._make_request(
@@ -1046,6 +1058,40 @@ class TestWriterCache:
         assert writer.closed is True
         assert nzf.nzf_id not in assembler.writers
 
+    def test_close_writer_keeps_the_handle_until_its_writes_land(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "closing")
+        writer = mock.Mock()
+        assembler.writers[nzf.nzf_id] = writer
+        reopened = []
+        writer.close.side_effect = lambda: reopened.append(assembler.get_writer(nzf))
+
+        assembler.close_writer(nzf)
+
+        assert reopened == [writer]
+        assert nzf.nzf_id not in assembler.writers
+
+    def test_close_all_writers_keeps_the_handles_until_their_writes_land(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "shutdown")
+        writer = mock.Mock()
+        assembler.writers[nzf.nzf_id] = writer
+        reopened = []
+        writer.close.side_effect = lambda: reopened.append(assembler.get_writer(nzf))
+
+        assembler.close_all_writers()
+
+        assert reopened == [writer]
+        assert not assembler.writers
+
+    def test_a_collected_handle_lets_its_file_go(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "collected")
+        writer = assembler.get_writer(nzf)
+        nzf_ref = weakref.ref(nzf)
+        assembler.recent_writers.clear()
+        del writer, nzf
+        gc.collect()
+
+        assert nzf_ref() is None
+
     def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
         assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
 
@@ -1130,6 +1176,97 @@ class TestWriterCache:
         # The assembler still gets one
         assert assembler.get_writer(self.make_nzf(tmp_path, "assembled")) is not None
 
+    def open_failing_writer(self, assembler, tmp_path, name):
+        """A handle whose streamed writes failed, opened for a file"""
+        nzf = self.make_nzf(tmp_path, name)
+        writer = mock.Mock()
+        writer.flush.side_effect = OSError(errno.EIO, "Input/output error", nzf.filepath)
+        writer.failed_ranges.return_value = [(150, 100)]
+        with mock.patch("sabnzbd.assembler.sabctools.FileWriter", return_value=writer):
+            assert assembler.get_writer(nzf) is writer
+        return nzf, writer
+
+    def test_drain_writers_marks_the_articles_of_failed_writes(self, assembler, tmp_path):
+        failed, failed_writer = self.open_failing_writer(assembler, tmp_path, "failed")
+        fine = self.make_nzf(tmp_path, "fine")
+        fine_writer = assembler.get_writer(fine)
+
+        assembler.drain_writers()
+
+        failed.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert not fine.forget_failed_writes.called
+        assert not failed_writer.close.called and not fine_writer.closed
+
+    @pytest.mark.parametrize("recorded_by", ["drain_writers", "flush_writer"])
+    def test_a_handle_whose_writes_failed_is_replaced_once_they_are_recorded(self, assembler, tmp_path, recorded_by):
+        nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        if recorded_by == "drain_writers":
+            assembler.drain_writers()
+        else:
+            with pytest.raises(OSError):
+                assembler.flush_writer(nzf)
+
+        # Left open for a write another thread may still be making through it
+        assert not writer.close.called
+        assert assembler.get_writer(nzf) is not writer
+
+    def test_flush_writer_leaves_reporting_the_failure_to_its_caller(self, assembler, tmp_path, caplog):
+        nzf, _ = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        with pytest.raises(OSError):
+            assembler.flush_writer(nzf)
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert not any("Disk error" in record.getMessage() for record in caplog.records)
+
+    def test_waiting_for_the_writes_of_a_file_keeps_a_failed_handle_for_assembling_to_raise(self, assembler, tmp_path):
+        nzf, _ = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        assembler.wait_for_writes(nzf)
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        with pytest.raises(OSError):
+            assembler.flush_writer(nzf)
+
+    def test_waiting_for_the_writes_of_a_file_without_a_handle(self, assembler, tmp_path):
+        assembler.wait_for_writes(self.make_nzf(tmp_path, "never_opened"))
+
+    def test_closing_a_handle_records_its_failed_writes(self, assembler, tmp_path):
+        nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        assembler.close_writer(nzf)
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert writer.close.called
+
+    def test_a_failed_write_is_reported_once(self, assembler, tmp_path, caplog):
+        nzf, _ = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        assembler.drain_writers()
+        assembler.drain_writers()
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert sum("Disk error" in record.getMessage() for record in caplog.records) == 1
+
+    def test_close_all_writers_marks_the_articles_of_failed_writes(self, assembler, tmp_path):
+        nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        assembler.close_all_writers()
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert writer.close.called
+
+    def test_close_all_writers_leaves_a_writer_to_drain_while_flushing_it(self, assembler, tmp_path):
+        nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
+        registered = []
+        writer.flush.side_effect = lambda: registered.append(nzf.nzf_id in assembler.writers)
+
+        assembler.close_all_writers()
+
+        assert registered == [True]
+        assert not assembler.writers
+
     def test_close_all_writers(self, assembler, tmp_path):
         files = [self.make_nzf(tmp_path, "shutdown%d" % index) for index in range(5)]
         writers = [assembler.get_writer(nzf) for nzf in files]
@@ -1197,6 +1334,41 @@ class TestWriterCache:
         assert not os.path.exists(nzf.filepath)
         # The assembler still writes what is left of it
         assert assembler.get_writer(nzf) is not None
+
+    @pytest.mark.parametrize("name", ["streamed.rar", "streamed.par2"])
+    @pytest.mark.parametrize("flush_fails", [True, False])
+    def test_a_file_whose_flush_failed_is_not_finished(self, assembler, tmp_path, name, flush_fails):
+        nzf = self.make_nzf(tmp_path, name)
+        open(nzf.filepath, "wb").close()
+        nzf.prepare_filepath.return_value = nzf.filepath
+        writer = mock.Mock()
+        if flush_fails:
+            writer.flush.side_effect = OSError(errno.EIO, "Input/output error", nzf.filepath)
+        writer.failed_ranges.return_value = [(150, 100), (400, 50)]
+        assembler.writers[nzf.nzf_id] = writer
+        nzo = mock.Mock(pp_or_finished=False)
+
+        with (
+            mock.patch.object(Assembler, "assemble", side_effect=lambda nzo, nzf, *args: assembler.flush_writer(nzf)),
+            mock.patch.object(Assembler, "check_encrypted_and_unwanted") as check_encrypted_and_unwanted,
+            mock.patch.object(assembler, "diskspace_check"),
+            mock.patch("sabnzbd.assembler.rars.is_rarfile", return_value=name.endswith(".rar")),
+            mock.patch("sabnzbd.assembler.par2file.is_par2_file", return_value=name.endswith(".par2")),
+            mock.patch.object(sabnzbd, "Downloader", create=True) as downloader,
+        ):
+            downloader.paused = False
+            assembler.queue.put(AssemblerTask(nzo, nzf, True, False, True))
+            assembler.stop()
+            assembler.run()
+
+        assert writer.close.called is not flush_fails
+        assert downloader.pause.called is flush_fails
+        assert nzf.forget_failed_writes.called is flush_fails
+        assert nzf.remove_admin.called is not flush_fails
+        assert nzo.add_to_direct_unpacker.called is (not flush_fails and name.endswith(".rar"))
+        # The checks still run on what was written
+        assert check_encrypted_and_unwanted.called is name.endswith(".rar")
+        assert nzo.handle_par2.called is name.endswith(".par2")
 
     def test_a_deleted_job_gets_no_new_handle(self, assembler, tmp_path):
         nzf = self.make_nzf(tmp_path, "deleted")

@@ -79,7 +79,7 @@ class NzbFile(TryList):
     """Representation of one file consisting of multiple articles"""
 
     # Pre-define attributes to save memory
-    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated")
+    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated", "failed_writes")
 
     def __init__(self, date, subject, raw_article_db, file_bytes, nzo):
         """Setup object"""
@@ -87,6 +87,8 @@ class NzbFile(TryList):
         self.lock: threading.RLock = threading.RLock()
         self.file_lock: threading.RLock = threading.RLock()
         self.preallocated: bool = False
+        # Ranges of streamed writes that failed, for articles that finish after they were recorded
+        self.failed_writes: list[tuple[int, int]] = []
 
         self.date: datetime.datetime = date
         self.type: Optional[str] = None
@@ -370,6 +372,42 @@ class NzbFile(TryList):
                 break
         return bytes_ready <= 0
 
+    def forget_failed_writes(self, ranges: list[tuple[int, int]]) -> None:
+        """Mark every article overlapping a failed streamed write as not on disk, without a crc32"""
+        missing = 0
+        with self.lock:
+            self.failed_writes.extend(ranges)
+            for article in self.decodetable:
+                if not article.on_disk or not article.data_size:
+                    continue
+                begin = article.data_begin
+                end = begin + article.data_size
+                if any(start < end and begin < start + length for start, length in ranges):
+                    article.on_disk = False
+                    article.crc32 = None
+                    missing += article.bytes
+        self.count_missing(missing)
+
+    def streamed_to_disk(self, article: Article) -> None:
+        """Mark an article streamed to the file as on disk, unless a failed write overlapped it"""
+        missing = 0
+        with self.lock:
+            if article.data_size:
+                begin = article.data_begin
+                end = begin + article.data_size
+                if any(start < end and begin < start + length for start, length in self.failed_writes):
+                    article.crc32 = None
+                    missing = article.bytes
+            if not missing:
+                article.on_disk = True
+        self.count_missing(missing)
+
+    def count_missing(self, size: int) -> None:
+        """Count bytes a failed write lost from a non-par2 file as missing from the job"""
+        if size and not self.is_par2:
+            with self.nzo.lock:
+                self.nzo.bytes_missing += size
+
     def sort_key(self) -> tuple[Any, ...]:
         """Comparison function for sorting NZB files.
 
@@ -434,6 +472,7 @@ class NzbFile(TryList):
         self.file_lock = threading.RLock()
         self.assembler_next_index = 0
         self.preallocated = False
+        self.failed_writes = []
         if isinstance(self.articles, list):
             # Converted from list to dict
             self.articles = {x: x for x in self.articles}
