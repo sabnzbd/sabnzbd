@@ -397,6 +397,7 @@ class TestDecodeOnDisk:
         queue = mock.Mock()
         monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
         monkeypatch.setattr(sabnzbd, "ArticleCache", mock.Mock(), raising=False)
+        monkeypatch.setattr(sabnzbd, "Assembler", mock.Mock(), raising=False)
         monkeypatch.setattr(decoder, "search_new_server", mock.Mock(return_value=False))
 
         def stream_and_decode(crc_ok: bool = True, close_writer: bool = False) -> Article:
@@ -431,6 +432,17 @@ class TestDecodeOnDisk:
 
     def test_streamed_crc_error(self, decode_streamed):
         assert decode_streamed(crc_ok=False).on_disk is False
+
+    def test_crc_error_waits_for_its_writes_before_fetching_again(self, decode_streamed, monkeypatch):
+        calls = []
+        assembler = mock.Mock()
+        assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
+        monkeypatch.setattr(sabnzbd, "Assembler", assembler, raising=False)
+        monkeypatch.setattr(
+            decoder, "search_new_server", mock.Mock(side_effect=lambda article: calls.append("refetch"))
+        )
+        decode_streamed(crc_ok=False)
+        assert calls == ["flush", "refetch"]
 
     def test_sink_failed(self, decode_streamed):
         assert decode_streamed(close_writer=True).on_disk is False

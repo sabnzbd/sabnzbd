@@ -90,6 +90,8 @@ class Assembler(Thread):
         self.writers: weakref.WeakValueDictionary[str, sabctools.FileWriter] = weakref.WeakValueDictionary()
         # Keeps the most recently used handles open while nothing else holds them
         self.recent_writers: OrderedDict[str, sabctools.FileWriter] = OrderedDict()
+        # The file of each handle, to mark the articles of its failed writes
+        self.writer_files: dict[str, NzbFile] = {}
 
     def stop(self):
         self.queue.put(AssemblerTask())
@@ -179,6 +181,7 @@ class Assembler(Thread):
 
                 writer = sabctools.FileWriter(nzf.filepath)
                 self.writers[nzf.nzf_id] = writer
+                self.writer_files[nzf.nzf_id] = nzf
 
             self.recent_writers[nzf.nzf_id] = writer
             self.recent_writers.move_to_end(nzf.nzf_id)
@@ -194,6 +197,7 @@ class Assembler(Thread):
         """Close the handle for this file, if one is open"""
         with self.writers_lock:
             self.recent_writers.pop(nzf.nzf_id, None)
+            self.writer_files.pop(nzf.nzf_id, None)
             writer = self.writers.pop(nzf.nzf_id, None)
 
         if writer is not None:
@@ -203,12 +207,50 @@ class Assembler(Thread):
     def close_all_writers(self) -> None:
         """Release every open handle, on shutdown"""
         with self.writers_lock:
-            writers = list(self.writers.values())
+            writers = [(writer, self.writer_files.get(nzf_id)) for nzf_id, writer in self.writers.items()]
+
+        for writer, nzf in writers:
+            self.record_failed_writes(writer, nzf)
+
+        with self.writers_lock:
             self.recent_writers.clear()
+            self.writer_files.clear()
             self.writers.clear()
 
-        for writer in writers:
+        for writer, _ in writers:
             writer.close()
+
+    def drain_writers(self) -> None:
+        """Wait for the streamed writes of every open file, marking the articles of any that failed as not on disk"""
+        with self.writers_lock:
+            writers = [(writer, self.writer_files.get(nzf_id)) for nzf_id, writer in self.writers.items()]
+
+        for writer, nzf in writers:
+            self.record_failed_writes(writer, nzf)
+
+    @staticmethod
+    def record_failed_writes(writer: sabctools.FileWriter, nzf: Optional[NzbFile]) -> None:
+        """Wait for the streamed writes of a handle, marking the articles of any that failed as not on disk"""
+        try:
+            writer.flush()
+        except OSError:
+            if nzf is not None:
+                logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
+                nzf.forget_failed_writes(writer.failed_ranges())
+        except ValueError:
+            pass
+
+    def flush_writer(self, nzf: NzbFile) -> None:
+        """Wait for the streamed writes of this file, marking the articles of any that failed
+        as not on disk and raising the first failure"""
+        with self.writers_lock:
+            writer = self.writers.get(nzf.nzf_id)
+        if writer is not None:
+            try:
+                writer.flush()
+            except OSError:
+                nzf.forget_failed_writes(writer.failed_ranges())
+                raise
 
     def process(
         self,
@@ -346,6 +388,7 @@ class Assembler(Thread):
                         logging.debug("Prepare filepath failed for file %s in job %s", nzf.filename, nzo.final_name)
                         continue
 
+                    write_failed = False
                     try:
                         logging.debug("Decoding part of %s", filepath)
                         self.assemble(nzo, nzf, file_done, allow_non_contiguous, direct_write)
@@ -357,6 +400,7 @@ class Assembler(Thread):
                     except IOError as err:
                         # If job was deleted/finished or in active post-processing, ignore error
                         if not nzo.pp_or_finished:
+                            write_failed = True
                             if sabnzbd.filesystem.out_of_space(err):
                                 logging.error(T("Disk full! Forcing Pause"))
                             else:
@@ -373,6 +417,7 @@ class Assembler(Thread):
                         if file_done:
                             self.clear_ready_bytes(nzf)
 
+                        if file_done and not write_failed:
                             # Clean-up admin data
                             logging.info("Decoding finished %s", filepath)
                             nzf.remove_admin()
@@ -532,6 +577,9 @@ class Assembler(Thread):
                     if article.data_size and article.data_begin is not None and article.data_begin >= offset:
                         offset = article.data_begin
                     offset += Assembler.write(writer, idx, nzf, article, data, offset)
+
+            if file_done:
+                sabnzbd.Assembler.flush_writer(nzf)
 
             # Lost articles at the end leave the file short of its full size
             if file_done and cfg.direct_write():

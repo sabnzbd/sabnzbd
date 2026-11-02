@@ -471,6 +471,7 @@ def save_state():
     """Save all internal bookkeeping to disk"""
     config.save_config()
     sabnzbd.ArticleCache.flush_articles()
+    sabnzbd.Assembler.drain_writers()
     sabnzbd.NzbQueue.save()
     sabnzbd.BPSMeter.save()
     sabnzbd.DirScanner.save()

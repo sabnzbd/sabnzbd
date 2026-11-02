@@ -105,6 +105,12 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
         return
 
     except BadData as error:
+        # Wait for the article's bad bytes to be written before fetching it again
+        try:
+            sabnzbd.Assembler.flush_writer(article.nzf)
+        except (OSError, ValueError):
+            pass
+
         # Continue to the next one if we found new server
         if search_new_server(article):
             return
