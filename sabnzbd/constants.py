@@ -136,6 +136,11 @@ PAR2_RESERVED_MEMORY = int(512 * MEBI)
 PAR2_MINIMUM_MEMORY = int(32 * MEBI)
 # Shortest time between adding par2 for the failed articles of a file still downloading
 PROSPECTIVE_ADD_INTERVAL = 1.0
+# Threads writing streamed articles to disk in the background
+WRITE_BEHIND_THREADS = 2
+# Their buffers take the article cache's limit, within these bounds
+WRITE_BEHIND_MIN_MEMORY = int(32 * MEBI)
+WRITE_BEHIND_MAX_MEMORY = int(512 * MEBI)
 
 REPAIR_PRIORITY = 3
 FORCE_PRIORITY = 2
