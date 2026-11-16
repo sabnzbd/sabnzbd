@@ -403,6 +403,7 @@ def make_mock_nzo(**overrides) -> mock.Mock:
     nzo.extrapars = {}
     nzo.par2packs = {}
     nzo.par2_sessions = {}
+    nzo.rar_cancellation = None
     nzo.par2_rewritten = set()
     nzo.files = []
     nzo.repair = nzo.unpack = nzo.delete = False

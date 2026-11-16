@@ -21,11 +21,13 @@ tests.test_postproc- Tests of various functions in newspack, among which rar_ren
 
 import functools
 import os
+import random
 import re
 import shutil
 from unittest import mock
 
 import pytest
+import rars
 
 import sabnzbd
 import sabnzbd.config
@@ -37,6 +39,37 @@ from sabnzbd.filesystem import clip_path, globber_full
 from sabnzbd.misc import sort_to_opts
 from sabnzbd.nzb import NzbObject
 from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, create_file, make_mock_nzo
+
+
+class TestRarCheck:
+    PAYLOAD = random.Random(5).randbytes(150000)
+
+    @pytest.fixture
+    def nzo(self, tmp_path):
+        return make_mock_nzo(final_name="show", download_path=str(tmp_path), pp_active=True)
+
+    def write_set(self, directory) -> list[str]:
+        builder = rars.RarBuilder(level=0, volume_size=40000)
+        builder.add_bytes(self.PAYLOAD, "show.mkv")
+        return [os.fspath(path) for path in builder.write(os.path.join(directory, "show.part01.rar"))]
+
+    def test_verifies_an_intact_set(self, tmp_path, nzo):
+        assert postproc.try_rar_check(nzo, self.write_set(tmp_path))
+
+    def test_fails_a_damaged_set(self, tmp_path, nzo):
+        volumes = self.write_set(tmp_path)
+        with open(volumes[2], "r+b") as file:
+            file.seek(20000)
+            file.write(b"corrupt")
+
+        assert not postproc.try_rar_check(nzo, volumes)
+        assert nzo.fail_msg == "RAR files failed to verify"
+
+    def test_cancelled_verification_fails(self, tmp_path, nzo):
+        nzo.rar_cancellation = rars.CancellationToken()
+        nzo.rar_cancellation.cancel()
+
+        assert not postproc.try_rar_check(nzo, self.write_set(tmp_path))
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
@@ -875,7 +908,6 @@ class TestProcessJobMissingArticles:
         mocks["unpacker"].assert_not_called()
 
     def test_missing_articles_without_par2_with_rars_is_left_to_unpack(self):
-        # Unrar can rebuild damaged volumes from REV files
         nzo = self._make_nzo(bytes_missing=1000, extrapars={}, unpack=True)
         mocks = self._process_job(nzo, rars=["test_job.rar"])
         mocks["unpacker"].assert_called_once()
