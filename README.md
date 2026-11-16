@@ -18,7 +18,6 @@ SABnzbd has a few dependencies you'll need before you can get running. If you've
 
 - `python` (Python 3.10 and above, often called `python3`)
 - Python modules listed in `requirements.txt`. Install with `python3 -m pip install -r requirements.txt --no-dependencies`
-- `unrar` (make sure you get the "official" non-free version of unrar)
 
 Optional:
 - `7zz` (7-Zip), to extract 7z archives
