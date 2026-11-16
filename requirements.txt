@@ -20,6 +20,7 @@ guessit==4.5.5
 babelfish==0.6.1
 rebulk==6.0.3
 hachoir==3.4.0
+rars==0.13.4
 
 # starlette/uvicorn
 starlette==1.10.0
