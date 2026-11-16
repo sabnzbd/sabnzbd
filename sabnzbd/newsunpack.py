@@ -1734,7 +1734,7 @@ def parse_sfv(sfv_filename: str) -> dict[str, bytes]:
 
 def add_time_left(perc: float, start_time: Optional[float] = None, time_used: Optional[float] = None) -> str:
     """Calculate time left based on current progress, if it is taking more than 10 seconds"""
-    if not time_used:
+    if time_used is None:
         time_used = time.time() - start_time
     if time_used > 10:
         return " - %s %s" % (format_time_left(int((100 - perc) / (perc / time_used)), short_format=True), T("left"))
