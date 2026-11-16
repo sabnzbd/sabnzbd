@@ -15,7 +15,6 @@ feedparser-sgmllib==2.1.0
 PySocks==1.7.1
 puremagic # Version-less for Python 3.11 and below
 puremagic==2.3.0; python_version > '3.11'
-rarfile==4.5
 guessit==4.5.5
 babelfish==0.6.1
 rebulk==6.0.3
