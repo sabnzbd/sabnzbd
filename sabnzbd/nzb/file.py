@@ -77,6 +77,7 @@ NzbFileSaver = (
     "md5of16k",
     "file_size",
     "write_failed",
+    "part_check",
 )
 
 
@@ -152,6 +153,8 @@ class NzbFile(TryList):
         self.file_size: Optional[int] = None
         # A streamed write was lost, so what the articles say about the file is not trusted
         self.write_failed: bool = False
+        # Whether the yEnc part of each article must match its NZB segment number, None until the first article decides
+        self.part_check: Optional[bool] = None
         self.assembler_next_index: int = 0
 
         # Add first article to decodetable, this way we can check

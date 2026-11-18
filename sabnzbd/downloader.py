@@ -569,6 +569,10 @@ class Downloader(Thread):
 
         # Handle broken articles directly
         if not response or (not response.bytes_decoded and not article.nzf.nzo.precheck):
+            if response and article.nzf.part_check and response.part and response.part != article.partnum:
+                logging.info(
+                    "Article %s is yEnc part %d, not NZB segment %s", article.article, response.part, article.partnum
+                )
             if not article.search_new_server():
                 article.nzf.nzo.increase_bad_articles_counter("missing_articles")
                 sabnzbd.NzbQueue.register_article(article, success=False)

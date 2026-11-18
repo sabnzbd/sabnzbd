@@ -489,13 +489,18 @@ class NewsWrapper:
                         logging.debug("%s@%s: Partial send", self.thrdnum, server.host)
                         self.nntp.write_buffer = command[sent:]
 
-                    block_size = max_end = None
+                    block_size = max_end = part = None
                     if article:
                         # The par2 block size to split the article's CRC at, 0 while no par2 set describes its file
                         block_size = article.nzf.nzo.par2_block_size(article.nzf.filename)
                         # Bounds a streamed body to the file: one whose range ends past it is discarded
                         max_end = article.nzf.file_size
-                    self.decoder.expect(article, self.article_sink(article), block_size=block_size, max_end=max_end)
+                        # The yEnc part the article must carry: another one is discarded
+                        if article.nzf.part_check:
+                            part = article.partnum
+                    self.decoder.expect(
+                        article, self.article_sink(article), block_size=block_size, max_end=max_end, part=part
+                    )
                     self.next_request = None
                 else:
                     # Concurrency limit reached; wait until a response is read to prevent hot looping on EVENT_WRITE
