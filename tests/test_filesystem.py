@@ -1767,6 +1767,7 @@ class TestQueuePickleTypes:
             "art_id": "SABnzbd_article_test",
             "bytes": 1000,
             "lowest_partnum": True,
+            "partnum": 1,
             "decoded": True,
             "data_begin": 0,
             "data_size": 990,
