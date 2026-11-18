@@ -174,7 +174,8 @@ class TestPrecheckResponses:
 class TestRequestBounds:
     @pytest.mark.parametrize("file_size", [1000, None])
     @pytest.mark.parametrize("block_size", [16384, 0])
-    def test_requests_carry_the_file_size_and_block_size(self, monkeypatch, file_size, block_size):
+    @pytest.mark.parametrize("part_check, part", [(True, 7), (False, None), (None, None)])
+    def test_requests_carry_the_bounds(self, monkeypatch, file_size, block_size, part_check, part):
         server = mock.Mock(pipelining_requests=1)
         nw = newswrapper.NewsWrapper(server, 0)
         nw.nntp = mock.Mock(write_buffer=b"")
@@ -187,13 +188,15 @@ class TestRequestBounds:
         article.nzf.nzo.par2_block_size.return_value = block_size
         # None while the file's size is unknown, passed on as is
         article.nzf.file_size = file_size
+        article.nzf.part_check = part_check
+        article.partnum = 7
         nw.next_request = (b"BODY <test@example.invalid>\r\n", article)
         monkeypatch.setattr(newswrapper.NewsWrapper, "prepare_request", mock.Mock(return_value=True))
         monkeypatch.setattr(newswrapper.NewsWrapper, "article_sink", mock.Mock(return_value=None))
 
         nw.write()
 
-        nw.decoder.expect.assert_called_once_with(article, None, block_size=block_size, max_end=file_size)
+        nw.decoder.expect.assert_called_once_with(article, None, block_size=block_size, max_end=file_size, part=part)
         assert real_decoder.pending == (article,)
 
 
