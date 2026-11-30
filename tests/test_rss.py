@@ -36,8 +36,7 @@ import sabnzbd.interface as interface
 from sabnzbd.constants import DEFAULT_PRIORITY, LOW_PRIORITY, HIGH_PRIORITY, FORCE_PRIORITY, PAUSED_PRIORITY
 from sabnzbd.database import HistoryDB
 from sabnzbd.rss import RSSState, ResolvedEntry, RSSReader, RSSRepository
-from tests.test_security import mock_request
-from tests.testhelper import httpserver_handler_data_dir
+from tests.testhelper import httpserver_handler_data_dir, mock_request
 
 
 @pytest.fixture

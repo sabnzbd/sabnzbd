@@ -21,7 +21,6 @@ tests.test_api - Tests for API functions
 
 import json
 import os
-import time
 from functools import cached_property
 import pytest
 from random import choice, randint
@@ -29,7 +28,7 @@ from unittest import mock
 from unittest.mock import Mock, patch
 from starlette.requests import Request
 from starlette.responses import Response
-from starlette.datastructures import Headers, Address, QueryParams, State
+from starlette.datastructures import QueryParams, State
 
 import sabnzbd.api as api
 import sabnzbd.interface as interface
@@ -39,8 +38,15 @@ import sabnzbd
 import sabnzbd.database as db
 from sabnzbd.constants import DB_HISTORY_NAME, DEF_ADMIN_DIR, PP_LOOKUP, AddNzbFileResult, Status
 from sabnzbd.misc import pp_to_opts
-from tests.testhelper import FakeHistoryDB, SAB_CACHE_DIR, make_mock_nzo, run_async
-from tests.test_interface import resolve_client
+from tests.testhelper import (
+    FakeHistoryDB,
+    SAB_CACHE_DIR,
+    make_mock_nzo,
+    mock_request,
+    proxied_request,
+    run_async,
+    store_session,
+)
 
 
 def run_api_handler(kwargs) -> Response:
@@ -195,39 +201,6 @@ class TestApiInternals:
         assert api.sanitize_line(line).count(b"%s [Mozilla/5.0]" % expected) == 1
 
 
-def create_mock_request(
-    hostname: str = "localhost",
-    remote_ip: str = "127.0.0.1",
-    headers: dict | None = None,
-    query_params: dict | None = None,
-):
-    """Create a mock Starlette Request object for testing"""
-    mock_request = Mock(spec=Request)
-    mock_request.client = Address(remote_ip, 12345)
-
-    # What ProxyTrustMiddleware records. A real dict, so the verdict is a bool not a Mock.
-    mock_request.scope = {
-        "type": "http",
-        "client": (remote_ip, 12345),
-        security.SCOPE_PEER: (remote_ip, 12345),
-        security.SCOPE_PEER_TRUSTED: False,
-    }
-
-    # Set up headers
-    request_headers = {"Host": hostname}
-    if headers:
-        request_headers.update(headers)
-    mock_request.headers = Headers(request_headers)
-
-    # Set up query params, both on the Request itself and on request.state.params,
-    # where secured_expose stores the merged GET/POST params (see request_params)
-    mock_request.query_params = QueryParams(query_params or {})
-    mock_request.state = State()
-    mock_request.state.params = mock_request.query_params
-
-    return mock_request
-
-
 def run_get_request_params(method, query_string="", body=b"", content_type=None, merge_query=False):
     """Drive interface.get_request_params with a real Starlette Request"""
     headers = [(b"content-type", content_type.encode())] if content_type else []
@@ -251,24 +224,16 @@ FORM = "application/x-www-form-urlencoded"
 class TestApiSessions:
     """The mode=sessions api-call: list and revoke web-UI login sessions"""
 
-    def _add(self, session_store, token, ip="1.2.3.4", agent="agent", offset=0):
-        now = int(time.time())
-        token_hash = security.hash_session_token(token)
-        session_store.add(
-            token_hash, now - offset, now + 3600, sabnzbd.sessionstore.credential_fingerprint(), ip, agent
-        )
-        return token_hash
-
     def test_list(self, session_store):
-        self._add(session_store, "one", ip="10.0.0.1", offset=10)
-        self._add(session_store, "two", ip="10.0.0.2", offset=0)
+        store_session(session_store, "one", created_offset=-10, ip="10.0.0.1")
+        store_session(session_store, "two", ip="10.0.0.2")
         data = json.loads(run_api_handler(QueryParams({"mode": "sessions"})).body)
         assert [s["ip"] for s in data["sessions"]] == ["10.0.0.2", "10.0.0.1"]
         # Only a 16-char public id is exposed, never the stored token hash
         assert all(len(s["id"]) == 16 for s in data["sessions"])
 
     def test_delete_one(self, session_store):
-        token_hash = self._add(session_store, "one")
+        token_hash = store_session(session_store, "one")
         session_id = sabnzbd.sessionstore.public_session_id(token_hash)
         result = json.loads(
             run_api_handler(QueryParams({"mode": "sessions", "name": "delete", "value": session_id})).body
@@ -285,8 +250,8 @@ class TestApiSessions:
         assert result["status"] is False
 
     def test_delete_all(self, session_store):
-        self._add(session_store, "one")
-        self._add(session_store, "two")
+        store_session(session_store, "one")
+        store_session(session_store, "two")
         result = json.loads(run_api_handler(QueryParams({"mode": "sessions", "name": "delete_all"})).body)
         assert result["status"] is True
         assert session_store.public_list() == []
@@ -506,8 +471,7 @@ class TestSecuredExpose:
 
     def api_wrapper(self, **kwargs):
         """Wrapper to test API calls with query parameters"""
-        request = create_mock_request(query_params=kwargs)
-        return run_api_handler(request.query_params)
+        return run_api_handler(QueryParams(kwargs))
 
     def check_full_access(self, hostname="localhost", remote_ip="127.0.0.1"):
         """Basic test if we have full access to API and interface"""
@@ -545,11 +509,11 @@ class TestSecuredExpose:
         # Test the check_hostname_starlette function directly
 
         # Block bad host
-        bad_request = create_mock_request(hostname="not_me")
+        bad_request = mock_request(headers={"Host": "not_me"})
         assert interface.check_hostname(bad_request) is False
 
         # Block empty hostname
-        empty_request = create_mock_request(hostname="")
+        empty_request = mock_request(headers={"Host": ""})
         assert interface.check_hostname(empty_request) is False
 
         # Allow valid hostnames/IPs
@@ -563,14 +527,14 @@ class TestSecuredExpose:
             "test.local.",
             "localhost",
         ):
-            good_request = create_mock_request(hostname=test_hostname)
+            good_request = mock_request(headers={"Host": test_hostname})
             assert interface.check_hostname(good_request) is True
 
     @pytest.mark.config({"username": "foo", "password": "bar"})
     def test_check_hostname_with_auth(self):
         """Test hostname checking with authentication enabled"""
         # With username/password set, hostname check should always pass
-        bad_request = create_mock_request(hostname="not_me")
+        bad_request = mock_request(headers={"Host": "not_me"})
         assert interface.check_hostname(bad_request) is True
 
     def test_check_hostname_bare_ipv6_is_refused(self):
@@ -583,29 +547,29 @@ class TestSecuredExpose:
             "::ffff:127.0.0.1:8080",
             "2001:db8:3333:4444:5555:6666:7777:8888",
         ):
-            assert interface.check_hostname(create_mock_request(hostname=bad_hostname)) is False
+            assert interface.check_hostname(mock_request(headers={"Host": bad_hostname})) is False
 
         # The bracketed forms of the same addresses stay allowed
         for good_hostname in ("[1234:5678::1]:8080", "[::ffff:127.0.0.1]:8080", "[1234:5678::1]"):
-            assert interface.check_hostname(create_mock_request(hostname=good_hostname)) is True
+            assert interface.check_hostname(mock_request(headers={"Host": good_hostname})) is True
 
     @pytest.mark.config({"host_whitelist": "test.com, not_evil"})
     def test_check_hostname_whitelist(self):
         """Test hostname whitelist functionality"""
         # Whitelisted hostnames should be allowed
-        request1 = create_mock_request(hostname="test.com")
+        request1 = mock_request(headers={"Host": "test.com"})
         assert interface.check_hostname(request1) is True
 
-        request2 = create_mock_request(hostname="not_evil")
+        request2 = mock_request(headers={"Host": "not_evil"})
         assert interface.check_hostname(request2) is True
 
         # Non-whitelisted hostname should be blocked
-        request3 = create_mock_request(hostname="evil.com")
+        request3 = mock_request(headers={"Host": "evil.com"})
         assert interface.check_hostname(request3) is False
 
     def test_dual_stack(self):
         """Test IPv6 dual stack functionality"""
-        request = create_mock_request(remote_ip="::ffff:192.168.0.10")
+        request = mock_request(remote_ip="::ffff:192.168.0.10")
         # Dual stack IPs should be treated as local
         assert security.check_access(request, access_type=4) is True
 
@@ -613,18 +577,18 @@ class TestSecuredExpose:
     def test_dual_stack_local_ranges(self):
         """Test custom local ranges"""
         # IP not in custom local_ranges should be blocked
-        request1 = create_mock_request(remote_ip="::ffff:192.168.0.10")
+        request1 = mock_request(remote_ip="::ffff:192.168.0.10")
         assert security.check_access(request1, access_type=5) is False
 
         # IP in custom local_ranges should be allowed
-        request2 = create_mock_request(remote_ip="::ffff:132.10.0.10")
+        request2 = mock_request(remote_ip="::ffff:132.10.0.10")
         assert security.check_access(request2, access_type=4) is True
 
     @pytest.mark.config({"inet_exposure": 2})
     def test_inet_exposure_basic(self):
         """Test basic inet exposure functionality"""
         # Test with external IP (should be blocked for high access levels)
-        external_request = create_mock_request(remote_ip="11.11.11.11")
+        external_request = mock_request(remote_ip="11.11.11.11")
 
         # Level 1-2 should be allowed
         assert security.check_access(external_request, access_type=1) is True
@@ -636,7 +600,7 @@ class TestSecuredExpose:
     @pytest.mark.config({"inet_exposure": 0})
     def test_local_access_always_allowed(self):
         """Test that local IPs are always allowed regardless of inet_exposure"""
-        local_request = create_mock_request(remote_ip="127.0.0.1")
+        local_request = mock_request(remote_ip="127.0.0.1")
 
         # Even with minimal exposure, local IPs should be allowed
         assert security.check_access(local_request, access_type=4) is True
@@ -655,7 +619,7 @@ class TestSecuredExpose:
     @pytest.mark.config(lambda params: {"inet_exposure": params["inet_exposure"]})
     def test_inet_exposure_levels_comprehensive(self, inet_exposure, access_type, remote_ip, expected_local):
         """Test all inet_exposure levels with different access types and IP types"""
-        request = create_mock_request(remote_ip=remote_ip)
+        request = mock_request(remote_ip=remote_ip)
 
         if expected_local:
             # Local and loopback IPs should always be allowed
@@ -670,19 +634,13 @@ class TestSecuredExpose:
         """request.client already holds the effective client address, resolved by uvicorn"""
         # Local remote IP with external XFF: uvicorn rewrites the client to the
         # external XFF address, which should be denied
-        local_request_external_xff = create_mock_request(
-            remote_ip=resolve_client(remote_ip="192.168.1.1", xff_header="8.8.8.8").host
-        )
+        local_request_external_xff = proxied_request("192.168.1.1", "8.8.8.8")
 
         # Local remote IP with local XFF: effective client is the (local) XFF address
-        local_request_local_xff = create_mock_request(
-            remote_ip=resolve_client(remote_ip="192.168.1.1", xff_header="192.168.1.10").host
-        )
+        local_request_local_xff = proxied_request("192.168.1.1", "192.168.1.10")
 
         # External remote IP: untrusted peer, XFF is ignored and the client is untouched
-        external_request = create_mock_request(
-            remote_ip=resolve_client(remote_ip="8.8.8.8", xff_header="192.168.1.10").host
-        )
+        external_request = proxied_request("8.8.8.8", "192.168.1.10")
 
         # Local IP with external XFF should be denied
         assert security.check_access(local_request_external_xff, access_type=4) is False
@@ -700,7 +658,7 @@ class TestSecuredExpose:
     @pytest.mark.config({"inet_exposure": 2})
     def test_inet_exposure_api_levels_documentation(self):
         """Document the different API access levels with inet_exposure"""
-        external_request = create_mock_request(remote_ip="8.8.8.8")
+        external_request = mock_request(remote_ip="8.8.8.8")
 
         # access_type = 1: NZB upload access
         assert security.check_access(external_request, access_type=1) is True
@@ -715,11 +673,11 @@ class TestSecuredExpose:
     def test_inet_exposure_ipv6(self):
         """Test IPv6 edge cases for inet_exposure"""
         # Test IPv6 addresses
-        ipv6_external_request = create_mock_request(remote_ip="2001:4860:4860::8888")
-        ipv6_local_request = create_mock_request(remote_ip="::1")
+        ipv6_external_request = mock_request(remote_ip="2001:4860:4860::8888")
+        ipv6_local_request = mock_request(remote_ip="::1")
 
         # Test dual-stack (IPv4-mapped IPv6)
-        dual_stack_request = create_mock_request(remote_ip="::ffff:192.168.1.10")
+        dual_stack_request = mock_request(remote_ip="::ffff:192.168.1.10")
 
         # IPv6 loopback should always be allowed
         assert security.check_access(ipv6_local_request, access_type=4) is True
@@ -735,7 +693,7 @@ class TestSecuredExpose:
     def test_inet_exposure_custom_local_ranges(self):
         """Test custom local ranges for inet_exposure"""
         # Test with custom local ranges
-        custom_local_request = create_mock_request(remote_ip="4.4.4.10")
+        custom_local_request = mock_request(remote_ip="4.4.4.10")
 
         # IP in custom local range should be treated as local
         assert security.check_access(custom_local_request, access_type=4) is True
@@ -745,14 +703,14 @@ class TestSecuredExpose:
     @pytest.mark.config({"inet_exposure": 0})
     def test_inet_exposure_most_restrictive(self):
         """Document the most restrictive inet_exposure setting"""
-        external_request = create_mock_request(remote_ip="1.1.1.1")
+        external_request = mock_request(remote_ip="1.1.1.1")
         # inet_exposure=0: No external access allowed for any access type
         assert security.check_access(external_request, access_type=1) is False
 
     @pytest.mark.config({"inet_exposure": 5})
     def test_inet_exposure_most_permissive(self):
         """Document the most permissive inet_exposure setting"""
-        external_request = create_mock_request(remote_ip="1.1.1.1")
+        external_request = mock_request(remote_ip="1.1.1.1")
         # inet_exposure=5: External access allowed for access_type 1-5, but not 6
         assert security.check_access(external_request, access_type=5) is True
         assert security.check_access(external_request, access_type=6) is False
