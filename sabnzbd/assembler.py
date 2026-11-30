@@ -363,13 +363,19 @@ class Assembler(Thread):
     def delay(self) -> float:
         """How long the downloader should sleep before its next pass.
 
-        Nothing until the backlog fills ASSEMBLER_DELAY_FILL of the cache. Beyond that,
-        whichever of two demands is greater, so either can throttle on its own.
+        Nothing until the backlog fills ASSEMBLER_DELAY_FILL of the cache, or the same
+        share of the write-behind buffers is in use. Beyond that, whichever of two
+        demands is greater, so either can throttle on its own.
         """
-        if (cache_limit := self.cache_limit) <= 0:
-            return 0.0
+        fill = 0.0
+        if (cache_limit := self.cache_limit) > 0:
+            fill = self.total_ready_bytes() / cache_limit
 
-        fill = min(1.0, self.total_ready_bytes() / cache_limit)
+        write_behind = sabctools.write_behind_stats()
+        if write_behind["enabled"] and (buffers := write_behind["buffers"]) > 0:
+            fill = max(fill, (write_behind["allocated"] - write_behind["free"]) / buffers)
+
+        fill = min(1.0, fill)
         if fill <= ASSEMBLER_DELAY_FILL:
             return 0.0
 
