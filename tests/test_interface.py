@@ -30,7 +30,7 @@ from typing import Optional
 import pytest
 from unittest.mock import Mock, patch
 from starlette.requests import Request
-from starlette.datastructures import Headers, Address, QueryParams
+from starlette.datastructures import Headers, QueryParams
 import uvicorn
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from uvicorn.lifespan import on as lifespan_on
@@ -42,16 +42,6 @@ import sabnzbd.cfg as cfg
 import sabnzbd.api as api
 import sabnzbd.security as security
 from sabnzbd import interface
-from tests.test_security import (
-    anonymous_csrf,
-    api_request,
-    config_save_middleware,
-    mock_request,
-    page_post,
-    proxied_request,
-    set_csrf_header,
-    store_session,
-)
 from sabnzbd.misc import (
     bind_web_socket,
     create_https_certificates,
@@ -60,24 +50,17 @@ from sabnzbd.misc import (
     xff_trusted_networks,
 )
 
-from tests.testhelper import run_async
-
-
-def resolve_client(remote_ip: str, xff_header: str | None = None, remote_port: int = 12345) -> Address:
-    """Pass a connection through ProxyTrustMiddleware, wired exactly as create_app()
-    does, and return the resulting effective client."""
-    captured = {}
-
-    async def asgi_app(scope, receive, send):
-        captured["client"] = scope.get("client")
-
-    middleware = security.ProxyTrustMiddleware(asgi_app)
-    headers = []
-    if xff_header:
-        headers.append((b"x-forwarded-for", xff_header.encode("latin1")))
-    scope = {"type": "http", "client": (remote_ip, remote_port), "headers": headers}
-    run_async(middleware(scope, None, None))
-    return Address(*captured["client"])
+from tests.testhelper import (
+    anonymous_csrf,
+    api_request,
+    config_save_middleware,
+    mock_request,
+    page_post,
+    proxied_request,
+    set_csrf_header,
+    store_session,
+    run_async,
+)
 
 
 class TestInterfaceFunctions:
@@ -324,7 +307,7 @@ class TestInterfaceFunctions:
             # when the whole chain is trusted. Connect from loopback, which is
             # always a trusted peer.
             assert xff_ips
-            client = resolve_client(remote_ip="127.0.0.1", xff_header=", ".join(xff_ips))
+            client = proxied_request("127.0.0.1", ", ".join(xff_ips)).client
             assert client.host == expected_result
 
         _func()

@@ -21,12 +21,10 @@ tests.test_security - Testing authentication, sessions and the CSRF token
 
 import io
 import time
-from typing import Optional
 import pytest
-from unittest.mock import Mock, patch
-from starlette.requests import Request
+from unittest.mock import patch
 from starlette.responses import HTMLResponse
-from starlette.datastructures import Headers, Address, QueryParams, State, UploadFile
+from starlette.datastructures import UploadFile
 
 import sabnzbd
 import sabnzbd.cfg as cfg
@@ -35,111 +33,15 @@ import sabnzbd.sessionstore as sessionstore
 from sabnzbd.misc import is_local_addr, xff_trusted_networks
 from sabnzbd import interface
 
-from tests.testhelper import run_async
-
-
-def mock_request(
-    token: Optional[str] = None,
-    *,
-    params: Optional[dict] = None,
-    headers: Optional[dict] = None,
-    csrf: Optional[str] = None,
-    method: str = "GET",
-    remote_ip: str = "127.0.0.1",
-    remote_port: int = 12345,
-    scheme: str = "http",
-):
-    """Mock Starlette Request"""
-    if csrf is not None:
-        headers = {**(headers or {}), security.CSRF_HEADER: csrf}
-
-    request = Mock(spec=Request)
-    request.method = method
-    request.client = Address(remote_ip, remote_port)
-    request.headers = Headers(headers or {})
-    request.cookies = {security.SESSION_COOKIE_USER: token} if token else {}
-    request.query_params = QueryParams("")
-    request.state = State({})
-    request.state.params = params or {}
-    request.scope = {
-        "type": "http",
-        "method": method,
-        "scheme": scheme,
-        "headers": request.headers.raw,
-        "client": (remote_ip, remote_port),
-    }
-    return request
-
-
-def set_csrf_header(request, token: str):
-    """Add the CSRF header to an already-built mock request"""
-    request.headers = Headers({**dict(request.headers.items()), security.CSRF_HEADER: token})
-
-
-def anonymous_csrf() -> str:
-    """The CSRF token a login-bypassed request (no cookie) must echo"""
-    return security.csrf_token_for(security._ANONYMOUS_CSRF_IDENTITY)
-
-
-def proxied_request(
-    remote_ip: str,
-    xff_header: Optional[str | list] = None,
-    forwarded_header: Optional[str] = None,
-):
-    """A request that really went through ProxyTrustMiddleware, so the headers, the resolved
-    client and the trust verdict all agree with each other, exactly as in a served request.
-
-    xff_header takes a list to send X-Forwarded-For as several header lines, which is what a
-    proxy that appends rather than rewrites produces, and what a dict of headers cannot say."""
-    captured = {}
-
-    async def asgi_app(scope, receive, send):
-        captured.update(scope)
-
-    raw = []
-    if xff_header is not None:
-        for value in xff_header if isinstance(xff_header, list) else [xff_header]:
-            raw.append((b"x-forwarded-for", value.encode("latin1")))
-    if forwarded_header:
-        raw.append((b"forwarded", forwarded_header.encode("latin1")))
-
-    scope = {"type": "http", "client": (remote_ip, 12345), "headers": raw}
-    run_async(security.ProxyTrustMiddleware(asgi_app)(scope, None, None))
-
-    request = mock_request(remote_ip=captured["client"][0], remote_port=captured["client"][1])
-    request.headers = Headers(raw=raw)
-    request.scope["headers"] = raw
-    request.scope[security.SCOPE_PEER] = captured[security.SCOPE_PEER]
-    request.scope[security.SCOPE_PEER_TRUSTED] = captured[security.SCOPE_PEER_TRUSTED]
-    return request
-
-
-def api_request(token: Optional[str] = None, *, mode: str = "queue", with_token: bool = True, **kwargs):
-    """Mock /api request; echoes the CSRF token its identity expects unless with_token is False"""
-    request = mock_request(token, params={"mode": mode, "name": "", **kwargs})
-    if with_token:
-        set_csrf_header(request, security.csrf_token_for(security.csrf_identity(request)))
-    return request
-
-
-def store_session(
-    store,
-    token: str,
-    expires_offset: int = security.SESSION_DURATION,
-    created_offset: int = 0,
-    ip: str = "127.0.0.1",
-    user_agent: str = "",
-):
-    """Add a login session for token, valid for the credentials configured now"""
-    now = int(time.time())
-    store.add(
-        security.hash_session_token(token),
-        now + created_offset,
-        now + expires_offset,
-        security.credential_fingerprint(),
-        ip,
-        user_agent,
-    )
+from tests.testhelper import (
+    api_request,
+    config_save_middleware,
+    mock_request,
+    page_post,
+    proxied_request,
+    store_session,
+    run_async,
+)
 
 
 def login_post(username: str = "", password: str = "", remote_ip: str = "127.0.0.1"):
@@ -150,24 +52,6 @@ def login_post(username: str = "", password: str = "", remote_ip: str = "127.0.0
 def locked_out(request) -> bool:
     """Whether the cooldown is running for this client"""
     return security.login_cooldown_remaining(request) > 0
-
-
-def page_post(
-    cookie: Optional[str] = None,
-    remote_ip: str = "127.0.0.1",
-    csrf: Optional[str] = None,
-    csrf_field: Optional[str] = None,
-):
-    """A page POST carrying an optional session cookie and CSRF token"""
-    params = {security.CSRF_FIELD: csrf_field} if csrf_field is not None else None
-    return mock_request(cookie, params=params, csrf=csrf, method="POST", remote_ip=remote_ip)
-
-
-def config_save_middleware() -> interface.SecurityMiddleware:
-    """SecurityMiddleware as secured_expose attaches it to a config *_save route"""
-    return interface.SecurityMiddleware(
-        Mock(), check_configlock=True, check_for_login=True, check_api_key=False, access_type=4
-    )
 
 
 class TestHostileTokenValues:
