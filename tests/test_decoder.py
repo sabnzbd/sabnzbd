@@ -20,6 +20,7 @@ tests.test_decoder- Testing functions in decoder.py
 """
 
 import binascii
+import hashlib
 import os
 import threading
 import pytest
@@ -210,6 +211,27 @@ class TestUuDecoder:
         assert decoder.decode_uu(article, self._response(raw_data)) == expected_result
         assert article.nzf.filename_checked
 
+    def test_first_article_given_a_sink_is_cached(self, monkeypatch, tmp_path):
+        """A uu article given a sink goes to the article cache"""
+        cache = mock.Mock()
+        monkeypatch.setattr(sabnzbd, "ArticleCache", cache, raising=False)
+        monkeypatch.setattr(sabnzbd, "NzbQueue", mock.Mock(), raising=False)
+        article, raw_data, expected_result = self._generate_msg_part("begin")
+        article.nzf.nzo.precheck = False
+        writer = sabctools.FileWriter(str(tmp_path / "foo.bin"))
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None, writer)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        writer.close()
+
+        decoder.decode(article, next(dec))
+
+        cache.save_article.assert_called_once_with(article, expected_result)
+        assert article.nzf.type == "uu"
+        assert not article.on_disk
+        assert os.path.getsize(tmp_path / "foo.bin") == 0
+
     @pytest.mark.parametrize("insert_empty_line", [True, False])
     def test_multipart(self, insert_empty_line):
         """Test a simple multipart nzf"""
@@ -318,6 +340,36 @@ class TestYencKeptBytes:
             assert open(tmp_path / "foo.bin", "rb").read() == kept
         else:
             assert data == kept
+
+
+class TestYencFilename:
+    @pytest.mark.parametrize("streamed", [True, False])
+    def test_first_article_checks_the_name(self, tmp_path, streamed):
+        payload = os.urandom(20000)
+        encoded, crc = sabctools.yenc_encode(payload)
+        raw_data = (
+            b"222 0 <foo@bar>\r\n"
+            + f"=ybegin part=1 line=128 size={len(payload)} name=foo.bin\r\n".encode()
+            + f"=ypart begin=1 end={len(payload)}\r\n".encode()
+            + encoded
+            + f"\r\n=yend size={len(payload)} part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
+        )
+        writer = sabctools.FileWriter(str(tmp_path / "foo.bin")) if streamed else None
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None, writer)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        response = next(dec)
+        if writer:
+            writer.close()
+        nzf = mock.Mock(file_size=len(payload), filename_checked=False, md5of16k=None, file_lock=threading.RLock())
+        article = Article("foo@bar", 1234, nzf)
+        article.lowest_partnum = True
+
+        decoder.decode_yenc(article, response)
+
+        assert nzf.md5of16k == hashlib.md5(payload[:16384]).digest()
+        nzf.nzo.verify_nzf_filename.assert_called_once_with(nzf, "foo.bin")
 
 
 class TestYencFileSize:

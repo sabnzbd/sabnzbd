@@ -179,37 +179,26 @@ class NewsWrapper:
         article belongs to is known then; only the offset within it is not, and the
         decoder reads that from the yEnc headers itself.
 
-        Streaming is refused whenever the bytes are still needed in memory. The first
-        article of a file is the clearest case: until the filename has been checked,
-        decode_yenc uses the data to derive md5of16k and to rename the file, and the
-        file has no path to write to yet. Those articles take the cache path exactly as
-        before, so the in-memory route stays live in every configuration.
-
-        It is also refused while the download directory is not keeping up with writes
-        placed where they belong.
+        Streaming is refused for uu files, and while the download directory is not
+        keeping up with writes placed where they belong.
         """
-        if not article or not sabnzbd.cfg.direct_decode() or not sabnzbd.cfg.direct_write():
+        if not article or article.nzf.nzo.precheck or not sabnzbd.cfg.direct_decode() or not sabnzbd.cfg.direct_write():
             return None
 
         if not sabnzbd.WriteMonitor.allow_direct_decode:
             return None
 
         nzf = article.nzf
-        # type is only known once the first article of the file has decoded, and uu
-        # carries no offsets to write at
-        if nzf.type != "yenc":
-            return None
-        # The first article is the one decode_yenc derives md5of16k from, so its bytes
-        # have to be in memory.
-        if article.lowest_partnum:
+        # uu carries no offsets to write at
+        if nzf.type == "uu":
             return None
         if not nzf.prepare_filepath():
             return None
 
         try:
             writer = sabnzbd.Assembler.get_writer(nzf, stream=True)
-            # Size the file before anything lands in it, so it can still be made sparse
-            if writer and (nzf.preallocated or sabnzbd.Assembler.preallocate(nzf, writer)):
+            # Size the file once its size is known
+            if writer and (nzf.preallocated or not nzf.file_size or sabnzbd.Assembler.preallocate(nzf, writer)):
                 return writer
         except OSError:
             # Cannot open the file: fall back to memory rather than failing the article
@@ -484,6 +473,9 @@ class NewsWrapper:
 
                     block_size = max_end = None
                     if article:
+                        # Give the file its path under its NZB name before its first article is decoded
+                        if not article.nzf.nzo.precheck:
+                            article.nzf.prepare_filepath()
                         # The par2 block size to split the article's CRC at, 0 while no par2 set describes its file
                         block_size = article.nzf.nzo.par2_block_size(article.nzf.filename)
                         # Bounds a streamed body to the file: one whose range ends past it is discarded

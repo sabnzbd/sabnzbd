@@ -20,11 +20,13 @@ tests.test_nzbobject - Testing functions in nzbobject.py
 """
 
 import datetime
+import hashlib
 import os
 import pytest
 from unittest import mock
 
 import sabnzbd
+from sabnzbd import decoder
 from tests.testhelper import SAB_CACHE_DIR, create_and_read_nzb_fp
 
 from sabnzbd.assembler import Assembler
@@ -651,7 +653,6 @@ class TestRenameOnDisk:
     @staticmethod
     def start_writing(nzf: NzbFile, md5of16k: bytes) -> str:
         """Create the file under its NZB name, as happens before par2 data is known"""
-        nzf.nzo.first_articles.remove(nzf.decodetable[0])
         nzf.md5of16k = md5of16k
         path = nzf.prepare_filepath()
         with open(path, "wb") as fp:
@@ -784,3 +785,52 @@ class TestRenameOnDisk:
 
         assert nzf.filename == "Some.Movie.2020.part01.rar"
         assert self.read(os.path.join(nzo.download_path, "Some.Movie.2020.part01.rar")) == b"a" * 16
+
+    @staticmethod
+    def decode_first_article(nzf: NzbFile, data: bytes, yenc_name: str):
+        response = mock.Mock(
+            sink_failed=False,
+            data=bytearray(data),
+            part_begin=0,
+            part_size=len(data),
+            bytes_decoded=len(data),
+            end_size=len(data),
+            block_size=0,
+            block_crcs=None,
+            file_name=yenc_name,
+            crc=0,
+            file_size=len(data),
+            md5of16k=None,
+        )
+        decoder.decode_yenc(nzf.decodetable[0], response)
+
+    @staticmethod
+    def create(path: str):
+        with open(path, "wb") as fp:
+            fp.write(b"a")
+
+    def test_first_article_renames_to_checked_name(self, nzo):
+        nzf = nzo.files[0]
+        old_path = nzf.prepare_filepath()
+        self.create(old_path)
+        nzo.md5of16k = {hashlib.md5(b"data").digest(): "real.rar"}
+
+        self.decode_first_article(nzf, b"data", "obfuscated.rar")
+
+        assert nzf.filename_checked
+        assert nzf.filepath == os.path.join(nzo.download_path, "real.rar")
+        assert os.path.exists(nzf.filepath)
+        assert not os.path.exists(old_path)
+
+    def test_right_nzb_name_is_not_touched(self, nzo):
+        nzf = nzo.files[0]
+        path = nzf.prepare_filepath()
+        self.create(path)
+        nzo.md5of16k = {hashlib.md5(b"data").digest(): nzf.filename}
+
+        with mock.patch("os.replace") as replace:
+            self.decode_first_article(nzf, b"data", nzf.filename)
+
+        replace.assert_not_called()
+        assert nzf.filename_checked
+        assert nzf.filepath == path
