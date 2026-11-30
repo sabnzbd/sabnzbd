@@ -28,6 +28,7 @@ from operator import attrgetter
 from typing import Optional, Any
 
 import sabctools
+import sabnzbd
 from sabnzbd.nzb.article import TryList, Article
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import (
@@ -306,8 +307,16 @@ class NzbFile(TryList):
                     self.nzo.verify_nzf_filename(self)
                     # Par2 can name a file inside a sub-directory of the job, write it there
                     filename = sanitize_filename(self.filename, allow_subdirs=True)
+                    self.nzo.free_filename(self, filename)
                     self.filename, self.filepath = self.nzo.get_unique_filepath(filename)
         return self.filepath
+
+    def rename(self, path: str):
+        """Rename the file on disk while it is being written, an open handle keeps writing to it"""
+        with self.file_lock, sabnzbd.Assembler.writers_lock:
+            if os.path.lexists(self.filepath):
+                os.replace(self.filepath, path)
+            self.filepath = path
 
     @property
     def completed(self):

@@ -424,6 +424,9 @@ class Assembler(Thread):
                             self.clear_ready_bytes(nzf)
 
                         if file_done and not write_failed:
+                            with nzo.lock:
+                                filepath = nzf.filepath
+
                             # Clean-up admin data
                             logging.info("Decoding finished %s", filepath)
                             nzf.remove_admin()
