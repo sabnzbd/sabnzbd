@@ -34,7 +34,14 @@ import sabctools
 
 import sabnzbd
 from sabnzbd.assembler import Assembler, AssemblerTask, check_encrypted_and_unwanted_files
-from sabnzbd.constants import ASSEMBLER_MAX_IDLE_WRITERS, GIGI, Status
+from sabnzbd.constants import (
+    ASSEMBLER_DELAY_FILL,
+    ASSEMBLER_MAX_DELAY,
+    ASSEMBLER_MAX_IDLE_WRITERS,
+    GIGI,
+    MEBI,
+    Status,
+)
 from sabnzbd.filesystem import Diskspace
 from sabnzbd.misc import pp_to_opts
 from sabnzbd.newswrapper import NewsWrapper
@@ -1361,3 +1368,53 @@ class TestCheckEncryptedAndUnwanted:
 
         assert not encrypted
         assert unwanted == "testfile.bin"
+
+
+class TestDelay:
+    LIMIT = 100 * MEBI
+    BUFFERS = 100
+
+    @pytest.fixture
+    def assembler(self):
+        assembler = Assembler()
+        assembler.new_limit(self.LIMIT)
+        with (
+            mock.patch.object(sabnzbd, "WriteMonitor", SimpleNamespace(throughput=0.0), create=True),
+            mock.patch.object(sabnzbd, "BPSMeter", SimpleNamespace(bps=0.0), create=True),
+        ):
+            yield assembler
+
+    def set_levels(self, assembler, cache_fill: float, buffers_in_use: int, enabled: bool = True):
+        assembler.ready_bytes = {"nzf": int(self.LIMIT * cache_fill)}
+        return mock.patch(
+            "sabnzbd.assembler.sabctools.write_behind_stats",
+            return_value={"enabled": enabled, "buffers": self.BUFFERS, "allocated": buffers_in_use + 5, "free": 5},
+        )
+
+    def test_no_delay_at_or_below_the_fill_level(self, assembler):
+        in_use = int(self.BUFFERS * ASSEMBLER_DELAY_FILL)
+        with self.set_levels(assembler, ASSEMBLER_DELAY_FILL, in_use):
+            assert assembler.delay() == 0.0
+
+    def test_write_behind_buffers_in_use_delay_with_an_empty_cache(self, assembler):
+        with self.set_levels(assembler, 0.0, self.BUFFERS - 5):
+            assert assembler.delay() > 0.0
+
+    def test_the_fuller_of_the_two_decides(self, assembler):
+        with self.set_levels(assembler, 0.95, 0):
+            cache_only = assembler.delay()
+        with self.set_levels(assembler, 0.6, 95):
+            assert assembler.delay() == pytest.approx(cache_only)
+
+    def test_write_behind_delays_without_a_cache_limit(self, assembler):
+        assembler.new_limit(0)
+        with self.set_levels(assembler, 0.0, self.BUFFERS - 5):
+            assert assembler.delay() > 0.0
+
+    def test_disabled_write_behind_is_ignored(self, assembler):
+        with self.set_levels(assembler, 0.0, self.BUFFERS - 5, enabled=False):
+            assert assembler.delay() == 0.0
+
+    def test_the_delay_is_capped(self, assembler):
+        with self.set_levels(assembler, 0.0, self.BUFFERS):
+            assert assembler.delay() == ASSEMBLER_MAX_DELAY
