@@ -27,6 +27,7 @@ from unittest import mock
 import sabnzbd
 from tests.testhelper import SAB_CACHE_DIR, create_and_read_nzb_fp
 
+from sabnzbd.assembler import Assembler
 from sabnzbd.nzb import NzbObject
 from sabnzbd.nzb.article import Article
 from sabnzbd.nzb.file import NzbFile
@@ -630,3 +631,136 @@ class TestBlockAccounting:
         nzo.bad_articles = 5
         nzo.prospective_add(nzo.finished_files[0])
         assert sorted(nzf.blocks for nzf in nzo.files) == [1, 2, 4]
+
+
+@pytest.mark.usefixtures("clean_cache_dir")
+@pytest.mark.config({"download_dir": SAB_CACHE_DIR})
+class TestRenameOnDisk:
+    """A file already on disk is renamed when its name is checked during the download"""
+
+    @pytest.fixture
+    def nzo(self):
+        ConfigCat("*", {"pp": 3, "script": "None", "priority": NORMAL_PRIORITY})
+        try:
+            sabnzbd.Assembler = Assembler()
+            yield NzbObject("test_rename_on_disk", nzb_fp=create_and_read_nzb_fp("obfuscated_single_rar_set"))
+        finally:
+            sabnzbd.Assembler.close_all_writers()
+            del sabnzbd.Assembler
+
+    @staticmethod
+    def start_writing(nzf: NzbFile, md5of16k: bytes) -> str:
+        """Create the file under its NZB name, as happens before par2 data is known"""
+        nzf.nzo.first_articles.remove(nzf.decodetable[0])
+        nzf.md5of16k = md5of16k
+        path = nzf.prepare_filepath()
+        with open(path, "wb") as fp:
+            fp.write(md5of16k)
+        return path
+
+    @staticmethod
+    def read(path: str) -> bytes:
+        with open(path, "rb") as fp:
+            return fp.read()
+
+    def test_par2_after_writing_started_renames(self, nzo):
+        nzf = nzo.files[0]
+        old_path = self.start_writing(nzf, b"a" * 16)
+        assert not nzf.filename_checked
+
+        nzo.md5of16k = {b"a" * 16: "real.rar"}
+        nzo.verify_all_filenames_and_resort()
+
+        assert nzf.filename == "real.rar"
+        assert nzf.filepath == os.path.join(nzo.download_path, "real.rar")
+        assert self.read(nzf.filepath) == b"a" * 16
+        assert not os.path.exists(old_path)
+
+    def test_a_rename_on_disk_is_saved_with_the_job(self, nzo):
+        nzf = nzo.files[0]
+        self.start_writing(nzf, b"a" * 16)
+        saved_paths = []
+
+        nzo.md5of16k = {b"a" * 16: "real.rar"}
+        with mock.patch.object(nzo, "save_to_disk", side_effect=lambda: saved_paths.append(nzf.filepath)):
+            nzo.verify_all_filenames_and_resort()
+
+        assert saved_paths == [os.path.join(nzo.download_path, "real.rar")]
+
+    def test_checked_name_is_kept_and_newcomer_gets_unique_name(self, nzo):
+        checked, newcomer = nzo.files[:2]
+        self.start_writing(checked, b"1" * 16)
+        self.start_writing(newcomer, b"2" * 16)
+        nzo.md5of16k = {b"1" * 16: "real.rar"}
+        nzo.verify_nzf_filename(checked)
+        assert checked.filename_checked
+
+        nzo.md5of16k[b"2" * 16] = "real.rar"
+        nzo.verify_nzf_filename(newcomer)
+
+        assert checked.filename == "real.rar"
+        assert self.read(checked.filepath) == b"1" * 16
+        assert newcomer.filename == "real.1.rar"
+        assert self.read(newcomer.filepath) == b"2" * 16
+
+    def test_checked_name_that_sanitizes_to_itself_is_kept(self, nzo):
+        nzf = nzo.files[0]
+        self.start_writing(nzf, b"a" * 16)
+        nzo.md5of16k = {b"a" * 16: "real.rar"}
+        nzo.verify_nzf_filename(nzf)
+        assert nzf.filename_checked
+
+        nzo.rename_nzf(nzf, "./real.rar")
+
+        assert nzf.filename == "real.rar"
+        assert self.read(nzf.filepath) == b"a" * 16
+
+    def test_failed_rename_keeps_old_name(self, nzo):
+        nzf = nzo.files[0]
+        old_name = nzf.filename
+        old_path = self.start_writing(nzf, b"a" * 16)
+
+        nzo.md5of16k = {b"a" * 16: "real.rar"}
+        with mock.patch("os.replace", side_effect=PermissionError("in use")):
+            nzo.verify_all_filenames_and_resort()
+
+        assert nzf.filename == old_name
+        assert nzf.filepath == old_path
+        assert self.read(old_path) == b"a" * 16
+        assert "real.rar" not in nzo.renames
+        assert "real.rar" not in nzo.filenames
+
+    def test_open_file_renamed_into_par2_subdirectory(self, nzo):
+        nzf = nzo.files[0]
+        self.start_writing(nzf, b"a" * 16)
+        writer = sabnzbd.Assembler.get_writer(nzf, stream=True)
+
+        nzo.md5of16k = {b"a" * 16: "sub/real.rar"}
+        nzo.verify_all_filenames_and_resort()
+
+        writer.write(b"b" * 16, 16)
+        sabnzbd.Assembler.flush_writer(nzf)
+        assert nzf.filepath == os.path.join(nzo.download_path, "sub", "real.rar")
+        assert self.read(nzf.filepath) == b"a" * 16 + b"b" * 16
+
+    def test_yenc_name_held_by_another_file_does_not_rename_repeatedly(self, nzo):
+        holder, nzf = nzo.files[:2]
+        holder.filename = holder_name = "Some.Movie.2020.part01.rar"
+        self.start_writing(holder, b"1" * 16)
+        old_path = self.start_writing(nzf, b"2" * 16)
+
+        for _ in range(3):
+            nzo.verify_nzf_filename(nzf, holder_name)
+
+        assert nzf.filepath == old_path
+        assert self.read(old_path) == b"2" * 16
+
+    def test_yenc_name_renames_file_on_disk_once(self, nzo):
+        nzf = nzo.files[0]
+        self.start_writing(nzf, b"a" * 16)
+
+        for _ in range(3):
+            nzo.verify_nzf_filename(nzf, "Some.Movie.2020.part01.rar")
+
+        assert nzf.filename == "Some.Movie.2020.part01.rar"
+        assert self.read(os.path.join(nzo.download_path, "Some.Movie.2020.part01.rar")) == b"a" * 16

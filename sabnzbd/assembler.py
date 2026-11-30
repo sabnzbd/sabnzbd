@@ -406,6 +406,9 @@ class Assembler(Thread):
                         if file_done:
                             self.clear_ready_bytes(nzf)
 
+                            with nzo.lock:
+                                filepath = nzf.filepath
+
                             # Clean-up admin data
                             logging.info("Decoding finished %s", filepath)
                             nzf.remove_admin()

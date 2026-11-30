@@ -71,6 +71,7 @@ from sabnzbd.misc import (
 )
 from sabnzbd.filesystem import (
     sanitize_foldername,
+    sanitize_filename,
     get_unique_dir,
     get_admin_path,
     remove_all,
@@ -1554,31 +1555,24 @@ class NzbObject(TryList):
                         self.files[pos + 1] = nzf
                         self.files[pos] = tmp_nzf
 
+    @synchronized()
     def verify_nzf_filename(self, nzf: NzbFile, yenc_filename: Optional[str] = None):
         """Get filename from par2-info or from yenc"""
         # Already done?
         if nzf.filename_checked:
             return
 
-        # If writing already started, we can't rename anymore
-        if nzf.filepath:
-            return
-
         # If we have the md5, use it to rename
         if nzf.md5of16k and self.md5of16k:
+            # Don't check again, even if no match
+            nzf.filename_checked = True
             # Find the match and rename
             if new_filename := self.md5of16k.get(nzf.md5of16k, None):
                 # Was it even new?
                 if new_filename != nzf.filename:
                     logging.info("Detected filename based on par2: %s -> %s", nzf.filename, new_filename)
-                    self.renamed_file(new_filename, nzf.filename)
-                    nzf.filename = new_filename
-                    nzf.apply_par2_file_size()
-                nzf.filename_checked = True
+                    self.rename_nzf(nzf, new_filename)
                 return
-            else:
-                # Don't check again, even if no match
-                nzf.filename_checked = True
 
         # Fallback to yenc/nzb name (also when there is no partnum=1)
         # We also keep the NZB name in case it ends with ".par2" (usually correct)
@@ -1589,10 +1583,48 @@ class NzbObject(TryList):
             and not sabnzbd.par2file.has_par2_in_filename(nzf.filename)
         ):
             logging.info("Detected filename from yenc or uu: %s -> %s", nzf.filename, yenc_filename)
-            old_filename = nzf.filename
-            self.renamed_file(yenc_filename, old_filename)
-            nzf.filename = yenc_filename
-            nzf.apply_par2_file_size(old_filename)
+            self.rename_nzf(nzf, yenc_filename)
+
+    @synchronized()
+    def rename_nzf(self, nzf: NzbFile, filename: str):
+        """Give a file a new name, renaming it on disk if it was already created"""
+        old_filename = nzf.filename
+        if nzf.filepath:
+            filename = sanitize_filename(filename, allow_subdirs=True)
+            if filename == old_filename:
+                return
+            # A name that is not checked only takes a free name
+            if not nzf.filename_checked and (
+                filename in self.filenames or os.path.lexists(os.path.join(self.download_path, filename))
+            ):
+                return
+            if not self.move_nzf_file(nzf, filename):
+                return
+        else:
+            self.renamed_file(filename, old_filename)
+            nzf.filename = filename
+        nzf.apply_par2_file_size(old_filename)
+
+    @synchronized()
+    def move_nzf_file(self, nzf: NzbFile, filename: str) -> bool:
+        """Rename a file already on disk to a unique name based on filename.
+        The old name is kept if that fails."""
+        try:
+            new_filename, path = self.get_unique_filepath(filename)
+        except ValueError:
+            logging.info("Cannot rename %s to %s", nzf.filename, filename, exc_info=True)
+            return False
+        try:
+            nzf.rename(path)
+        except OSError:
+            logging.info("Could not rename %s to %s", nzf.filepath, path, exc_info=True)
+            self.filenames.discard(new_filename)
+            return False
+        self.filenames.discard(nzf.filename)
+        self.renamed_file(new_filename, nzf.filename)
+        nzf.filename = new_filename
+        self.save_to_disk()
+        return True
 
     @synchronized()
     def verify_all_filenames_and_resort(self):
