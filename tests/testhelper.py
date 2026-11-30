@@ -340,6 +340,14 @@ def httpserver_handler_data_dir(request: Request):
     return send_from_directory(directory=SAB_DATA_DIR, path=request.path.lstrip("/"), environ=request.environ)
 
 
+def create_file(path: str, content: bytes = b"data") -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(content)
+    assert os.path.exists(path)
+    return path
+
+
 def random_name(length: int = 16) -> str:
     """Shorthand to create a simple random string"""
     return "".join(choice(ascii_lowercase + digits) for _ in range(length))

@@ -36,7 +36,7 @@ from sabnzbd.deobfuscate_filenames import deobfuscate
 from sabnzbd.filesystem import clip_path, globber_full
 from sabnzbd.misc import sort_to_opts
 from sabnzbd.nzb import NzbObject
-from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, make_mock_nzo
+from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, create_file, make_mock_nzo
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
@@ -399,21 +399,13 @@ class TestGetLastLine:
 
 
 class TestCleanupList:
-    @staticmethod
-    def _create_file(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(b"data")
-        assert os.path.exists(path)
-        return path
-
     @pytest.mark.config({"cleanup_list": ["exe", "nzb"]})
     def test_cleanup_list_only_tracked_files(self):
         """Only files of the job may be removed, not other files in the same folder"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe", "job.nzb")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe", "job.nzb")]
         # Files matching the cleanup list, but not part of the job
-        unrelated_file = self._create_file(os.path.join(base_dir, "MyApplication", "fake.exe"))
+        unrelated_file = create_file(os.path.join(base_dir, "MyApplication", "fake.exe"))
         # Tracked files that no longer exist shouldn't cause problems
         gone_file = os.path.join(base_dir, "gone.exe")
 
@@ -429,7 +421,7 @@ class TestCleanupList:
     def test_cleanup_list_skip_nzb(self):
         """The nzb extension should be ignored when skip_nzb is set"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.exe", "job.nzb")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.exe", "job.nzb")]
 
         remaining_files = postproc.cleanup_list(job_files, base_dir, skip_nzb=True)
 
@@ -441,7 +433,7 @@ class TestCleanupList:
     def test_cleanup_list_removes_empty_parent_dirs(self):
         """Directories left empty by the removed files are pruned, but never the base directory"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
-        job_file = self._create_file(os.path.join(base_dir, "sub", "deeper", "job.nfo"))
+        job_file = create_file(os.path.join(base_dir, "sub", "deeper", "job.nfo"))
         # Unrelated empty directory should be left alone
         unrelated_dir = os.path.join(base_dir, "empty_dir")
         os.makedirs(unrelated_dir, exist_ok=True)
@@ -455,9 +447,7 @@ class TestCleanupList:
     def test_cleanup_list_path_patterns(self):
         """Path patterns are matched relative to the base directory"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
-        job_files = [
-            self._create_file(os.path.join(base_dir, f)) for f in (os.path.join("images", "pic.jpg"), "pic.jpg")
-        ]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in (os.path.join("images", "pic.jpg"), "pic.jpg")]
 
         remaining_files = postproc.cleanup_list(job_files, base_dir, skip_nzb=False)
 
@@ -469,7 +459,7 @@ class TestCleanupList:
     def test_cleanup_list_disabled(self):
         """Without a cleanup list, nothing is removed"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
-        job_files = [self._create_file(os.path.join(base_dir, "job.exe"))]
+        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
 
         assert postproc.cleanup_list(job_files, base_dir, skip_nzb=False) == job_files
         assert os.path.exists(job_files[0])
@@ -477,18 +467,11 @@ class TestCleanupList:
 
 @pytest.mark.usefixtures("clean_cache_dir")
 class TestRemoveSamples:
-    @staticmethod
-    def _create_file(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write("x")
-        return path
-
     def test_remove_samples_removes_emptied_folder(self):
         """The sample folder is removed once its sample files are gone"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_samples")
-        keep = self._create_file(os.path.join(base_dir, "movie.mkv"))
-        self._create_file(os.path.join(base_dir, "Sample", "movie-sample.mkv"))
+        keep = create_file(os.path.join(base_dir, "movie.mkv"))
+        create_file(os.path.join(base_dir, "Sample", "movie-sample.mkv"))
         other_empty = os.path.join(base_dir, "unrelated")
         os.makedirs(other_empty)
 
@@ -501,9 +484,9 @@ class TestRemoveSamples:
     def test_remove_samples_keeps_folder_with_other_files(self):
         """A folder that still has other files is kept"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_samples")
-        self._create_file(os.path.join(base_dir, "movie.mkv"))
-        self._create_file(os.path.join(base_dir, "Sample", "movie-sample.mkv"))
-        other = self._create_file(os.path.join(base_dir, "Sample", "readme.txt"))
+        create_file(os.path.join(base_dir, "movie.mkv"))
+        create_file(os.path.join(base_dir, "Sample", "movie-sample.mkv"))
+        other = create_file(os.path.join(base_dir, "Sample", "readme.txt"))
 
         postproc.remove_samples(base_dir)
 
@@ -513,14 +496,6 @@ class TestRemoveSamples:
 @pytest.mark.usefixtures("clean_cache_dir")
 class TestRemoveUnwantedFiles:
     @staticmethod
-    def _create_file(path, content=b"data"):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(content)
-        assert os.path.exists(path)
-        return path
-
-    @staticmethod
     def _fake_nzo(unwanted_ext=0):
         return make_mock_nzo(final_name="TestDownload", unwanted_ext=unwanted_ext)
 
@@ -528,9 +503,9 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_only_tracked_files(self):
         """Only files of the job may be removed, not other files in the same folder"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
         # File matching the unwanted extensions, but not part of the job
-        unrelated_file = self._create_file(os.path.join(base_dir, "MyApplication", "fake.exe"))
+        unrelated_file = create_file(os.path.join(base_dir, "MyApplication", "fake.exe"))
         # Tracked files that no longer exist shouldn't cause problems
         gone_file = os.path.join(base_dir, "gone.exe")
         fake_nzo = self._fake_nzo()
@@ -548,7 +523,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_removes_empty_parent_dirs(self):
         """Directories left empty by the removed files are pruned, but never the base directory"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_file = self._create_file(os.path.join(base_dir, "sub", "deeper", "job.exe"))
+        job_file = create_file(os.path.join(base_dir, "sub", "deeper", "job.exe"))
 
         assert postproc.remove_unwanted_files(self._fake_nzo(), [job_file], base_dir) == ([], False)
         assert not os.path.exists(os.path.join(base_dir, "sub"))
@@ -560,7 +535,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_whitelist_mode(self):
         """In whitelist mode anything not listed is removed, except files without extension"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe", "no_extension")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe", "no_extension")]
 
         remaining_files, job_failed = postproc.remove_unwanted_files(self._fake_nzo(), job_files, base_dir)
 
@@ -574,7 +549,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_no_action_configured(self):
         """Without an action configured, nothing is removed"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, "job.exe"))]
+        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
         fake_nzo = self._fake_nzo()
 
         assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
@@ -585,7 +560,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_no_extensions_configured(self):
         """Without unwanted extensions configured, nothing is removed"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, "job.exe"))]
+        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
         fake_nzo = self._fake_nzo()
 
         assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
@@ -596,7 +571,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_user_override(self):
         """Skip the check after the user resumed a job paused for an unwanted extension"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, "job.exe"))]
+        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
         fake_nzo = self._fake_nzo(unwanted_ext=2)
 
         assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
@@ -607,7 +582,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_pause_action(self):
         """The job can't be paused anymore, so the files are removed but the job is not failed"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
         fake_nzo = self._fake_nzo()
 
         assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == ([job_files[0]], False)
@@ -619,7 +594,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_fail_action(self):
         """With the fail action, the files are removed and the job is marked as failed"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
         fake_nzo = self._fake_nzo()
 
         assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == ([job_files[0]], True)
@@ -631,7 +606,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_keeps_earlier_fail_msg(self):
         """The reason of an earlier failure of the job is not overwritten"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, "job.exe"))]
+        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
         fake_nzo = self._fake_nzo()
         fake_nzo.fail_msg = "Earlier failure"
 
@@ -643,7 +618,7 @@ class TestRemoveUnwantedFiles:
     def test_remove_unwanted_files_nothing_unwanted(self):
         """A clean job is left alone and not failed"""
         base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [self._create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.srt")]
+        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.srt")]
         fake_nzo = self._fake_nzo()
 
         assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
@@ -658,7 +633,7 @@ class TestRemoveUnwantedFiles:
         # Start of a DOS/PE header, enough for the content to be recognized as an executable
         exe_content = bytes.fromhex("4d5a90000300000004000000ffff0000") + bytes(240) + b"PE" + bytes(2)
         job_files = [
-            self._create_file(os.path.join(base_dir, f), exe_content) for f in ("Obfuscated_Job", "Obfuscated_Job.mkv")
+            create_file(os.path.join(base_dir, f), exe_content) for f in ("Obfuscated_Job", "Obfuscated_Job.mkv")
         ]
         fake_nzo = self._fake_nzo()
 
