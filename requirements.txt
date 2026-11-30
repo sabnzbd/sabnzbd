@@ -14,11 +14,11 @@ python-dateutil==4.0.0
 feedparser-sgmllib==2.1.0
 PySocks==1.7.1
 puremagic # Version-less for Python 3.11 and below
-puremagic==2.2.0; python_version > '3.11'
+puremagic==2.3.0; python_version > '3.11'
 rarfile==4.5
-guessit==4.4.0
+guessit==4.5.1
 babelfish==0.6.1
-rebulk==6.0.1
+rebulk==6.0.2
 hachoir==3.4.0
 
 # starlette/uvicorn
