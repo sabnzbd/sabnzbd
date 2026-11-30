@@ -5,12 +5,13 @@
 # Rik Brouwer, 2022
 # Robert Lampe, 2023
 # Safihre <safihre@sabnzbd.org>, 2026
+# Tristan Gerritsen <tristan@thewoosh.me>, 2026
 # 
 msgid ""
 msgstr ""
 "Project-Id-Version: SABnzbd-5.2.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
-"Last-Translator: Safihre <safihre@sabnzbd.org>, 2026\n"
+"Last-Translator: Tristan Gerritsen <tristan@thewoosh.me>, 2026\n"
 "Language-Team: Dutch (https://app.transifex.com/sabnzbd/teams/111101/nl/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -186,11 +187,11 @@ msgstr "Test melding"
 
 #: sabnzbd/api.py
 msgid "Indexer URL is not set."
-msgstr ""
+msgstr "URL van indexer is niet gezet."
 
 #: sabnzbd/api.py
 msgid "Connected"
-msgstr ""
+msgstr "Verbonden"
 
 #: sabnzbd/api.py
 msgid "The hostname is not set."
@@ -273,6 +274,10 @@ msgid ""
 "'Articles per request' to a value between 5 and 10 can improve download "
 "speed. See: https://sabnzbd.org/wiki/advanced/nntp-pipelining"
 msgstr ""
+"Server %s deed er %d ms over om te reageren. Op verbindingen met een hoge "
+"latentie kan het verhogen van 'Articles per request' naar een waarde tussen "
+"5 en 10 de downloadsnelheid te verhogen. Zie: "
+"https://sabnzbd.org/wiki/advanced/nntp-pipelining"
 
 #: sabnzbd/api.py
 msgid "Resolving address"
@@ -382,7 +387,7 @@ msgstr "Incorrecte parameter"
 
 #: sabnzbd/cfg.py
 msgid "Feed URL required"
-msgstr ""
+msgstr "Feed URL verplicht"
 
 #: sabnzbd/cfg.py
 msgid "%s is not a valid email address"
@@ -398,7 +403,7 @@ msgstr "Ongeldige servernaam"
 
 #: sabnzbd/cfg.py
 msgid "Unknown color scheme"
-msgstr ""
+msgstr "Onbekend kleurschema"
 
 #: sabnzbd/cfg.py
 msgid "%s is not a valid script"
@@ -436,7 +441,7 @@ msgstr ""
 #. Error message
 #: sabnzbd/cfg.py, sabnzbd/postproc.py
 msgid "Folder %s is inside the program folder, this is not allowed"
-msgstr ""
+msgstr "Map %s bevind zich binnen de programmamap, dit is niet toegestaan."
 
 #: sabnzbd/cfg.py
 msgid ""
@@ -463,6 +468,11 @@ msgid ""
 "usually indicates that someone used a recent exploit to gain access to this "
 "system and run commands on it. See: https://sabnzbd.org/5-1-vulnerabilities"
 msgstr ""
+"Uw map voor scripts is gezet naar een 'bin' map van het systeem. Dit is "
+"ongebruikelijk en duidt er meestal op dat iemand een recente software-"
+"exploit heeft gebruikt om toegang tot dit systeem te krijgen en er "
+"commando's op uit te kunnen voeren. Zie: "
+"https://sabnzbd.org/5-1-vulnerabilities"
 
 #. Warning message
 #: sabnzbd/config.py
@@ -624,7 +634,7 @@ msgstr "Onherstelbare fout in de Downloader"
 
 #: sabnzbd/downloader.py
 msgid "Server %s reported: %s"
-msgstr ""
+msgstr "Server %srapporteerde: %s"
 
 #. Error message
 #: sabnzbd/downloader.py
@@ -844,12 +854,12 @@ msgstr ""
 
 #: sabnzbd/interface.py
 msgid "Too many failed login attempts, try again later."
-msgstr ""
+msgstr "Te veel inlogpogingen, probeer later opnieuw."
 
 #. Warning message
 #: sabnzbd/interface.py
 msgid "Login attempt refused, too many failures from %s"
-msgstr ""
+msgstr "Loginpoging afgewezen, te veel fouten van %s."
 
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
@@ -1076,7 +1086,7 @@ msgstr "Kan het wachtwoord bestand niet uitlezen %s"
 #. Warning message
 #: sabnzbd/misc.py
 msgid "Ignoring invalid entry in local_ranges: %s"
-msgstr ""
+msgstr "Ongeldig item in local_ranges wordt genegeerd: %s"
 
 #. Warning message
 #: sabnzbd/misc.py
@@ -1084,11 +1094,13 @@ msgid ""
 "%s in local_ranges is not a private network, list it in xff_trusted_hosts to"
 " trust it"
 msgstr ""
+"%s in local_ranges is niet een privénetwerk, voeg het toe aan "
+"xff_trusted_hosts om dit netwerk te vertrouwen"
 
 #. Warning message
 #: sabnzbd/misc.py
 msgid "Ignoring invalid network in the forwarded-header trust list: %s"
-msgstr ""
+msgstr "Ongeldig netwerk in de Forwarded-header-vertrouwenslijst: %s"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -1608,12 +1620,20 @@ msgid ""
 "    Either run SABnzbd with the privileges needed for that port, or restart it\n"
 "    with a port number of 1024 or higher."
 msgstr ""
+"\n"
+"SABnzbd is niet toegestaan om poort %s op %s te gebruiken.<br>\n"
+"Lage poortnummers zijn gereserveerd voor bevoegde processen om de meeste systemen,\n"
+"dus de poort is beschikbaar maar mag niet worden gebruikt. <br>\n"
+" <br>\n"
+"Draai SABnzbd met verhoofde bevoegdheden, of herstart het met een poortnummer van 1024 of hoger."
 
 #: sabnzbd/panic.py
 msgid ""
 "To keep using the low port, put a reverse proxy in front of SABnzbd "
 "instead.<br>"
 msgstr ""
+"Om de lage poort te blijven gebruiken, zet in plaats daarvan een reverse "
+"proxy voor SABnzbd. <br>"
 
 #: sabnzbd/panic.py
 msgid ""
@@ -1707,6 +1727,8 @@ msgstr ""
 msgid ""
 "Not allowed to bind to port %s on %s. Low ports need elevated privileges."
 msgstr ""
+"Binden aan poort %s op %s is niet toegestaan. Om lage poorten te kunnen "
+"gebruiken, zijn verhoogde bevoegdheiden vereist."
 
 #. Warning message
 #: sabnzbd/panic.py
@@ -1731,7 +1753,7 @@ msgstr "[%s] Gerepareerd in %s"
 
 #: sabnzbd/par2repair.py
 msgid "Out of memory"
-msgstr ""
+msgstr "Onvoldoende geheugen"
 
 #: sabnzbd/par2repair.py
 msgid "Fetching"
@@ -1822,7 +1844,7 @@ msgstr "Download voltooid"
 #. Error message
 #: sabnzbd/postproc.py
 msgid "Folder %s is outside the Complete folder, this is not allowed"
-msgstr ""
+msgstr "Map %s bevind zich buiten de Map voltooid, dit is niet toegestaan"
 
 #. Error message
 #: sabnzbd/postproc.py
@@ -1877,7 +1899,7 @@ msgstr "Verwijderen van %s mislukt"
 
 #: sabnzbd/postproc.py
 msgid "Removed %s files with unwanted extensions"
-msgstr ""
+msgstr "Verwijder %s met ongewenste extensies"
 
 #. Error message
 #: sabnzbd/powersup.py
@@ -2003,20 +2025,24 @@ msgid ""
 "X-Forwarded-For received while verify_xff_header is off, turn it on and list"
 " %s in xff_trusted_hosts"
 msgstr ""
+"X-Forwarded-For ontvangen terwijl xff_trusted_hosts uit staat, zet ditr aan "
+"en voeg %s toe aan xff_trusted_hosts"
 
 #: sabnzbd/security.py
 msgid "X-Forwarded-For received from %s, which is not in xff_trusted_hosts"
-msgstr ""
+msgstr "X-Forwarded-For ontvangen van %s die niet in xff_trusted_hosts zit"
 
 #: sabnzbd/security.py
 msgid "X-Forwarded-For from %s does not name a client address"
-msgstr ""
+msgstr "X-Forwarded-For van %s heeft geen clientadres"
 
 #: sabnzbd/security.py
 msgid ""
 "Forwarded is not supported, configure the proxy to send X-Forwarded-For "
 "instead"
 msgstr ""
+"Forwarded wordt niet ondersteund, zorg dat in plaats daarvan de proxy "
+"X-Forwarded-For stuurt "
 
 #. PP phase "filejoin"
 #: sabnzbd/skintext.py
@@ -2335,7 +2361,7 @@ msgstr "Annuleren"
 
 #: sabnzbd/skintext.py
 msgid "Close"
-msgstr ""
+msgstr "Sluiten"
 
 #: sabnzbd/skintext.py
 msgid "Log in"
@@ -2456,7 +2482,7 @@ msgstr "Zoeken"
 #. Config menu item for the newznab indexer search
 #: sabnzbd/skintext.py
 msgid "Indexers"
-msgstr ""
+msgstr "Indexers"
 
 #: sabnzbd/skintext.py
 msgid "Are you sure you want to shutdown SABnzbd?"
@@ -2866,6 +2892,8 @@ msgid ""
 "Stay logged in on this browser instead of being signed out when you close "
 "it."
 msgstr ""
+"Blijf ingelogd op deze browser in plaats van uitgelogd te worden wanneer de "
+"browser wordt gesloten."
 
 #: sabnzbd/skintext.py
 msgid "Enable 7zip"
@@ -3031,14 +3059,21 @@ msgid ""
 "Every enabled indexer is searched simultaneously and the results are "
 "combined. "
 msgstr ""
+"SABnzbd kan zoeken naar een of meerdere indexers om relevante NZB's te "
+"vinden. Een indexer is een website dat Usenet-inhoud indexeert om te helpen "
+"met het vinden van NZB's. Om 'Indexer Zoeken' te gebruiken binnen SABnzbd, "
+"moet u een account maken bij een of meerdere indexers. Een indexeraccount is"
+" apart van een Usenet-account, die vereist is om te kunnen downloaden. Elke "
+"ingeschakelde indexer wordt tegelijkertijd gebruikt om te zoeken en de "
+"resultaten hiervan worden gecombineerd."
 
 #: sabnzbd/skintext.py
 msgid "Enable Indexer Search"
-msgstr ""
+msgstr "'Indexer Zoeken' inschakelen"
 
 #: sabnzbd/skintext.py
 msgid "Indexer URL"
-msgstr ""
+msgstr "Indexer URL"
 
 #: sabnzbd/skintext.py
 msgid "API Key"
@@ -3046,16 +3081,16 @@ msgstr "API-sleutel"
 
 #: sabnzbd/skintext.py
 msgid "Testing indexer..."
-msgstr ""
+msgstr "Verbinding met indexer aan het testen..."
 
 #: sabnzbd/skintext.py
 msgid "Test failed"
-msgstr ""
+msgstr "Test mislukt"
 
 #. Button to test an indexer connection
 #: sabnzbd/skintext.py
 msgid "Test"
-msgstr ""
+msgstr "Verbinding testen"
 
 #: sabnzbd/skintext.py
 msgid "Maximum line speed"
@@ -3105,6 +3140,8 @@ msgid ""
 "Some security related settings will not be restored, in order to prevent "
 "abuse."
 msgstr ""
+"Sommige beveiligingsinstellingen worden niet teruggezet om misbruik te "
+"voorkomen"
 
 #: sabnzbd/skintext.py
 msgid "Cleanup List"
@@ -3669,6 +3706,8 @@ msgid ""
 "The queue will resort every 30 seconds if % downloaded or Remaining Size is "
 "selected."
 msgstr ""
+"De wachtrij wordt elke 30 seconden opnieuw gesorteerd als de optie % "
+"gedownload of Resterend is gekozen."
 
 #: sabnzbd/skintext.py
 msgid "Propagation delay"
@@ -3808,7 +3847,7 @@ msgstr "Naamgeving"
 
 #: sabnzbd/skintext.py
 msgid "How much can be downloaded this Quota period (K/M/G)"
-msgstr ""
+msgstr "Hoeval mag deze quotumperiode worden gedownload (K/M/G)"
 
 #. Reset day of the download quota
 #: sabnzbd/skintext.py
@@ -4089,45 +4128,50 @@ msgid ""
 "No feeds yet. Add a feed and SABnzbd will automatically download new items "
 "that match its filters."
 msgstr ""
+"Nog geen feeds toegevoegd. Voeg een feed toe en SABnzb zal automatisch items"
+" downloaden die overeenkomen met de filters."
 
 #: sabnzbd/skintext.py
 msgid "Automatically check this feed for new items."
-msgstr ""
+msgstr "Zoek automatisch naar nieuwe items in deze feed."
 
 #: sabnzbd/skintext.py
 msgid "Add more URLs to combine several feeds into one."
-msgstr ""
+msgstr "Voeg meer URL's toe om meerdere feeds te combineren."
 
 #: sabnzbd/skintext.py
 msgid ""
 "Only items that appear after adding the feed are downloaded. Use \"Force "
 "Download\" to also get the items already in the feed."
 msgstr ""
+"Alleen items die voorkomen nadat de feed is toegevoegd zullen gedownload "
+"worden. Gebruik 'Forceer download' om ook items op te halen die al voorkomen"
+" in de feed."
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
 msgid "Add Feed"
-msgstr ""
+msgstr "Feed toevoegen"
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
 msgid "Remove Feed"
-msgstr ""
+msgstr "Feed verwijderen"
 
 #. Config->RSS button to open the filters of a feed
 #: sabnzbd/skintext.py
 msgid "Filters"
-msgstr ""
+msgstr "Filters"
 
 #. Config->RSS, button to add another feed URL
 #: sabnzbd/skintext.py
 msgid "Add URL"
-msgstr ""
+msgstr "URL toevoegen"
 
 #. Config->RSS, tooltip of button to remove a feed URL
 #: sabnzbd/skintext.py
 msgid "Remove URL"
-msgstr ""
+msgstr "URL verwijderen"
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
@@ -4142,7 +4186,7 @@ msgstr "Forceer download"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
-msgstr ""
+msgstr "Feed aanpassen"
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4167,13 +4211,15 @@ msgstr "Filter"
 #. Config->RSS feed option
 #: sabnzbd/skintext.py
 msgid "Fetch duplicates"
-msgstr ""
+msgstr "Duplicaten ophalen"
 
 #: sabnzbd/skintext.py
 msgid ""
 "Fetch the NZB before checking for duplicates. Use for feeds that only remove"
 " items once they are fetched."
 msgstr ""
+"Haal de NZB op voordat er op duplicaten wordt gecontroleerd. Gebruik met "
+"feeds die alleen items verwijderen zodra deze opgehaald zijn."
 
 #. Config->RSS filter-type selection menu
 #: sabnzbd/skintext.py
@@ -4248,6 +4294,8 @@ msgid ""
 "User-defined email template folder can be set in your configuration file "
 "using <code>email_dir</code>."
 msgstr ""
+" Door de gebruiker gedefinieerde map met e-mailsjablonen kan ingesteld "
+"worden in het configuratiebestand met <code>email_dir</code>."
 
 #: sabnzbd/skintext.py
 msgid "Email Notification On Job Completion"
@@ -4846,11 +4894,11 @@ msgstr "Bestandsnaam"
 
 #: sabnzbd/skintext.py
 msgid "Toggle SABnzbd navigation menu"
-msgstr ""
+msgstr "Schakel het navigatiemenu van SABnzb"
 
 #: sabnzbd/skintext.py
 msgid "Open SABnzbd main menu"
-msgstr ""
+msgstr "Open het hoofdmenu van SABnzb"
 
 #: sabnzbd/skintext.py
 msgid "Free Space"
@@ -4862,7 +4910,7 @@ msgstr "Tijdelijke map"
 
 #: sabnzbd/skintext.py
 msgid "Clear search"
-msgstr ""
+msgstr "Zoekopdracht wissen"
 
 #: sabnzbd/skintext.py
 msgid ""
@@ -4870,18 +4918,21 @@ msgid ""
 "<code>status:</code> and <code>priority:</code> (Queue). For example: "
 "<code>my show cat:tv</code>"
 msgstr ""
+"Zoek op naam, of verfijn met filters <code>cat:</code>, <code>status:</code>"
+" en <code>priority:</code> (Wachtrij). Bijvoorbeeld: <code>mijn show "
+"cat:tv</code>"
 
 #: sabnzbd/skintext.py
 msgid "Search indexers"
-msgstr ""
+msgstr "Indexers zoeken"
 
 #: sabnzbd/skintext.py
 msgid "Searching"
-msgstr ""
+msgstr "Aan het zoeken"
 
 #: sabnzbd/skintext.py
 msgid "Manage indexers"
-msgstr ""
+msgstr "Indexers beheren"
 
 #: sabnzbd/skintext.py
 msgid ""
@@ -4890,20 +4941,27 @@ msgid ""
 "to sign up for an account at one or more indexers. An indexer account is "
 "separate from a Usenet provider account, which is required to download."
 msgstr ""
+"Om naar NZB's te zoeken, stel een indexer in op de pagina Instellingen - "
+"Indexers. Om Indexer Zoeken te gebruiken binnen SABnzb om relevante NZB's te"
+" vinden, moet u een account aanmaken bij een of meerdere indexers. Een "
+"indexeraccount is apart van een Usenet-account, die vereist is om te kunnen "
+"downloaden."
 
 #: sabnzbd/skintext.py
 msgid "Password protected"
-msgstr ""
+msgstr "Met een wachtwoord beveiligd"
 
 #: sabnzbd/skintext.py
 msgid "All categories"
-msgstr ""
+msgstr "Alle categorieën"
 
 #: sabnzbd/skintext.py
 msgid ""
 "%s results available, only the 100 latest results for each indexer are "
 "shown."
 msgstr ""
+"%s resultaten beschikbaar, alleen de laatste 100 resultaten per indexer "
+"worden getoond."
 
 #: sabnzbd/skintext.py
 msgid "Multi-Operations"
@@ -4915,7 +4973,7 @@ msgstr "Houdt Shift toets ingedrukt om meer te selecteren"
 
 #: sabnzbd/skintext.py
 msgid "Select job"
-msgstr ""
+msgstr "Taak selecteren"
 
 #: sabnzbd/skintext.py
 msgid "Check all"
@@ -5032,41 +5090,41 @@ msgstr "Verweesde downloads"
 #. Hamburger-menu item and modal title
 #: sabnzbd/skintext.py
 msgid "Active sessions"
-msgstr ""
+msgstr "Actieve sessies"
 
 #. Column: when the session was created
 #: sabnzbd/skintext.py
 msgid "Signed in"
-msgstr ""
+msgstr "Ingelogd"
 
 #. Column: when the session was last used
 #: sabnzbd/skintext.py
 msgid "Last seen"
-msgstr ""
+msgstr "Laatst gezien op"
 
 #. Column: when the session expires
 #: sabnzbd/skintext.py
 msgid "Expires"
-msgstr ""
+msgstr "Verloopt op"
 
 #. Column: where the session is used from
 #: sabnzbd/skintext.py
 msgid "IP address"
-msgstr ""
+msgstr "IP-adres"
 
 #. Accessible name for the icon-only revoke button
 #: sabnzbd/skintext.py
 msgid "Revoke"
-msgstr ""
+msgstr "Intrekken"
 
 #. Button: sign out every session
 #: sabnzbd/skintext.py
 msgid "Revoke all sessions"
-msgstr ""
+msgstr "Alle sessies intrekken"
 
 #: sabnzbd/skintext.py
 msgid "This signs out every device, including this one."
-msgstr ""
+msgstr "Hiermee wordt elk apparaat uitgelogd, inclusief deze."
 
 #: sabnzbd/skintext.py
 msgid "Send back to queue"
@@ -5094,7 +5152,7 @@ msgstr "Haal NZB op via URL"
 
 #: sabnzbd/skintext.py
 msgid "Drop NZB files here or click to browse"
-msgstr ""
+msgstr "Sleep NZB-bestanden hierheen of klik om te bladeren"
 
 #: sabnzbd/skintext.py
 msgid "Optionally specify a filename"
@@ -5219,7 +5277,7 @@ msgstr "Sorteer Op % Gedownload <small>Meest&rarr;Minst</small>"
 
 #: sabnzbd/skintext.py
 msgid "Sort by Remaining Size <small>Smallest&rarr;Largest</small>"
-msgstr ""
+msgstr "Sorteer op Resterende Omvang <small>Klein&rarr;Groot</small>"
 
 #: sabnzbd/skintext.py
 msgid "Sort by Age <small>Oldest&rarr;Newest</small>"
