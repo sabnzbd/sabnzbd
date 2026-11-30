@@ -415,7 +415,36 @@ class TestAssembler:
         # The fixture expects every article to be written or lost
         self.nzf.decodetable[1].failed = True
 
-    def test_no_stream_until_file_size_is_known(self, assembler, streaming):
+    @pytest.mark.parametrize("file_type, streams", [(None, True), ("yenc", True), ("uu", False)])
+    def test_stream_first_article(self, assembler, streaming, file_type, streams):
+        _data, expected = self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        first = self.nzf.decodetable[0]
+        first.lowest_partnum = True
+        self.nzf.type = file_type
+        writer = NewsWrapper.article_sink(None, first)
+        assert (writer is not None) is streams
+        if writer:
+            writer.write(b"hello", 0)
+        self.nzf.type = file_type or "yenc"
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == expected
+
+    def test_precheck_does_not_stream(self, assembler, streaming):
+        self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
+        self.nzo.precheck = True
+        with mock.patch.object(NzbFile, "prepare_filepath") as prepare_filepath:
+            assert NewsWrapper.article_sink(None, self.nzf.decodetable[0]) is None
+        prepare_filepath.assert_not_called()
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+
+    def test_stream_before_file_size_is_known(self, assembler, streaming):
         _data, expected = self._make_request(
             self.nzf,
             [
@@ -424,11 +453,16 @@ class TestAssembler:
             ],
         )
         self.nzf.file_size = None
-        assert NewsWrapper.article_sink(None, self.nzf.decodetable[1]) is None
+        writer = NewsWrapper.article_sink(None, self.nzf.decodetable[1])
+        assert writer is not None
         assert not self.nzf.preallocated
+        writer.write(b"world", 5)
+        self.nzf.file_size = len(expected)
+        assert NewsWrapper.article_sink(None, self.nzf.decodetable[0]) is writer
+        assert self.nzf.preallocated
+        writer.write(b"hello", 0)
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
-        with open(self.nzf.filepath, "rb") as f:
-            assert f.read() == expected
+        self._assert_expected_content(self.nzf, expected)
 
     def test_finished_file_already_sized_is_not_reopened(self, assembler):
         self._make_request(

@@ -179,36 +179,26 @@ class NewsWrapper:
         article belongs to is known then; only the offset within it is not, and the
         decoder reads that from the yEnc headers itself.
 
-        Streaming is refused whenever the bytes are still needed in memory. The first
-        article of a file is the clearest case: until the filename has been checked,
-        decode_yenc uses the data to derive md5of16k and to rename the file, and the
-        file has no path to write to yet. Those articles take the cache path exactly as
-        before, so the in-memory route stays live in every configuration.
-
-        It is also refused when the download directory is on a rotational disk.
+        Streaming is refused for uu files, and when the download directory is on a
+        rotational disk.
         """
-        if not article or not sabnzbd.cfg.direct_decode() or not sabnzbd.cfg.direct_write():
+        if not article or article.nzf.nzo.precheck or not sabnzbd.cfg.direct_decode() or not sabnzbd.cfg.direct_write():
             return None
 
         if not sabnzbd.WriteMonitor.allow_direct_decode:
             return None
 
         nzf = article.nzf
-        # type is only known once the first article of the file has decoded, and uu
-        # carries no offsets to write at
-        if nzf.type != "yenc":
-            return None
-        # The first article is the one decode_yenc derives md5of16k from, so its bytes
-        # have to be in memory.
-        if article.lowest_partnum:
+        # uu carries no offsets to write at
+        if nzf.type == "uu":
             return None
         if not nzf.prepare_filepath():
             return None
 
         try:
             writer = sabnzbd.Assembler.get_writer(nzf, stream=True)
-            # Size the file before anything lands in it, so it can still be made sparse
-            if writer and (nzf.preallocated or sabnzbd.Assembler.preallocate(nzf, writer)):
+            # Size the file once its size is known
+            if writer and (nzf.preallocated or not nzf.file_size or sabnzbd.Assembler.preallocate(nzf, writer)):
                 return writer
         except OSError:
             # Cannot open the file: fall back to memory rather than failing the article

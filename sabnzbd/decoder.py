@@ -230,12 +230,12 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
     # Assume it is yenc
     nzf.type = "yenc"
 
-    # Only set the name if it was found and not obfuscated. Streamed articles never
-    # reach here: a sink is only handed out once the filename has been checked, exactly
-    # because this needs the bytes.
-    if decoded_data is not None and not nzf.filename_checked and (file_name := response.file_name):
+    # Only set the name if it was found and not obfuscated
+    if not nzf.filename_checked and (file_name := response.file_name):
         # Set the md5-of-16k if this is the first article
-        if article.lowest_partnum:
+        if md5of16k := response.md5of16k:
+            nzf.md5of16k = md5of16k
+        elif article.lowest_partnum and decoded_data is not None:
             nzf.md5of16k = hashlib.md5(memoryview(decoded_data)[:16384]).digest()
 
         # Try the rename, even if it's not the first article
