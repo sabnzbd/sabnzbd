@@ -36,7 +36,7 @@ from sabnzbd.assembler import Assembler
 from sabnzbd.nzb import NzbObject
 from sabnzbd.nzb.article import Article
 from sabnzbd.nzb.file import NzbFile
-from sabnzbd.par2file import FilePar2Info
+from sabnzbd.par2file import FilePar2Info, par2_block_matches
 from sabnzbd.config import ConfigCat
 from sabnzbd.constants import NORMAL_PRIORITY, MAX_BAD_ARTICLES
 from sabnzbd.filesystem import globber, sanitize_filename, create_all_dirs, long_path
@@ -1071,3 +1071,21 @@ class TestRenameOnDisk:
         self.decode_first_article(nzf, data[:700], "obfuscated.rar")
 
         assert nzf.filename == "real.rar"
+
+    def test_later_articles_check_only_the_articles_around_them(self, nzo):
+        nzf = nzo.files[0]
+        data = random.Random(1).randbytes(50000)
+        nzo.par2packs = {"set": {"real.rar": self.par2info("real.rar", random.Random(2).randbytes(50000))}}
+        first, *articles = self.add_articles(nzf, len(data))
+        nzo.remove_article(first, success=False)
+
+        with (
+            mock.patch("sabnzbd.nzb.object.par2_block_matches", wraps=par2_block_matches) as nearby,
+            mock.patch("sabnzbd.nzb.object.match_par2_blocks") as match,
+        ):
+            for article in articles:
+                self.receive(nzo, article, data)
+
+        assert nearby.call_count == len(articles)
+        assert max(len(call.args[0]) for call in nearby.call_args_list) <= 7
+        match.assert_not_called()

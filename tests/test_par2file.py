@@ -43,6 +43,7 @@ from sabnzbd.par2file import (
     FilePar2Info,
     analyse_par2,
     match_par2_blocks,
+    par2_block_matches,
     parse_par2_file,
     uncovered_blocks,
 )
@@ -540,6 +541,11 @@ class TestMatchPar2Blocks:
         data = self.data(1, 4500)
         assert self.match(data, [self.candidate("one.bin", data[:3000])], size=1000) is None
 
+    def test_file_ending_past_the_candidate_contradicts(self):
+        data = self.data(1, 4700)
+        # Blocks 1 to 3 are the same, the candidate ends 200 bytes earlier
+        assert self.match(data, [self.candidate("one.bin", data[:4500])], size=1000) is None
+
     def test_zero_blocks_never_match(self):
         data = self.data(1, 1000) + bytes(2000) + self.data(2, 1500)
         candidates = [self.candidate("zeros.bin", self.data(3, 1000) + bytes(2000) + self.data(4, 1500))]
@@ -608,3 +614,11 @@ class TestMatchPar2Blocks:
             article.block_crcs = None
         assert match_par2_blocks(articles, len(data), [expected]) is expected
         assert match_par2_blocks(articles[:4], None, [expected]) is expected
+
+    def test_only_blocks_the_range_touches_count(self):
+        data = self.data(1, 4500)
+        candidates = [self.candidate("other.bin", self.data(2, 4500)), self.candidate("one.bin", data)]
+        articles = self.articles(data, 700, self.BLOCKSIZE, range(1, 7))
+        assert par2_block_matches(articles, len(data), candidates, 2100, 2800) == ({1: 1}, {0})
+        assert par2_block_matches(articles, len(data), candidates, 1400, 2100) == ({1: 2}, {0})
+        assert par2_block_matches(articles, len(data), candidates) == ({1: 4}, {0})

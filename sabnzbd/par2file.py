@@ -33,6 +33,7 @@ from sabnzbd.constants import MEBI
 from sabnzbd.encoding import correct_unknown_encoding, unicode_nfc_normalize
 from sabnzbd.filesystem import get_basename, get_filename
 from sabnzbd.misc import int_conv
+from sabnzbd.nzb.article import Article
 
 PROBABLY_PAR2_RE = re.compile(r"(.*)\.vol(\d*)[+\-](\d*)\.par2", re.I)
 SCAN_LIMIT = 10 * MEBI
@@ -97,7 +98,7 @@ def uncovered_blocks(ranges: list[tuple[int, int]], blocksize: int, blockcount: 
     return uncovered
 
 
-def pieces_by_block(articles: list, blocksize: int) -> dict[int, list[tuple[int, int, int]]]:
+def pieces_by_block(articles: list[Article], blocksize: int) -> dict[int, list[tuple[int, int, int]]]:
     """The (start, length, crc32) of each piece of the intact articles, by the block it lies in"""
     pieces: dict[int, list[tuple[int, int, int]]] = {}
     for article in articles:
@@ -129,18 +130,24 @@ def covered_crc(pieces: list[tuple[int, int, int]], start: int, end: int) -> Opt
     return crc if position == end else None
 
 
-def match_par2_blocks(
-    articles: list, last_end: Optional[int], candidates: list[FilePar2Info]
-) -> Optional[FilePar2Info]:
-    """The candidate a file is, from the par2 blocks its intact articles cover: at least two blocks
-    that match it and no other candidate, none that match another candidate alone, and none that
-    differ from it. Blocks of zeros never match. last_end is where the last article of the file ends,
-    when it arrived intact."""
+def par2_block_matches(
+    articles: list[Article],
+    last_end: Optional[int],
+    candidates: list[FilePar2Info],
+    begin: int = 0,
+    end: Optional[int] = None,
+) -> tuple[dict[int, int], set[int]]:
+    """The number of par2 blocks covered by the intact articles that match each candidate and no other,
+    by the index of the candidate, and the candidates a covered block differs from. Only blocks that
+    overlap begin to end are checked. Blocks of zeros never match. last_end is where the last article
+    of the file ends, when it arrived intact, and contradicts a candidate of another size."""
     unique: dict[int, int] = {}
     contradicted = set()
     by_size: dict[int, list[int]] = {}
     for index, candidate in enumerate(candidates):
         by_size.setdefault(candidate.blocksize, []).append(index)
+        if last_end is not None and last_end != candidate.filesize:
+            contradicted.add(index)
 
     for blocksize, indexes in by_size.items():
         # The CRC32 of a block of zeros
@@ -157,6 +164,8 @@ def match_par2_blocks(
                     blocks.setdefault(block, []).append((article.data_begin, article.data_size, article.crc32))
         for block, pieces in blocks.items():
             start = block * blocksize
+            if start + blocksize <= begin or (end is not None and start >= end):
+                continue
             full_crc = covered_crc(pieces, start, start + blocksize)
             for index in indexes:
                 candidate = candidates[index]
@@ -181,7 +190,16 @@ def match_par2_blocks(
         for holders in matches.values():
             if len(holders) == 1:
                 unique[holders[0]] = unique.get(holders[0], 0) + 1
+    return unique, contradicted
 
+
+def match_par2_blocks(
+    articles: list[Article], last_end: Optional[int], candidates: list[FilePar2Info]
+) -> Optional[FilePar2Info]:
+    """The candidate a file is, from the par2 blocks its intact articles cover: at least two blocks
+    that match it and no other candidate, none that match another candidate alone, and none that
+    differ from it"""
+    unique, contradicted = par2_block_matches(articles, last_end, candidates)
     if len(unique) == 1:
         index, count = unique.popitem()
         if count >= 2 and index not in contradicted:

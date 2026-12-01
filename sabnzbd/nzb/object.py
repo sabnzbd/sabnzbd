@@ -107,6 +107,7 @@ from sabnzbd.par2file import (
     parse_par2_file,
     is_par2_file,
     match_par2_blocks,
+    par2_block_matches,
     uncovered_blocks,
 )
 from sabnzbd.decorators import synchronized
@@ -923,8 +924,10 @@ class NzbObject(TryList):
 
         # Remove from file-tracking
         file_done = nzf.remove_article(article, success)
-        if (success or article.lowest_partnum) and not nzf.filename_checked and nzf.decodetable[0].failed:
+        if not success and article.lowest_partnum:
             self.match_par2_blocks(nzf)
+        elif success and not nzf.filename_checked and nzf.decodetable[0].failed:
+            self.match_par2_blocks(nzf, article)
 
         # File completed, remove and do checks
         if file_done:
@@ -1590,8 +1593,9 @@ class NzbObject(TryList):
             self.rename_nzf(nzf, yenc_filename)
 
     @synchronized()
-    def match_par2_blocks(self, nzf: NzbFile):
-        """Name a file whose first article failed from the par2 blocks its intact articles cover"""
+    def match_par2_blocks(self, nzf: NzbFile, article: Optional[Article] = None):
+        """Name a file whose first article failed from the par2 blocks its intact articles cover.
+        With an article, all of them are only checked when a block it touches matches one candidate."""
         if (
             nzf.filename_checked
             or nzf.md5of16k
@@ -1610,16 +1614,35 @@ class NzbObject(TryList):
         if not candidates:
             return
 
+        articles = nzf.decodetable
+        if article is not None:
+            if not article.data_size or article.data_begin is None:
+                return
+            span = max(candidate.blocksize for candidate in candidates) // article.data_size + 2
+            # All but the last article usually have the same size
+            index = article.data_begin // article.data_size
+            if index >= len(nzf.decodetable) or nzf.decodetable[index] is not article:
+                index = nzf.decodetable.index(article)
+            articles = nzf.decodetable[max(index - span, 0) : index + span + 1]
+
         intact = [
-            article
-            for article in nzf.decodetable
-            if article.crc32 is not None and not article.failed and article.data_begin is not None and article.data_size
+            xarticle
+            for xarticle in articles
+            if xarticle.crc32 is not None
+            and not xarticle.failed
+            and xarticle.data_begin is not None
+            and xarticle.data_size
         ]
         last_end = None
         if nzf.import_finished and intact and intact[-1] is nzf.decodetable[-1]:
             last_end = intact[-1].data_begin + intact[-1].data_size
 
-        if par2info := match_par2_blocks(intact, last_end, candidates):
+        if article is not None:
+            if par2_block_matches(
+                intact, last_end, candidates, article.data_begin, article.data_begin + article.data_size
+            )[0]:
+                self.match_par2_blocks(nzf)
+        elif par2info := match_par2_blocks(intact, last_end, candidates):
             logging.info("Detected filename based on par2 blocks: %s -> %s", nzf.filename, par2info.filename)
             nzf.filename_checked = True
             if par2info.filename != nzf.filename and not self.rename_nzf(nzf, par2info.filename):
