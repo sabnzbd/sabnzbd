@@ -22,7 +22,10 @@ tests.test_nzbobject - Testing functions in nzbobject.py
 import datetime
 import hashlib
 import os
+import random
+import zlib
 import pytest
+from array import array
 from unittest import mock
 
 import sabnzbd
@@ -750,6 +753,11 @@ class TestRenameOnDisk:
         assert self.read(old_path) == b"a" * 16
         assert "real.rar" not in nzo.renames
         assert "real.rar" not in nzo.filenames
+        assert not nzf.filename_checked
+
+        nzo.verify_all_filenames_and_resort()
+        assert nzf.filename == "real.rar"
+        assert self.read(nzf.filepath) == b"a" * 16
 
     def test_open_file_renamed_into_par2_subdirectory(self, nzo):
         nzf = nzo.files[0]
@@ -834,3 +842,140 @@ class TestRenameOnDisk:
         replace.assert_not_called()
         assert nzf.filename_checked
         assert nzf.filepath == path
+
+    BLOCKSIZE = 1000
+
+    @classmethod
+    def par2info(cls, name: str, data: bytes) -> FilePar2Info:
+        crcs = [
+            zlib.crc32(data[start : start + cls.BLOCKSIZE].ljust(cls.BLOCKSIZE, b"\0"))
+            for start in range(0, len(data), cls.BLOCKSIZE)
+        ]
+        return FilePar2Info(
+            name, b"", len(data), blocksize=cls.BLOCKSIZE, blockcount=len(crcs), blockcrcs=array("I", crcs)
+        )
+
+    @classmethod
+    def receive_without_first_article(cls, nzo: NzbObject, nzf: NzbFile, data: bytes, size: int = 700):
+        """Decode every article of the file intact but the first, which fails on every server"""
+        first = nzf.decodetable[0]
+        nzf.decodetable = [first]
+        nzf.articles = {first: first}
+        for index in range(1, -(-len(data) // size)):
+            nzf.add_article(("extra%d@test" % index, size))
+        nzf.import_finished = True
+        nzf.type = "yenc"
+
+        for index, article in enumerate(nzf.decodetable[1:], 1):
+            begin = index * size
+            end = min(begin + size, len(data))
+            crcs = []
+            position = begin
+            while position < end:
+                piece_end = min((position // cls.BLOCKSIZE + 1) * cls.BLOCKSIZE, end)
+                crcs.append(zlib.crc32(data[position:piece_end]))
+                position = piece_end
+            article.data_begin = begin
+            article.data_size = article.decoded_size = end - begin
+            article.crc32 = zlib.crc32(data[begin:end])
+            article.block_size = cls.BLOCKSIZE
+            article.block_crcs = array("I", crcs)
+            nzo.remove_article(article, success=True)
+        nzo.remove_article(first, success=False)
+
+    def test_failed_first_article_names_file_from_par2_blocks(self, nzo):
+        nzf = nzo.files[0]
+        old_path = nzf.prepare_filepath()
+        self.create(old_path)
+        data = random.Random(1).randbytes(4500)
+        nzo.par2packs = {
+            "set": {
+                "real.rar": self.par2info("real.rar", data),
+                "other.rar": self.par2info("other.rar", random.Random(2).randbytes(4500)),
+            }
+        }
+
+        self.receive_without_first_article(nzo, nzf, data)
+
+        assert nzf.filename_checked
+        assert nzf.filename == "real.rar"
+        assert nzf.filepath == os.path.join(nzo.download_path, "real.rar")
+        assert os.path.exists(nzf.filepath)
+        assert not os.path.exists(old_path)
+        assert nzf.file_size == 4500
+
+    def test_file_without_path_is_named_from_par2_blocks(self, nzo):
+        nzf = nzo.files[0]
+        data = random.Random(1).randbytes(4500)
+        nzo.par2packs = {"set": {"real.rar": self.par2info("real.rar", data)}}
+
+        self.receive_without_first_article(nzo, nzf, data)
+
+        assert nzf.filename == "real.rar"
+        assert nzf.filepath is None
+
+    def test_identical_files_are_not_named_from_par2_blocks(self, nzo):
+        nzf = nzo.files[0]
+        old_name = nzf.filename
+        data = random.Random(1).randbytes(4500)
+        nzo.par2packs = {"set": {"one.rar": self.par2info("one.rar", data), "two.rar": self.par2info("two.rar", data)}}
+
+        self.receive_without_first_article(nzo, nzf, data)
+
+        assert nzf.filename == old_name
+        assert not nzf.filename_checked
+
+    def test_file_outside_par2_is_not_named_from_par2_blocks(self, nzo):
+        nzf = nzo.files[0]
+        old_name = nzf.filename
+        nzo.par2packs = {"set": {"real.rar": self.par2info("real.rar", b"a" * 1000 + bytes(2000) + b"a" * 1500)}}
+
+        # Only blocks 1 and 2 are covered, both zeros
+        self.receive_without_first_article(nzo, nzf, bytes(3000))
+
+        assert nzf.filename == old_name
+        assert not nzf.filename_checked
+
+    def test_file_with_md5of16k_is_not_named_from_par2_blocks(self, nzo):
+        nzf = nzo.files[0]
+        old_name = nzf.filename
+        nzf.md5of16k = b"a" * 16
+        data = random.Random(1).randbytes(4500)
+        nzo.par2packs = {"set": {"real.rar": self.par2info("real.rar", data)}}
+
+        self.receive_without_first_article(nzo, nzf, data)
+
+        assert nzf.filename == old_name
+        assert not nzf.filename_checked
+
+    def test_par2_block_name_held_by_checked_file_is_not_taken(self, nzo):
+        holder, nzf = nzo.files[:2]
+        holder.filename = "real.rar"
+        holder.filename_checked = True
+        old_name = nzf.filename
+        data = random.Random(1).randbytes(4500)
+        nzo.par2packs = {"set": {"real.rar": self.par2info("real.rar", data)}}
+
+        self.receive_without_first_article(nzo, nzf, data)
+
+        assert nzf.filename == old_name
+
+    def test_failed_rename_from_par2_blocks_keeps_old_name(self, nzo):
+        nzf = nzo.files[0]
+        old_name = nzf.filename
+        old_path = nzf.prepare_filepath()
+        self.create(old_path)
+        data = random.Random(1).randbytes(4500)
+        nzo.par2packs = {"set": {"real.rar": self.par2info("real.rar", data)}}
+
+        with mock.patch("os.replace", side_effect=PermissionError("in use")):
+            self.receive_without_first_article(nzo, nzf, data)
+
+        assert nzf.filename == old_name
+        assert nzf.filepath == old_path
+        assert os.path.exists(old_path)
+        assert not nzf.filename_checked
+
+        nzo.match_par2_blocks(nzf)
+        assert nzf.filename == "real.rar"
+        assert nzf.filename_checked
