@@ -146,7 +146,16 @@ def match_par2_blocks(
         # The CRC32 of a block of zeros
         zeros = sabctools.crc32_multiply(0xFFFFFFFF, sabctools.crc32_xpow8n(blocksize)) ^ 0xFFFFFFFF
         matches: dict[int, list[int]] = {}
-        for block, pieces in pieces_by_block(articles, blocksize).items():
+        blocks = pieces_by_block(articles, blocksize)
+        # Articles not split at this block size count whole when they lie inside one block
+        for article in articles:
+            if (article.block_size != blocksize or article.block_crcs is None) and (
+                article.decoded_size == article.data_size
+            ):
+                block = article.data_begin // blocksize
+                if (article.data_begin + article.data_size - 1) // blocksize == block:
+                    blocks.setdefault(block, []).append((article.data_begin, article.data_size, article.crc32))
+        for block, pieces in blocks.items():
             start = block * blocksize
             full_crc = covered_crc(pieces, start, start + blocksize)
             for index in indexes:

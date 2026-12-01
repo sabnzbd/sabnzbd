@@ -462,8 +462,9 @@ class TestMatchPar2Blocks:
         return FilePar2Info(name, b"", len(data), blocksize=blocksize, blockcount=len(crcs), blockcrcs=array("I", crcs))
 
     @staticmethod
-    def articles(data: bytes, size: int, blocksize: int, keep) -> list:
-        """The decoded articles of the file, split at the block size as the decoder does"""
+    def articles(data: bytes, size: int, blocksize: int, keep, split: bool = True) -> list:
+        """The decoded articles of the file, split at the block size as the decoder does,
+        or not split when the block size was not known yet"""
         result = []
         for index, begin in enumerate(range(0, len(data), size)):
             end = min(begin + size, len(data))
@@ -481,18 +482,22 @@ class TestMatchPar2Blocks:
                     data_size=end - begin,
                     decoded_size=end - begin,
                     crc32=zlib.crc32(data[begin:end]),
-                    block_size=blocksize,
-                    block_crcs=array("I", crcs),
+                    block_size=blocksize if split else 0,
+                    block_crcs=array("I", crcs) if split else None,
                 )
             )
         return result
 
-    def match(self, data: bytes, candidates, size: int = 700, blocksize: int = BLOCKSIZE, keep=None, last=True):
+    def match(
+        self, data: bytes, candidates, size: int = 700, blocksize: int = BLOCKSIZE, keep=None, last=True, split=True
+    ):
         """Match the file against the candidates with every article but the first"""
         count = -(-len(data) // size)
         keep = range(1, count) if keep is None else keep
         return match_par2_blocks(
-            self.articles(data, size, blocksize, keep), len(data) if last and count - 1 in keep else None, candidates
+            self.articles(data, size, blocksize, keep, split),
+            len(data) if last and count - 1 in keep else None,
+            candidates,
         )
 
     def test_two_unique_matches(self):
@@ -575,3 +580,31 @@ class TestMatchPar2Blocks:
         assert self.match(large, candidates) is candidates[1]
         # Pieces split at another block size say nothing
         assert self.match(small, [candidates[1]], blocksize=500) is None
+
+    def test_whole_articles_inside_one_block_match(self):
+        data = self.data(1, 4500)
+        expected = self.candidate("one.bin", data)
+        assert (
+            self.match(data, [expected, self.candidate("other.bin", self.data(2, 4500))], size=500, split=False)
+            is expected
+        )
+
+    def test_whole_articles_across_a_block_boundary_say_nothing(self):
+        data = self.data(1, 4500)
+        assert self.match(data, [self.candidate("one.bin", data)], split=False) is None
+
+    def test_whole_articles_split_at_another_block_size_match(self):
+        data = self.data(1, 4500)
+        expected = self.candidate("one.bin", data)
+        assert self.match(data, [expected], size=500, blocksize=250) is expected
+
+    def test_whole_articles_and_pieces_together(self):
+        data = self.data(1, 4500)
+        expected = self.candidate("one.bin", data)
+        articles = self.articles(data, 500, self.BLOCKSIZE, range(2, 9))
+        # Blocks 1 and 2 come from articles decoded before the block size was known
+        for article in articles[:4]:
+            article.block_size = 0
+            article.block_crcs = None
+        assert match_par2_blocks(articles, len(data), [expected]) is expected
+        assert match_par2_blocks(articles[:4], None, [expected]) is expected
