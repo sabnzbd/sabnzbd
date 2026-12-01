@@ -923,7 +923,7 @@ class NzbObject(TryList):
 
         # Remove from file-tracking
         file_done = nzf.remove_article(article, success)
-        if not success and article.lowest_partnum:
+        if (success or article.lowest_partnum) and not nzf.filename_checked and nzf.decodetable[0].failed:
             self.match_par2_blocks(nzf)
 
         # File completed, remove and do checks
@@ -1592,7 +1592,13 @@ class NzbObject(TryList):
     @synchronized()
     def match_par2_blocks(self, nzf: NzbFile):
         """Name a file whose first article failed from the par2 blocks its intact articles cover"""
-        if nzf.filename_checked or nzf.md5of16k or nzf.is_par2 or nzf.type == "uu" or not nzf.decodetable[0].failed:
+        if (
+            nzf.filename_checked
+            or nzf.md5of16k
+            or nzf.is_par2
+            or nzf.type == "uu"
+            or not (nzf.decodetable and nzf.decodetable[0].failed)
+        ):
             return
         checked = {xnzf.filename for xnzf in itertools.chain(self.files, self.finished_files) if xnzf.filename_checked}
         candidates = [
@@ -1685,6 +1691,7 @@ class NzbObject(TryList):
         logging.info("Checking all filenames for %s", self.final_name)
         for nzf_verify in self.files:
             self.verify_nzf_filename(nzf_verify)
+            self.match_par2_blocks(nzf_verify)
         logging.info("Re-sorting %s after getting filename information", self.final_name)
         self.sort_nzfs()
 
