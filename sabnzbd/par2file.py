@@ -25,13 +25,15 @@ import os
 import re
 import struct
 import sabctools
-from dataclasses import dataclass
+from array import array
+from dataclasses import dataclass, field, fields
 from typing import BinaryIO, Optional
 
 from sabnzbd.constants import MEBI
 from sabnzbd.encoding import correct_unknown_encoding, unicode_nfc_normalize
 from sabnzbd.filesystem import get_basename, get_filename
 from sabnzbd.misc import int_conv
+from sabnzbd.nzb.article import Article
 
 PROBABLY_PAR2_RE = re.compile(r"(.*)\.vol(\d*)[+\-](\d*)\.par2", re.I)
 SCAN_LIMIT = 10 * MEBI
@@ -57,11 +59,17 @@ class FilePar2Info:
     has_duplicate: bool = False
     blocksize: int = 0
     blockcount: int = 0
+    # The CRC32 of each block
+    blockcrcs: array = field(default_factory=lambda: array("I"), compare=False, repr=False)
+
+    def __getstate__(self):
+        return None, {item.name: getattr(self, item.name) for item in fields(self) if item.name != "blockcrcs"}
 
     def __setstate__(self, state):
         # Jobs queued before the block geometry was recorded unpickle without it
         self.blocksize = 0
         self.blockcount = 0
+        self.blockcrcs = array("I")
         for name, value in state[1].items():
             setattr(self, name, value)
 
@@ -88,6 +96,81 @@ def uncovered_blocks(ranges: list[tuple[int, int]], blocksize: int, blockcount: 
         if not (index < len(merged) and merged[index][0] <= start and merged[index][1] >= end):
             uncovered += 1
     return uncovered
+
+
+def pieces_by_block(articles: list[Article], blocksize: int) -> dict[int, list[tuple[int, int, int]]]:
+    """The (start, length, crc32) of each piece of the intact articles, by the block it lies in"""
+    pieces: dict[int, list[tuple[int, int, int]]] = {}
+    for article in articles:
+        if article.block_size != blocksize or article.block_crcs is None or article.decoded_size != article.data_size:
+            continue
+        position = article.data_begin
+        end = article.data_begin + article.data_size
+        article_pieces = []
+        for crc in article.block_crcs:
+            piece_end = min((position // blocksize + 1) * blocksize, end)
+            article_pieces.append((position // blocksize, (position, piece_end - position, crc)))
+            position = piece_end
+        # Pieces that do not add up to the article are not used
+        if position == end:
+            for block, piece in article_pieces:
+                pieces.setdefault(block, []).append(piece)
+    return pieces
+
+
+def covered_crc(pieces: list[tuple[int, int, int]], start: int, end: int) -> Optional[int]:
+    """The CRC32 of the pieces when they lie end to end from start to end"""
+    crc = 0
+    position = start
+    for piece_start, length, piece_crc in sorted(pieces):
+        if piece_start != position:
+            return None
+        crc = sabctools.crc32_combine(crc, piece_crc, length)
+        position += length
+    return crc if position == end else None
+
+
+def match_par2_blocks(articles: list[Article], candidates: list[FilePar2Info]) -> Optional[FilePar2Info]:
+    """The candidate a file is, from the whole par2 blocks its intact articles cover: at least two
+    that match it and no other candidate, none that match another candidate alone, and none that
+    differ from it. Blocks of zeros never count."""
+    unique: dict[int, int] = {}
+    contradicted = set()
+    by_size: dict[int, list[int]] = {}
+    for index, candidate in enumerate(candidates):
+        by_size.setdefault(candidate.blocksize, []).append(index)
+
+    for blocksize, indexes in by_size.items():
+        # The CRC32 of a block of zeros
+        zeros = sabctools.crc32_multiply(0xFFFFFFFF, sabctools.crc32_xpow8n(blocksize)) ^ 0xFFFFFFFF
+        blocks = pieces_by_block(articles, blocksize)
+        # Articles not split at this block size count whole when they lie inside one block
+        for article in articles:
+            if (article.block_size != blocksize or article.block_crcs is None) and (
+                article.decoded_size == article.data_size
+            ):
+                block = article.data_begin // blocksize
+                if (article.data_begin + article.data_size - 1) // blocksize == block:
+                    blocks.setdefault(block, []).append((article.data_begin, article.data_size, article.crc32))
+        for block, pieces in blocks.items():
+            crc = covered_crc(pieces, block * blocksize, (block + 1) * blocksize)
+            if crc is None or crc == zeros:
+                continue
+            holders = []
+            for index in indexes:
+                candidate = candidates[index]
+                if block < candidate.blockcount and crc == candidate.blockcrcs[block]:
+                    holders.append(index)
+                else:
+                    contradicted.add(index)
+            if len(holders) == 1:
+                unique[holders[0]] = unique.get(holders[0], 0) + 1
+
+    if len(unique) == 1:
+        index, count = unique.popitem()
+        if count >= 2 and index not in contradicted:
+            return candidates[index]
+    return None
 
 
 def has_par2_in_filename(filename: str) -> bool:
@@ -326,6 +409,7 @@ def parse_par2_file(fname: str, md5of16k: dict[bytes, str]) -> tuple[str, dict[s
                 if len(filecrc32[fileid]) == -(-par2info.filesize // slice_size):
                     par2info.blocksize = slice_size
                     par2info.blockcount = len(filecrc32[fileid])
+                    par2info.blockcrcs = array("I", filecrc32[fileid])
 
                 # We found hash data, add it to final table
                 table[par2info.filename] = par2info
