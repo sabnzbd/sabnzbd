@@ -94,6 +94,7 @@ class DirectUnpacker(threading.Thread):
             or self.nzo.first_articles
             or not self.nzo.unpack
             or self.nzo.bad_articles
+            or (not self.nzo.par2packs and any(nzf.is_par2 for nzf in self.nzo.files))
         ):
             return False
         return True

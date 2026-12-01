@@ -72,6 +72,7 @@ class Job:
             unpack=True,
             first_articles=[],
             finished_files=[],
+            par2packs={},
             removed_from_queue=False,
         )
         monkeypatch.setattr(
@@ -93,7 +94,9 @@ class Job:
 
     def queue(self, volumes: list[str]):
         for volume in volumes:
-            nzf = types.SimpleNamespace(filename=os.path.basename(volume), setname=None, vol=None, assembled=False)
+            nzf = types.SimpleNamespace(
+                filename=os.path.basename(volume), setname=None, vol=None, assembled=False, is_par2=False
+            )
             self.nzo.files.append(nzf)
 
     def assemble(self, volume: str):
@@ -186,6 +189,23 @@ class TestDirectUnpacker:
         job.finish()
         assert read_file(os.path.join(job.extraction_path, "first.bin")) == self.PAYLOAD
         assert read_file(os.path.join(job.extraction_path, "second.bin")) == self.PAYLOAD[::-1]
+
+    def test_waits_for_the_names_of_a_par2_file_still_downloading(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        par2 = types.SimpleNamespace(filename="show.par2", setname=None, vol=None, assembled=False, is_par2=True)
+        job.nzo.files.append(par2)
+        for volume in volumes:
+            job.assemble(volume)
+        assert not job.unpacker.is_alive()
+
+        job.nzo.files.remove(par2)
+        job.nzo.par2packs = {"show": {}}
+        for nzf in job.nzo.finished_files:
+            job.unpacker.add(nzf)
+        wait_for(lambda: "show" in job.unpacker.success_sets)
+        job.finish()
+        assert read_file(os.path.join(job.extraction_path, "show.mkv")) == self.PAYLOAD
 
     def test_abort_while_waiting_for_a_volume_removes_the_output(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
