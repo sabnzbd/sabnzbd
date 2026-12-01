@@ -22,7 +22,12 @@ Testing SABnzbd par2 parsing
 import hashlib
 import logging
 import os
+import pickle
+import random
 import unicodedata
+import zlib
+from array import array
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -37,6 +42,7 @@ from sabnzbd.par2file import (
     PAR_UNICODE_FILE_ID,
     FilePar2Info,
     analyse_par2,
+    match_par2_blocks,
     parse_par2_file,
     uncovered_blocks,
 )
@@ -329,6 +335,44 @@ class TestPar2Parsing:
         _, table = parse_par2_file(str(extra_entry), {})
         assert table["rss_feed_test.xml"].blocksize == 0
         assert table["rss_feed_test.xml"].blockcount == 0
+        assert table["rss_feed_test.xml"].blockcrcs == array("I")
+
+    def _three_block_set(self, tmp_path) -> str:
+        """A set of one 2500 byte file in 1000 byte blocks, with block CRCs 11, 22 and 33"""
+        set_id = b"s" * 16
+        file_id = b"f" * 16
+        main = (1000).to_bytes(8, "little") + (1).to_bytes(4, "little") + file_id
+        filedesc = file_id + b"\0" * 16 + b"h" * 16 + (2500).to_bytes(8, "little") + b"data.bin"
+        ifsc = file_id + b"".join(b"\0" * 16 + crc.to_bytes(4, "little") for crc in (11, 22, 33))
+        path = tmp_path / "set.par2"
+        path.write_bytes(
+            self._packet(set_id, PAR_MAIN_ID, main)
+            + self._packet(set_id, PAR_FILE_ID, filedesc)
+            + self._packet(set_id, PAR_SLICE_ID, ifsc)
+        )
+        return str(path)
+
+    def test_block_crcs_are_kept(self, tmp_path):
+        _, table = parse_par2_file(self._three_block_set(tmp_path), {})
+        assert table["data.bin"].blockcrcs == array("I", [11, 22, 33])
+
+    def test_block_crcs_are_not_pickled(self, tmp_path):
+        _, table = parse_par2_file(self._three_block_set(tmp_path), {})
+        par2info = pickle.loads(pickle.dumps(table["data.bin"]))
+        assert par2info.blockcrcs == array("I")
+        assert par2info.blocksize == 1000
+        assert par2info.blockcount == 3
+
+    def test_block_crcs_do_not_affect_equality(self, tmp_path):
+        _, table = parse_par2_file(self._three_block_set(tmp_path), {})
+        par2info = pickle.loads(pickle.dumps(table["data.bin"]))
+        assert par2info == table["data.bin"]
+
+    def test_info_pickled_before_block_crcs_loads(self):
+        par2info = FilePar2Info.__new__(FilePar2Info)
+        par2info.__setstate__((None, {"filename": "a", "hash16k": b"x", "filesize": 5}))
+        assert par2info.blockcrcs == array("I")
+        assert par2info.blocksize == 0
 
 
 class TestAnalysePar2:
@@ -398,3 +442,136 @@ class TestUncoveredBlocks:
         arrived = [(0, 2500), (5000, 9500)]
         assert uncovered_blocks(arrived, 1000, 10, 9500) == 3
         assert uncovered_blocks(arrived, 5000, 2, 9500) == 1
+
+
+class TestMatchPar2Blocks:
+    """Tests for par2file.match_par2_blocks()."""
+
+    BLOCKSIZE = 1000
+
+    @staticmethod
+    def data(seed: int, size: int) -> bytes:
+        return random.Random(seed).randbytes(size)
+
+    def candidate(self, name: str, data: bytes, blocksize: int = BLOCKSIZE) -> FilePar2Info:
+        """The par2 entry of a file, with par2's zero-padded last block"""
+        crcs = [
+            zlib.crc32(data[start : start + blocksize].ljust(blocksize, b"\0"))
+            for start in range(0, len(data), blocksize)
+        ]
+        return FilePar2Info(name, b"", len(data), blocksize=blocksize, blockcount=len(crcs), blockcrcs=array("I", crcs))
+
+    @staticmethod
+    def articles(data: bytes, size: int, blocksize: int, keep) -> list:
+        """The decoded articles of the file, split at the block size as the decoder does"""
+        result = []
+        for index, begin in enumerate(range(0, len(data), size)):
+            end = min(begin + size, len(data))
+            if index not in keep:
+                continue
+            crcs = []
+            position = begin
+            while position < end:
+                piece_end = min((position // blocksize + 1) * blocksize, end)
+                crcs.append(zlib.crc32(data[position:piece_end]))
+                position = piece_end
+            result.append(
+                SimpleNamespace(
+                    data_begin=begin,
+                    data_size=end - begin,
+                    decoded_size=end - begin,
+                    crc32=zlib.crc32(data[begin:end]),
+                    block_size=blocksize,
+                    block_crcs=array("I", crcs),
+                )
+            )
+        return result
+
+    def match(self, data: bytes, candidates, size: int = 700, blocksize: int = BLOCKSIZE, keep=None, last=True):
+        """Match the file against the candidates with every article but the first"""
+        count = -(-len(data) // size)
+        keep = range(1, count) if keep is None else keep
+        return match_par2_blocks(
+            self.articles(data, size, blocksize, keep), len(data) if last and count - 1 in keep else None, candidates
+        )
+
+    def test_two_unique_matches(self):
+        data = self.data(1, 4500)
+        expected = self.candidate("one.bin", data)
+        assert self.match(data, [self.candidate("other.bin", self.data(2, 4500)), expected]) is expected
+
+    def test_one_unique_match_is_not_enough(self):
+        data = self.data(1, 4500)
+        candidates = [self.candidate("one.bin", data), self.candidate("other.bin", self.data(2, 4500))]
+        # Only block 2 is covered
+        assert self.match(data, candidates, size=1000, keep=[2]) is None
+
+    def test_match_shared_by_two_candidates_does_not_count(self):
+        data = self.data(1, 3500)
+        twin = data[:2000] + self.data(2, 1500)
+        candidates = [self.candidate("one.bin", data), self.candidate("twin.bin", twin)]
+        # Blocks 1 and 2 are covered, block 1 is the same in both
+        assert self.match(data, candidates, size=1000, keep=[1, 2]) is None
+
+    def test_shared_block_does_not_stop_other_unique_matches(self):
+        data = self.data(1, 4500)
+        twin = data[:2000] + self.data(2, 2500)
+        expected = self.candidate("one.bin", data)
+        assert self.match(data, [expected, self.candidate("twin.bin", twin)]) is expected
+
+    def test_unique_matches_to_two_candidates(self):
+        # The first blocks match one candidate and the last ones another
+        one = self.data(1, 4500)
+        two = self.data(2, 4500)
+        data = one[:2000] + two[2000:]
+        assert self.match(data, [self.candidate("one.bin", one), self.candidate("two.bin", two)]) is None
+
+    def test_contradicting_block(self):
+        one = self.data(1, 4500)
+        data = one[:3000] + self.data(2, 1500)
+        assert self.match(data, [self.candidate("one.bin", one)]) is None
+
+    def test_file_longer_than_the_candidate_contradicts(self):
+        data = self.data(1, 4500)
+        assert self.match(data, [self.candidate("one.bin", data[:3000])], size=1000) is None
+
+    def test_zero_blocks_never_match(self):
+        data = self.data(1, 1000) + bytes(2000) + self.data(2, 1500)
+        candidates = [self.candidate("zeros.bin", self.data(3, 1000) + bytes(2000) + self.data(4, 1500))]
+        # Only the zero blocks 1 and 2 are covered
+        assert self.match(data, candidates, size=1000, keep=[1, 2]) is None
+
+    def test_zero_blocks_can_contradict(self):
+        one = self.data(1, 4500)
+        data = one[:3000] + bytes(1500)
+        assert self.match(data, [self.candidate("one.bin", one)]) is None
+
+    def test_non_zero_blocks_match_beside_zero_blocks(self):
+        data = self.data(1, 1000) + bytes(2000) + self.data(2, 2500)
+        expected = self.candidate("one.bin", data)
+        assert self.match(data, [expected, self.candidate("other.bin", self.data(3, 5500))]) is expected
+
+    def test_short_last_block_matches(self):
+        data = self.data(1, 3700)
+        expected = self.candidate("one.bin", data)
+        # Blocks 1 and 3, the last one short
+        assert self.match(data, [expected], size=1000, keep=[1, 3]) is expected
+
+    def test_short_last_block_needs_the_last_article(self):
+        data = self.data(1, 3700)
+        assert self.match(data, [self.candidate("one.bin", data)], size=1000, keep=[1, 3], last=False) is None
+
+    def test_short_last_block_of_another_size(self):
+        data = self.data(1, 3700)
+        candidate = self.candidate("one.bin", data)
+        # The file ends 100 bytes before the candidate does
+        assert self.match(data[:3600], [candidate], size=1000, keep=[1, 3]) is None
+
+    def test_two_block_sizes_in_one_job(self):
+        small = self.data(1, 4500)
+        large = self.data(2, 4500)
+        candidates = [self.candidate("small.bin", small, 500), self.candidate("large.bin", large)]
+        assert self.match(small, candidates, blocksize=500) is candidates[0]
+        assert self.match(large, candidates) is candidates[1]
+        # Pieces split at another block size say nothing
+        assert self.match(small, [candidates[1]], blocksize=500) is None
