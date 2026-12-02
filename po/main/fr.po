@@ -394,7 +394,7 @@ msgstr "Paramètre incorrect"
 
 #: sabnzbd/cfg.py
 msgid "Feed URL required"
-msgstr ""
+msgstr "L'URL du flux est obligatoire"
 
 #: sabnzbd/cfg.py
 msgid "%s is not a valid email address"
@@ -1861,6 +1861,8 @@ msgstr "Téléchargement terminé"
 #: sabnzbd/postproc.py
 msgid "Folder %s is outside the Complete folder, this is not allowed"
 msgstr ""
+"Le dossier %s se trouve en dehors du dossier des téléchargements terminés, "
+"ce n'est pas autorisé"
 
 #. Error message
 #: sabnzbd/postproc.py
@@ -4172,45 +4174,51 @@ msgid ""
 "No feeds yet. Add a feed and SABnzbd will automatically download new items "
 "that match its filters."
 msgstr ""
+"Aucun flux pour l'instant. Ajoutez-en un et SABnzbd téléchargera "
+"automatiquement les nouveaux éléments qui correspondant à ses filtres."
 
 #: sabnzbd/skintext.py
 msgid "Automatically check this feed for new items."
 msgstr ""
+"Vérifier automatiquement la présence de nouveaux éléments dans ce flux."
 
 #: sabnzbd/skintext.py
 msgid "Add more URLs to combine several feeds into one."
-msgstr ""
+msgstr "Ajoutez d'autres URL pour regrouper plusieurs flux en un seul."
 
 #: sabnzbd/skintext.py
 msgid ""
 "Only items that appear after adding the feed are downloaded. Use \"Force "
 "Download\" to also get the items already in the feed."
 msgstr ""
+"Seuls les éléments qui apparaissent après l'ajout du flux sont téléchargés. "
+"Utilisez « Forcer le téléchargement » pour télécharger également ceux déjà "
+"présents dans le flux."
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
 msgid "Add Feed"
-msgstr ""
+msgstr "Ajouter un flux"
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
 msgid "Remove Feed"
-msgstr ""
+msgstr "Supprimer le flux"
 
 #. Config->RSS button to open the filters of a feed
 #: sabnzbd/skintext.py
 msgid "Filters"
-msgstr ""
+msgstr "Filtres"
 
 #. Config->RSS, button to add another feed URL
 #: sabnzbd/skintext.py
 msgid "Add URL"
-msgstr ""
+msgstr "Ajouter une URL"
 
 #. Config->RSS, tooltip of button to remove a feed URL
 #: sabnzbd/skintext.py
 msgid "Remove URL"
-msgstr ""
+msgstr "Supprimer l'URL"
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
@@ -4225,7 +4233,7 @@ msgstr "Forcer le téléchargement"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
-msgstr ""
+msgstr "Modifier le flux"
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4250,13 +4258,15 @@ msgstr "Filtre"
 #. Config->RSS feed option
 #: sabnzbd/skintext.py
 msgid "Fetch duplicates"
-msgstr ""
+msgstr "Récupérer les doublons"
 
 #: sabnzbd/skintext.py
 msgid ""
 "Fetch the NZB before checking for duplicates. Use for feeds that only remove"
 " items once they are fetched."
 msgstr ""
+"Récupérer le NZB avant la détection des doublons. À utiliser pour les flux "
+"qui ne retirent les éléments qu'une fois ceux-ci récupérés."
 
 #. Config->RSS filter-type selection menu
 #: sabnzbd/skintext.py
