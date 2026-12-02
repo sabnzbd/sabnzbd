@@ -348,10 +348,17 @@ def get_api_result(mode, host=SAB_HOST, port=SAB_PORT, extra_arguments={}):
     return r.text
 
 
-def create_nzb(nzb_dir: str, metadata: Optional[dict[str, str]] = None, output_file: Optional[str] = None) -> str:
+def create_nzb(
+    nzb_dir: str,
+    metadata: Optional[dict[str, str]] = None,
+    output_file: Optional[str] = None,
+    article_size: int = 500000,
+) -> str:
     """Create NZB from directory using SABNews"""
     nzb_dir_full = os.path.join(SAB_DATA_DIR, nzb_dir)
-    return tests.sabnews.create_nzb(nzb_dir=nzb_dir_full, metadata=metadata, output_file=output_file)
+    return tests.sabnews.create_nzb(
+        nzb_dir=nzb_dir_full, metadata=metadata, output_file=output_file, article_size=article_size
+    )
 
 
 def create_and_read_nzb_fp(nzbdir: str, metadata: Optional[dict[str, str]] = None) -> BinaryIO:
@@ -808,16 +815,29 @@ class DownloadFlowBasics(SABnzbdBaseTest):
         self.page.locator(".btn.btn-success").click()
         self.no_page_crash()
 
-    def download_nzb(self, nzb_dir: str, file_output: list[str], dir_name_as_job_name: bool = False):
+    def download_nzb(
+        self,
+        nzb_dir: str,
+        file_output: list[str],
+        dir_name_as_job_name: bool = False,
+        edit_nzb: Optional[Callable[[str], None]] = None,
+        names_before_pp: Optional[list[str]] = None,
+        article_size: int = 500000,
+    ):
         # Verify if the server was setup before we start
         self.is_server_configured()
 
         # Delete all jobs from queue and history
         for mode in ("queue", "history"):
             get_api_result(mode=mode, extra_arguments={"name": "delete", "value": "all", "del_files": 1})
+        get_api_result("resume_pp")
 
         # Create NZB
-        nzb_path = create_nzb(nzb_dir)
+        nzb_path = create_nzb(nzb_dir, article_size=article_size)
+        if edit_nzb:
+            edit_nzb(nzb_path)
+        if names_before_pp:
+            get_api_result("pause_pp")
 
         # Add NZB
         if dir_name_as_job_name:
@@ -832,6 +852,19 @@ class DownloadFlowBasics(SABnzbdBaseTest):
 
         # Remove NZB-file
         os.remove(nzb_path)
+
+        if names_before_pp:
+            try:
+                wait_for(
+                    lambda: not get_api_result(mode="queue", extra_arguments={"nzo_ids": job_nzo_id})["queue"]["slots"],
+                    timeout=20,
+                    err_msg="Download did not finish",
+                )
+                job_files = os.listdir(os.path.join(SAB_INCOMPLETE_DIR, test_job_name))
+                for filename in names_before_pp:
+                    assert filename in job_files, job_files
+            finally:
+                get_api_result("resume_pp")
 
         completed_dir = None
         queue = {}

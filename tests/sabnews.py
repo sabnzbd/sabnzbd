@@ -160,12 +160,12 @@ def create_nzb(
     nzb_dir: Optional[str] = None,
     metadata: Optional[dict[str, str]] = None,
     output_file: Optional[str] = None,
+    article_size: int = 500000,
 ):
     """Create an NZB from a directory or a single file.
     Pass output_file to write it somewhere other than next to the input, so callers that
     share an input directory do not have to share the output file as well.
     """
-    article_size = 500000
     files_for_nzb = []
     default_output_file = ""
 
