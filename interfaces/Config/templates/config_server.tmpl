@@ -381,11 +381,11 @@
             for(var i = 0; i < nrDays+1; i++) {
                 // Update the date
                 const checkDate = new Date(startDate)
-                checkDate.setDate(checkDate.getDate() + i);
+                checkDate.setUTCDate(checkDate.getUTCDate() + i);
 
                 // Add X-label
                 if(i % labelStep === 0) {
-                    data['labels'].push(checkDate.getDate())
+                    data['labels'].push(checkDate.getUTCDate())
                 } else {
                     data['labels'].push(NaN)
                 }
@@ -463,11 +463,9 @@
         jQuery('#chart-end').attr("min", jQuery('#chart-start').val())
     }
 
-    // Need to mitigate timezone effects!
+    // Dates are parsed as UTC midnight, so format them as UTC as well
     function toFormattedDate(date) {
-        var local = new Date(date);
-        local.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-        return local.toJSON().slice(0, 10);
+        return date.toISOString().slice(0, 10);
     }
 
     /**
