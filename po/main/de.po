@@ -865,6 +865,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Benutzer angemeldet"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Benutzer im Web-Interface angemeldet"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr ""
@@ -1368,11 +1377,6 @@ msgstr "Festplatte voll"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Warteschlange abgearbeitet"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Benutzer angemeldet"
 
 #. Notification
 #: sabnzbd/notifier.py

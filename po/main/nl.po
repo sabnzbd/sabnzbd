@@ -4,14 +4,14 @@
 # Translators:
 # Rik Brouwer, 2022
 # Robert Lampe, 2023
-# Safihre <safihre@sabnzbd.org>, 2026
 # Tristan Gerritsen <tristan@thewoosh.me>, 2026
+# Safihre <safihre@sabnzbd.org>, 2026
 # 
 msgid ""
 msgstr ""
 "Project-Id-Version: SABnzbd-5.2.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
-"Last-Translator: Tristan Gerritsen <tristan@thewoosh.me>, 2026\n"
+"Last-Translator: Safihre <safihre@sabnzbd.org>, 2026\n"
 "Language-Team: Dutch (https://app.transifex.com/sabnzbd/teams/111101/nl/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -861,6 +861,15 @@ msgstr "Te veel inlogpogingen, probeer later opnieuw."
 msgid "Login attempt refused, too many failures from %s"
 msgstr "Loginpoging afgewezen, te veel fouten van %s."
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Gebruiker ingelogd"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Gebruiker heeft ingelogd"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Inloggen mislukt, controleer gebruikersnaam en wachtwoord."
@@ -1361,11 +1370,6 @@ msgstr "Schijf is vol"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Wachtrij voltooid"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Gebruiker ingelogd"
 
 #. Notification
 #: sabnzbd/notifier.py

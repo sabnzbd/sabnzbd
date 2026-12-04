@@ -789,6 +789,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Bruker pålogget"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Bruker logget inn i webgrensesnitt"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Godkjenning mislyktes, kontroller brukernavn og passord."
@@ -1272,11 +1281,6 @@ msgstr "Harddisken er full"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Køen er ferdig"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Bruker pålogget"
 
 #. Notification
 #: sabnzbd/notifier.py

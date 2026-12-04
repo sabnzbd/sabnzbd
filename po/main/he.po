@@ -806,6 +806,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "משתמש התחבר"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "משתמש התחבר לממשק הרשת"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "אימות נכשל, בדוק שם משתמש/סיסמה."
@@ -1296,11 +1305,6 @@ msgstr "דיסק מלא"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "תור הסתיים"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "משתמש התחבר"
 
 #. Notification
 #: sabnzbd/notifier.py

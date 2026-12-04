@@ -813,6 +813,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Utilizator logat"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Utilizatorul s-a autentificat în interfața web"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Autentificare nereuşită, verifică nume utilizator/parolă."
@@ -1302,11 +1311,6 @@ msgstr "Disc plin"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Coadă finalizată"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Utilizator logat"
 
 #. Notification
 #: sabnzbd/notifier.py

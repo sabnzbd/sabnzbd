@@ -848,6 +848,15 @@ msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 "Oturum açma teşebbüsü reddedildi, %s unsurundan çok fazla başarısız girişim."
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Kullanıcı oturum açtı"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Kullanıcı web arayüzünde oturum açtı"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr ""
@@ -1348,11 +1357,6 @@ msgstr "Disk dolu"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Kuyruk bitti"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Kullanıcı oturum açtı"
 
 #. Notification
 #: sabnzbd/notifier.py

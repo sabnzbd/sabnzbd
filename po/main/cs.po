@@ -3,14 +3,14 @@
 # 
 # Translators:
 # Safihre <safihre@sabnzbd.org>, 2023
-# Iamanro, 2026
 # Pavel C <quoing_transifex@mess.cz>, 2026
+# Iamanro, 2026
 # 
 msgid ""
 msgstr ""
 "Project-Id-Version: SABnzbd-5.2.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
-"Last-Translator: Pavel C <quoing_transifex@mess.cz>, 2026\n"
+"Last-Translator: Iamanro, 2026\n"
 "Language-Team: Czech (https://app.transifex.com/sabnzbd/teams/111101/cs/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -837,6 +837,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Uživatel přihlášen"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Uživatel se přihlásil do webového rozhraní"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Ověření se nezdařilo, zkontrolujte uživatelské jméno a heslo."
@@ -1335,11 +1344,6 @@ msgstr "Plný disk"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Fronta dokončena"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Uživatel přihlášen"
 
 #. Notification
 #: sabnzbd/notifier.py

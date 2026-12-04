@@ -793,6 +793,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Käyttäjä kirjautui sisään"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Käyttäjä kirjautui sisään web-käyttöliittymään"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Varmennus epäonnistui, tarkista käyttäjänimi/salasana."
@@ -1275,11 +1284,6 @@ msgstr "Levy täynnä"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Jono valmistunut"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Käyttäjä kirjautui sisään"
 
 #. Notification
 #: sabnzbd/notifier.py

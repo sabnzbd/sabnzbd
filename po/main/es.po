@@ -851,6 +851,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "Usuario conectado"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Usuario conectado a la interfaz web"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Autenticación fallida, compruebe el usuario o la contraseña."
@@ -1360,11 +1369,6 @@ msgstr "Disco lleno"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "Cola terminada"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "Usuario conectado"
 
 #. Notification
 #: sabnzbd/notifier.py

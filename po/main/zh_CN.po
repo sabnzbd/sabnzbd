@@ -785,6 +785,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr "用户已登录"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "用户已在 web 界面登录"
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "身份认证失败，请检查用户名/密码。"
@@ -1267,11 +1276,6 @@ msgstr "磁盘空间已满"
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
 msgstr "队列已完成"
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
-msgstr "用户已登录"
 
 #. Notification
 #: sabnzbd/notifier.py

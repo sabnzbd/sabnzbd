@@ -786,6 +786,15 @@ msgstr ""
 msgid "Login attempt refused, too many failures from %s"
 msgstr ""
 
+#. Notification
+#: sabnzbd/interface.py, sabnzbd/notifier.py
+msgid "User logged in"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr ""
+
 #: sabnzbd/interface.py
 msgid "Authentication failed, check username/password."
 msgstr "Ошибка проверки подлинности. Проверьте имя и пароль."
@@ -1268,11 +1277,6 @@ msgstr ""
 #. Notification
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
 msgid "Queue finished"
-msgstr ""
-
-#. Notification
-#: sabnzbd/notifier.py
-msgid "User logged in"
 msgstr ""
 
 #. Notification
