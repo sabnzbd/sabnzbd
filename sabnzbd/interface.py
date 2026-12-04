@@ -759,6 +759,12 @@ async def login_index(request: Request):
                 response = base_redirect_response("/")
                 create_session(request, response, remember_me=remember_me)
                 logging.info("Successful login from %s", client_address_info(request))
+                await run_in_threadpool(
+                    sabnzbd.notifier.send_notification,
+                    T("User logged in"),
+                    T("User logged in to the web interface"),
+                    "new_login",
+                )
                 return response
             elif username or password:
                 error = T("Authentication failed, check username/password.")
