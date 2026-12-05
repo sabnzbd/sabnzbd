@@ -128,3 +128,6 @@ msgstr "Filter out sample files (e.g. video samples/proofs)."
 
 msgid "Pre-queue user script"
 msgstr "Pre-queue script"
+
+msgid "How much can be downloaded this Quota period (K/M/G)"
+msgstr "How much can be downloaded in this quota period (K/M/G)"

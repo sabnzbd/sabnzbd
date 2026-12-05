@@ -249,7 +249,6 @@ SKIN_TEXT = {
     "explain-Restart": TT(
         "This will restart SABnzbd.<br />Use it when you think the program has a stability problem.<br />Downloading will be paused before the restart and resume afterwards."
     ),
-    "explain-needNewLogin": TT("<br />If authentication is enabled, you will need to login again."),
     "button-advanced": TT("Advanced"),
     "button-restart": TT("Restart"),
     "explain-orphans": TT(
@@ -473,6 +472,7 @@ SKIN_TEXT = {
     "opt-nice": TT("Nice Parameters"),
     "opt-ionice": TT("IONice Parameters"),
     "opt-win_process_prio": TT("External process priority"),
+    "explain-process_priority": TT("Applies to external programs (unrar, 7zip and scripts)."),  #: Config->Switches
     "win_process_prio-high": TT("High"),
     "win_process_prio-normal": TT("Normal"),
     "win_process_prio-low": TT("Low"),
@@ -636,6 +636,7 @@ SKIN_TEXT = {
     "button-preFeed": TT("Read Feed"),  #: Config->RSS button
     "button-forceFeed": TT("Force Download"),  #: Config->RSS button
     "rss-edit": TT("Edit Feed"),  #: Config->RSS edit button
+    "rss-incorrectFilter": TT("Incorrect filter"),  #: Config->RSS shown for a filter that cannot be used
     "rss-nextscan": TT("Next scan at"),  #: Config->RSS when will be the next RSS scan
     "rss-order": TT("Order"),  #: Config->RSS table column header
     "rss-type": TT("Type"),  #: Config->RSS table column header
@@ -740,7 +741,8 @@ SKIN_TEXT = {
     "opt-nscript_script": TT("Script"),  #: Notification Script settings
     "opt-nscript_parameters": TT("Parameters"),  #: Notification Script settings
     "explain-nscript_enable": TT("Executes a custom script"),  #: Notification Scriptsettings
-    "explain-nscript_script": TT("Which script should we execute for notification?"),  #: Notification Scriptsettings
+    "explain-nscript_script": TT("Which script should we execute for notification?"),  #: Notification Script settings
+    "explain-nscript_parameters": TT("Optional"),  #: Notification Script settings
     # Config->Cat
     "explain-catTags": TT(
         'Indexers can supply a category inside the NZB which SABnzbd will try to match to the categories defined below. Additionally, you can add terms to "Indexer Categories / Groups" to match more categories. Use commas to separate terms. Wildcards in the terms are supported. <br>More information can be found on the Wiki.'
@@ -750,6 +752,9 @@ SKIN_TEXT = {
     "catFolderPath": TT("Folder/Path"),
     "catTags": TT("Indexer Categories / Groups"),
     # Config->Sorting
+    "sort-example": TT("Example"),  #: Config->Sorting, label of an example in the help
+    "sort-resolution": TT("Resolution"),  #: Config->Sorting, label of the resolution in the sorting examples
+    "sort-validProperties": TT("Valid properties"),  #: Config->Sorting, label of the list of valid properties
     "sort-legenda": TT("Pattern Key"),
     "button-clear": TT("Clear"),
     "movieSort": TT("Movie Sorting"),
