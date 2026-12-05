@@ -117,7 +117,9 @@ class Indexer:
         headers = {"User-Agent": f"SABnzbd/{sabnzbd.__version__}"}
         logging.debug("Fetching indexer-URL: %s", url)
         try:
-            response = requests.get(url, headers=headers, timeout=DEFAULT_TIMEOUT)
+            response = requests.get(
+                url, headers=headers, timeout=DEFAULT_TIMEOUT, verify=sabnzbd.cfg.enable_https_verification()
+            )
             response.raise_for_status()
             return parse_xml_response(response.content)
         except requests.HTTPError:
