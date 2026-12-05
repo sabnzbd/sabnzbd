@@ -2858,10 +2858,6 @@ msgstr ""
 "a continuaci&oacuten."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr "Si la autenticación esta activada, tendrás que conectarte de nuevo."
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "Avanzado"
 
@@ -3676,6 +3672,11 @@ msgstr "Parámetros IONice"
 msgid "External process priority"
 msgstr "Prioridad del proceso externo"
 
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
 msgstr "Desconectar si la cola está vacía"
@@ -4031,7 +4032,7 @@ msgstr ""
 "En caso de fallos de conexión, la cola de descarga se pausará por unos "
 "minutos en lugar de omitir este servidor"
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "Opcional"
@@ -4179,6 +4180,11 @@ msgstr "Forzar Descarga"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
+msgstr ""
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
 msgstr ""
 
 #. Config->RSS when will be the next RSS scan
@@ -4566,7 +4572,7 @@ msgstr "Activar script de notificación"
 msgid "Executes a custom script"
 msgstr "Ejecutar un script personalizado"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "¿Que script deberíamos ejecutar para notificaciones?"
@@ -4603,6 +4609,21 @@ msgstr "Directorio/Ruta"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "Categorías Indexer / Grupos"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr "Ejemplo"
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"

@@ -2780,10 +2780,6 @@ msgstr ""
 "יציבות.<br />הורדה תושהה לפני ההפעלה מחדש ותומשך לאחר מכן."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr "<br />אם אימות מאופשר, תצטרך להיכנס שוב."
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "מתקדם"
 
@@ -3554,6 +3550,11 @@ msgstr "פרמטרי IONice"
 msgid "External process priority"
 msgstr "עדיפות תהליך חיצוני"
 
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
 msgstr "התנתק בתור ריק"
@@ -3888,7 +3889,7 @@ msgstr ""
 "במקרה של כישלונות חיבור, תור ההורדות יושהה למשך כמה דקות במקום דילוג על השרת"
 " הזה"
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "רשותי"
@@ -4033,6 +4034,11 @@ msgstr "אלץ הורדה"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
+msgstr ""
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
 msgstr ""
 
 #. Config->RSS when will be the next RSS scan
@@ -4416,7 +4422,7 @@ msgstr "אפשר תסריט התראות"
 msgid "Executes a custom script"
 msgstr "מבצע תסריט מותאם אישית"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "איזה תסריט עלינו לבצע עבור התראות?"
@@ -4450,6 +4456,21 @@ msgstr "תיקייה/נתיב"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "קטגוריות / קבוצות של מדדן"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr "דוגמה"
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"

@@ -2831,12 +2831,6 @@ msgstr ""
 "riavvio e riprenderà dopo."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr ""
-"<br />Se l'autenticazione è abilitata, dovrai effettuare nuovamente "
-"l'accesso."
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "Avanzate"
 
@@ -3648,6 +3642,11 @@ msgstr "Parametri IONice"
 msgid "External process priority"
 msgstr "Priorità processo esterno"
 
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
 msgstr "Disconnetti a coda vuota"
@@ -3997,7 +3996,7 @@ msgstr ""
 "In caso di fallimenti di connessione, la coda di download verrà messa in "
 "pausa per alcuni minuti invece di saltare questo server"
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "Opzionale"
@@ -4144,6 +4143,11 @@ msgstr "Forza download"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
+msgstr ""
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
 msgstr ""
 
 #. Config->RSS when will be the next RSS scan
@@ -4528,7 +4532,7 @@ msgstr "Abilita script di notifica"
 msgid "Executes a custom script"
 msgstr "Esegue uno script personalizzato"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "Quale script dobbiamo eseguire per la notifica?"
@@ -4566,6 +4570,21 @@ msgstr "Cartella/Percorso"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "Categorie / Gruppi indicizzatore"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr ""
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"

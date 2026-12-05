@@ -2882,12 +2882,6 @@ msgstr ""
 "Les téléchargements en cours seront mis en pause puis repris."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr ""
-"<br />Si l'authentification est activée, vous devrez vous identifier à "
-"nouveau."
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "Options avancées"
 
@@ -3722,6 +3716,11 @@ msgstr "Paramètres 'IONice'"
 msgid "External process priority"
 msgstr "Priorité de processus externe"
 
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
 msgstr "Se déconnecter lorsque la file d'attente est vide"
@@ -4083,7 +4082,7 @@ msgstr ""
 "En cas d'échecs de connexion, la file d'attente des téléchargements sera "
 "mise en pause pendant quelques minutes au lieu de passer au serveur suivant."
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "Optionnel"
@@ -4238,6 +4237,11 @@ msgstr "Forcer le téléchargement"
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
 msgstr "Modifier le flux"
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
+msgstr ""
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4629,7 +4633,7 @@ msgstr "Activer le script de notification"
 msgid "Executes a custom script"
 msgstr "Exécute un script personnalisé"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "Quel script devons-nous utiliser pour les notifications ?"
@@ -4667,6 +4671,21 @@ msgstr "Dossier/Chemin"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "Catégories de l'indexeur / Groupes"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr "Exemple"
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"

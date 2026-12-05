@@ -2743,10 +2743,6 @@ msgid ""
 msgstr "这将重新启动 SABnzbd。<br />如果您认为程序存在稳定性问题，请使用该项。<br />重启前将暂停下载，之后将继续下载。"
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr "<br />若启用身份认证，您将需要重新登录。"
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "高级"
 
@@ -3478,6 +3474,11 @@ msgstr "IONice 参数"
 msgid "External process priority"
 msgstr "外部进程优先级"
 
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
 msgstr "清空队列时断开"
@@ -3798,7 +3799,7 @@ msgid ""
 "minutes instead of skipping this server"
 msgstr "在连接失败的情况下，下载队列将暂停几分钟，而不是跳过此服务器"
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "可选"
@@ -3941,6 +3942,11 @@ msgstr "强制下载"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
+msgstr ""
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
 msgstr ""
 
 #. Config->RSS when will be the next RSS scan
@@ -4318,7 +4324,7 @@ msgstr "启用通知脚本"
 msgid "Executes a custom script"
 msgstr "执行自定义脚本"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "应该执行哪个脚本来发出通知?"
@@ -4350,6 +4356,21 @@ msgstr "文件夹/路径"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "索引 Categories / Groups"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr "示例"
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"

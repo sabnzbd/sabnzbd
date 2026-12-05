@@ -2745,10 +2745,6 @@ msgstr ""
 "проблем стабилности.<br />Преузимање ће бити паузирано и наставиће се после."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr ""
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr ""
 
@@ -3507,6 +3503,11 @@ msgstr "Параметри 'IONice'"
 msgid "External process priority"
 msgstr ""
 
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
 msgstr "Заустави везу када је ред празан"
@@ -3829,7 +3830,7 @@ msgid ""
 "minutes instead of skipping this server"
 msgstr ""
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "Опционо"
@@ -3972,6 +3973,11 @@ msgstr "Натерај преузимање"
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
 msgid "Edit Feed"
+msgstr ""
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
 msgstr ""
 
 #. Config->RSS when will be the next RSS scan
@@ -4346,7 +4352,7 @@ msgstr ""
 msgid "Executes a custom script"
 msgstr ""
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr ""
@@ -4376,6 +4382,21 @@ msgstr "Фасцикла/Путања"
 
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
+msgstr ""
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr "Примери"
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
 msgstr ""
 
 #: sabnzbd/skintext.py
