@@ -62,7 +62,7 @@
                     </tr>
                     <!--#end if#-->
                     <tr class="data-row">
-                        <td class="nzbsearch-favicon-col"><div class="favicon" style="background-image: url(//$indexer['baselink']/favicon.ico);" data-domain="$indexer['baselink']"></div></td>
+                        <td class="nzbsearch-favicon-col"><div class="favicon" data-domain="$indexer['baselink']"></div></td>
                         <td><input type="checkbox" name="enable" value="1" class="toggleIndexerCheckbox" data-name="$indexer['name']" <!--#if $indexer['enable'] then 'checked="checked"' else ""#--> /></td>
                         <td><input type="text" name="name" value="$indexer['name']" size="25" required /></td>
                         <td><input type="text" name="host" value="$indexer['host']" size="25" /></td>

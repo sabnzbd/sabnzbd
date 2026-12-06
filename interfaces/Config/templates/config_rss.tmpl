@@ -38,7 +38,7 @@
         <div class="col1 padding">
             <ul class="feed-uris">
                 <!--#for $uri_index, $uri in enumerate($rss[$feed_item]['uri'])#-->
-                <li><div class="favicon" data-domain="$rss[$feed_item]['baselink'][$uri_index]" style="background-image: url(//$rss[$feed_item]['baselink'][$uri_index]/favicon.ico);"></div> $uri</li>
+                <li><div class="favicon" data-domain="$rss[$feed_item]['baselink'][$uri_index]"></div> $uri</li>
                 <!--#end for#-->
             </ul>
             <p class="feed-stats">
@@ -378,9 +378,9 @@
                             <td data-sort-value="$job['age_ms']">$job['age']</td>
                             <td data-sort-value="$job['baselink']" title="$job['baselink']">
                                 <!--#if not $job['infourl']#-->
-                                <div class="favicon source-icon" style="background-image: url(//$job['baselink']/favicon.ico);" data-domain="$job['baselink']"></div>
+                                <div class="favicon source-icon" data-domain="$job['baselink']"></div>
                                 <!--#else#-->
-                                <a class="favicon source-icon" href="$job['infourl']" target="_blank" style="background-image: url(//$job['baselink']/favicon.ico);" data-domain="$job['baselink']"></a>
+                                <a class="favicon source-icon" href="$job['infourl']" target="_blank" data-domain="$job['baselink']"></a>
                                 <!--#end if#-->
                             </td>
                         </tr>
@@ -421,9 +421,9 @@
                             <td data-sort-value="$job['age_ms']">$job['age']</td>
                             <td data-sort-value="$job['baselink']" title="$job['baselink']">
                                 <!--#if not $job['infourl']#-->
-                                <div class="favicon source-icon" style="background-image: url(//$job['baselink']/favicon.ico);" data-domain="$job['baselink']"></div>
+                                <div class="favicon source-icon" data-domain="$job['baselink']"></div>
                                 <!--#else#-->
-                                <a class="favicon source-icon" href="$job['infourl']" target="_blank" style="background-image: url(//$job['baselink']/favicon.ico);" data-domain="$job['baselink']"></a>
+                                <a class="favicon source-icon" href="$job['infourl']" target="_blank" data-domain="$job['baselink']"></a>
                                 <!--#end if#-->
                             </td>
                         </tr>
@@ -459,9 +459,9 @@
                                 <td data-sort-value="$job['age_ms']">$job['age']</td>
                                 <td data-sort-value="$job['baselink']" title="$job['baselink']">
                                     <!--#if not $job['infourl']#-->
-                                    <div class="favicon source-icon" style="background-image: url(//$job['baselink']/favicon.ico);" data-domain="$job['baselink']"></div>
+                                    <div class="favicon source-icon" data-domain="$job['baselink']"></div>
                                     <!--#else#-->
-                                    <a class="favicon source-icon" href="$job['infourl']" target="_blank" style="background-image: url(//$job['baselink']/favicon.ico);" data-domain="$job['baselink']"></a>
+                                    <a class="favicon source-icon" href="$job['infourl']" target="_blank" data-domain="$job['baselink']"></a>
                                     <!--#end if#-->
                                 </td>
                             </tr>

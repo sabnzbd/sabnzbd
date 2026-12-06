@@ -266,12 +266,16 @@ function config_failure() {
 
 function loadFavicons() {
     $('.favicon').each(function(i, container) {
-        var faviconUrl = '//' + $(container).data('domain') + '/favicon.ico'
+        // No referrer, some sites block hotlinking from other origins
         var faviconImage = new Image()
-        faviconImage.src = faviconUrl
+        faviconImage.referrerPolicy = 'no-referrer'
+        faviconImage.onload = function() {
+            $(container).append(faviconImage)
+        }
         faviconImage.onerror = function() {
             $(container).append('<span class="glyphicon glyphicon-list"></span>')
         }
+        faviconImage.src = '//' + $(container).data('domain') + '/favicon.ico'
     })
 }
 function do_restart() {
