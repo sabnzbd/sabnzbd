@@ -857,6 +857,10 @@ h2.activeRSS {
     color: var(--clr-text);
 }
 
+.item-disabled .feed-stats span {
+    background-color: var(--clr-surface);
+}
+
 /* A single URL can't be removed */
 .feed-url-row:only-of-type .input-group-btn {
     display: none;
@@ -1204,7 +1208,7 @@ input[type="checkbox"] {
     line-height: 1.1em;
 }
 
-.Servers .col2.server-disabled .label {
+.Servers .col2.item-disabled .label {
     color: #777 !important;
 }
 
@@ -1290,7 +1294,7 @@ input[type="checkbox"] {
     margin: 5px 0px 0px;
 }
 
-.server-disabled {
+.item-disabled {
     background-color: #eee;
 }
 
@@ -1698,6 +1702,10 @@ html[data-color-scheme="night" i] {
         background: none repeat scroll 0 0 var(--clr-surface-alt);
     }
 
+    .col2.item-disabled h3 {
+        background-color: var(--clr-surface);
+    }
+
     /* Various elements that need the alt surface */
     .catTable,
     .dropdown-menu .divider,
@@ -1711,7 +1719,7 @@ html[data-color-scheme="night" i] {
     .navbar-default .navbar-nav>li>a:focus,
     .navbar-logo:hover,
     .quoteBlock,
-    .server-disabled,
+    .item-disabled,
     #serverResponse,
     .table>tbody>tr:nth-child(odd),
     .table-striped>tbody>tr:nth-child(odd),
@@ -1987,6 +1995,10 @@ html[data-color-scheme="night" i] {
             background: none repeat scroll 0 0 var(--clr-surface-alt);
         }
 
+        .col2.item-disabled h3 {
+            background-color: var(--clr-surface);
+        }
+
         /* Various elements that need the alt surface */
         .catTable,
         .dropdown-menu .divider,
@@ -2000,7 +2012,7 @@ html[data-color-scheme="night" i] {
         .navbar-default .navbar-nav>li>a:focus,
         .navbar-logo:hover,
         .quoteBlock,
-        .server-disabled,
+        .item-disabled,
         #serverResponse,
         .table>tbody>tr:nth-child(odd),
         .table-striped>tbody>tr:nth-child(odd),

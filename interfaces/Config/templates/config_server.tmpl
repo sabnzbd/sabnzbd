@@ -156,8 +156,8 @@
             <input type="hidden" name="output" value="json" />
             <input type="hidden" name="server" value="$server['name']" />
 
-            <div class="section <!--#if int($server['enable']) == 0 then 'server-disabled' else ""#-->">
-                <div class="col2 <!--#if int($server['enable']) == 0 then 'server-disabled' else ""#-->">
+            <div class="section <!--#if int($server['enable']) == 0 then 'item-disabled' else ""#-->">
+                <div class="col2 <!--#if int($server['enable']) == 0 then 'item-disabled' else ""#-->">
                     <h3 title="$server['displayname']">$server['displayname'] <a href="$help_uri" target="_blank"><span class="glyphicon glyphicon-question-sign"></span></a></h3>
                     <!--#if int($server['enable']) != 0 #-->
                         <!--#if $last_prio != $server['priority'] and $cur_prio_color+1 < len($prio_colors) #-->
@@ -499,8 +499,8 @@
             Click events
         **/
         jQuery('.showserver').click(function () {
-            if(jQuery(this).parent().hasClass('server-disabled')) {
-                jQuery(this).parent().parent().toggleClass('server-disabled')
+            if(jQuery(this).parent().hasClass('item-disabled')) {
+                jQuery(this).parent().parent().toggleClass('item-disabled')
             }
             jQuery(this).parent().next().toggle();
             jQuery(this).parent().next().next().toggle();

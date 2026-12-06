@@ -250,7 +250,7 @@ small {
 html[data-color-scheme="night" i] {
     .language:hover,
     .quoteBlock,
-    .server-disabled,
+    .item-disabled,
     #serverResponse {
         background-color: var(--clr-surface-alt) !important;
         color: var(--clr-text) !important;
@@ -282,7 +282,7 @@ html[data-color-scheme="night" i] {
     html:not([data-color-scheme="light" i]) {
         .language:hover,
         .quoteBlock,
-        .server-disabled,
+        .item-disabled,
         #serverResponse {
             background-color: var(--clr-surface-alt) !important;
             color: var(--clr-text) !important;

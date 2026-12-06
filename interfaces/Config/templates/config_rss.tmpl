@@ -20,8 +20,8 @@
     <!--#for $cur, $feed_item in enumerate(sorted($rss.keys(), key=lambda x: x.lower()))#-->
     <!--#set $feed_item_html = html.escape($feed_item)#-->
     <!--#set $feed_enabled = int($rss[$feed_item]['enable']) != 0#-->
-    <div class="section rss-feed <!--#if not $feed_enabled then 'server-disabled' else ''#-->">
-        <div class="col2 <!--#if not $feed_enabled then 'server-disabled' else ''#-->">
+    <div class="section rss-feed <!--#if not $feed_enabled then 'item-disabled' else ''#-->">
+        <div class="col2 <!--#if not $feed_enabled then 'item-disabled' else ''#-->">
             <h3 title="$feed_item_html">$feed_item_html <a href="$help_uri" target="_blank"><span class="glyphicon glyphicon-question-sign"></span></a></h3>
             <table>
                 <tr>
