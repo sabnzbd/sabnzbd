@@ -117,8 +117,12 @@ class Indexer:
         headers = {"User-Agent": f"SABnzbd/{sabnzbd.__version__}"}
         logging.debug("Fetching indexer-URL: %s", url)
         try:
+            # OptionBool returns an int, but verify requires a bool otherwise it's used as a path
             response = requests.get(
-                url, headers=headers, timeout=DEFAULT_TIMEOUT, verify=sabnzbd.cfg.enable_https_verification()
+                url,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+                verify=bool(sabnzbd.cfg.enable_https_verification()),
             )
             response.raise_for_status()
             return parse_xml_response(response.content)
