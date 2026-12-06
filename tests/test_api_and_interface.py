@@ -200,6 +200,23 @@ class TestApiInternals:
         line = b"2026-05-19 18:35:18,271::WARNING::[interface:689] Refused connection from: %s [Mozilla/5.0]\n" % label
         assert api.sanitize_line(line).count(b"%s [Mozilla/5.0]" % expected) == 1
 
+    @pytest.mark.parametrize(
+        "line, expected",
+        [
+            (
+                b"Grabbing URL https://example.invalid/getnzb?id=123&r=DummyToken12345678901\n",
+                b"Grabbing URL https://example.invalid/getnzb?id=<REMOVED>&r=<REMOVED>\n",
+            ),
+            (
+                b"Retrying https://example.invalid/getnzb?r=abc%2Fdef%2B&attempt=2#part\n",
+                b"Retrying https://example.invalid/getnzb?r=<REMOVED>&attempt=<REMOVED>#part\n",
+            ),
+            (b"Opening https://example.invalid/getnzb\n", b"Opening https://example.invalid/getnzb\n"),
+        ],
+    )
+    def test_log_sanitize_url_query(self, line, expected):
+        assert api.sanitize_line(line) == expected
+
 
 def run_get_request_params(method, query_string="", body=b"", content_type=None, merge_query=False):
     """Drive interface.get_request_params with a real Starlette Request"""

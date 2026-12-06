@@ -753,6 +753,7 @@ LOG_INI_HIDE_RE = re.compile(
     re.I,
 )
 LOG_NNTP_AUTH_RE = re.compile(rb"(authinfo (?:user|pass)) [^\\'\'\r\n]+", re.I)
+LOG_URL_QUERY_RE = re.compile(rb"(https?://[^\s\"'<>?#]+\?)([^\s\"'<>#]+)", re.I)
 LOG_HASH_RE = re.compile(rb"([a-zA-Z\d]{25})", re.I)
 LOG_REMOTE_LABEL_RE = re.compile(
     rb"(?P<ip>\[[A-Fa-f0-9:.]+]|(?:\d{1,3}\.){3}\d{1,3}|(?:[A-Fa-f0-9:]+:+)+[A-Fa-f0-9.]+)"
@@ -785,11 +786,21 @@ def remote_label_replacement(m: re.Match[bytes]) -> bytes:
     return label + b" [%s]" % m.group("ua")
 
 
+def sanitize_url_query(match: re.Match[bytes]) -> bytes:
+    """Remove every query value from a URL while keeping parameter names for diagnostics"""
+    params = []
+    for param in match.group(2).split(b"&"):
+        key, separator, _ = param.partition(b"=")
+        params.append(key + separator + b"<REMOVED>" if separator else param)
+    return match.group(1) + b"&".join(params)
+
+
 def sanitize_line(line: bytes, cur_user_bytes: Optional[bytes] = None) -> bytes:
     """Apply regex substitutions to a single line to remove sensitive data"""
     line = LOG_JSON_RE.sub(b"'\\1': '<REMOVED>'", line)
     line = LOG_INI_HIDE_RE.sub(b"\\1 = <REMOVED>", line)
     line = LOG_NNTP_AUTH_RE.sub(b"\\1 <REMOVED>", line)
+    line = LOG_URL_QUERY_RE.sub(sanitize_url_query, line)
     line = LOG_HASH_RE.sub(b"<HASH>", line)
     line = LOG_REMOTE_LABEL_RE.sub(remote_label_replacement, line)
     if cur_user_bytes:
