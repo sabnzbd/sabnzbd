@@ -629,10 +629,10 @@ class TestDiskspaceCheck:
         try:
             sabnzbd.Downloader = self.mock_downloader
             sabnzbd.Scheduler = self.mock_scheduler
-            sabnzbd.notifier = self.mock_notifier
-            sabnzbd.emailer = self.mock_emailer
 
             with (
+                mock.patch.object(sabnzbd, "notifier", self.mock_notifier),
+                mock.patch.object(sabnzbd, "emailer", self.mock_emailer),
                 mock.patch("sabnzbd.assembler.diskspace_single") as self.mock_diskspace,
                 mock.patch("sabnzbd.assembler.get_complete_directory") as self.mock_get_complete_dir,
                 mock.patch("sabnzbd.assembler.same_device", return_value=False) as self.mock_same_device,
@@ -649,8 +649,6 @@ class TestDiskspaceCheck:
         finally:
             del sabnzbd.Downloader
             del sabnzbd.Scheduler
-            del sabnzbd.notifier
-            del sabnzbd.emailer
 
     def _set_diskspace(self, download_free_gb: float, complete_free_gb: float, complete_path: str = "/complete"):
         spaces = {
@@ -775,10 +773,10 @@ class TestDiskspaceCheckScenarios:
         try:
             sabnzbd.Downloader = self.mock_downloader
             sabnzbd.Scheduler = self.mock_scheduler
-            sabnzbd.notifier = mock.Mock()
-            sabnzbd.emailer = mock.Mock()
 
             with (
+                mock.patch.object(sabnzbd, "notifier"),
+                mock.patch.object(sabnzbd, "emailer"),
                 mock.patch("sabnzbd.assembler.diskspace_single") as self.mock_diskspace,
                 mock.patch("sabnzbd.assembler.get_complete_directory") as self.mock_get_complete_dir,
                 mock.patch("sabnzbd.assembler.same_device") as self.mock_same_device,
@@ -791,8 +789,6 @@ class TestDiskspaceCheckScenarios:
         finally:
             del sabnzbd.Downloader
             del sabnzbd.Scheduler
-            del sabnzbd.notifier
-            del sabnzbd.emailer
 
     def _run_check(
         self,
