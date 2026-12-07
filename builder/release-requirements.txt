@@ -17,9 +17,9 @@ update-checker==1.0.1
 websocket-client==1.9.2
 
 # requests dependencies
-charset_normalizer==3.5.2
+charset_normalizer==3.5.3
 idna==3.20
-certifi==2026.10.23
+certifi==2026.11.20
 
 # cryptography (via pyjwt[crypto]) dependencies
 cryptography==49.0.0
