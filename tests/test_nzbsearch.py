@@ -301,6 +301,28 @@ class TestNzbIndexerSearch:
         results, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
         assert len(results) == 2  # only the reachable indexer's results
 
+    def test_failed_search_is_logged_as_warning(self, httpserver: HTTPServer, caplog):
+        httpserver.expect_request("/bad/api").respond_with_data("Forbidden", status=403)
+        _make_indexer_config("broken", httpserver, mount="/bad")
+
+        with caplog.at_level("WARNING"):
+            run_async(nzbsearch.NzbIndexerSearch().search("show"))
+        assert any(
+            "broken" in r.message and "HTTP 403" in r.message for r in caplog.records if r.levelname == "WARNING"
+        )
+
+    def test_indexer_test_rejects_bad_key_when_caps_is_public(self, httpserver: HTTPServer):
+        def handler(request):
+            if request.args.get("t") == "caps":
+                return Response(_data("nzbsearch_results_a.xml"), content_type="application/rss+xml")
+            return Response('<error code="100" description="Incorrect user credentials"/>')
+
+        httpserver.expect_request("/pub/api").respond_with_handler(handler)
+        indexer = _make_indexer("pub", httpserver)
+        indexer.api_url = httpserver.url_for("/pub/api")
+        with pytest.raises(nzbsearch.IndexerError, match="Incorrect user credentials"):
+            indexer.test()
+
     def test_no_indexers_configured(self):
         results, total_available = run_async(nzbsearch.NzbIndexerSearch().search("show"))
         assert results == []

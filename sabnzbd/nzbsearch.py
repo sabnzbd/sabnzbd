@@ -132,8 +132,10 @@ class Indexer:
             raise IndexerError(f"Cannot reach indexer: {error}")
 
     def test(self):
-        """Verify that the indexer accepts its configured credentials."""
+        """Verify that the indexer accepts its configured credentials.
+        Some indexers serve t=caps publicly, so also run a minimal search (like Sonarr, etc)"""
         self.fetch(t="caps")
+        self.fetch(t="search", limit=1, o="xml")
 
     def get_categories(self) -> list[ET.Element]:
         """Return the categories advertised by this indexer."""
@@ -283,9 +285,9 @@ class NzbIndexerSearch:
             logging.debug("Indexer %s returned %s results", indexer.name, len(results))
             return results, reported_total
         except IndexerError as error:
-            logging.info("Indexer %s search failed: %s", indexer.name, error)
+            logging.warning("Indexer %s search failed: %s", indexer.name, error)
         except Exception as error:
-            logging.info("Indexer %s search failed: %s", indexer.name, error)
+            logging.warning("Indexer %s search failed: %s", indexer.name, error)
             logging.debug("Traceback: ", exc_info=True)
         return [], None
 
