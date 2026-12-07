@@ -644,7 +644,10 @@ function HistoryModel(parent, data) {
     // Set as text, not via .load(), since the script output is untrusted
     // and .load() would insert it as HTML and execute any markup in it
     self.showScriptLog = function() {
-        $.get('./scriptlog?name=' + self.id, function(result) {
+        callAPI({
+            mode: 'scriptlog',
+            value: self.id
+        }).done(function(result) {
             var modal = $('#history-script-log');
             modal.find('.modal-body pre').text(result);
             modal.find('.modal-title').text(self.historyStatus.name());

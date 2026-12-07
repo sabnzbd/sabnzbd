@@ -21,6 +21,7 @@ tests.test_api - Tests for API functions
 
 import json
 import os
+import zlib
 from functools import cached_property
 import pytest
 from random import choice, randint
@@ -255,6 +256,38 @@ class TestApiSessions:
         result = json.loads(run_api_handler(QueryParams({"mode": "sessions", "name": "delete_all"})).body)
         assert result["status"] is True
         assert session_store.public_list() == []
+
+
+class TestApiScriptlog:
+    """The mode=scriptlog api-call: the post-processing script output of a history job as plain text"""
+
+    @pytest.fixture
+    def history_db(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(db.HistoryDB, "db_path", str(tmp_path / DB_HISTORY_NAME))
+        monkeypatch.setattr(db.HistoryDB, "startup_done", False)
+        pool = db.HistoryDBPool(max_connections=1)
+        monkeypatch.setattr(sabnzbd, "db_pool", pool)
+        fake_history_db = FakeHistoryDB(db.HistoryDB.db_path)
+        yield fake_history_db
+        fake_history_db.close()
+        pool.close()
+
+    def test_returns_plain_text(self, history_db):
+        nzo_id = history_db.add_fake_history_job("Ubuntu.Linux.ISO-Usenet")
+        history_db.execute(
+            "UPDATE history SET script_log = ? WHERE nzo_id = ?", (zlib.compress(b"<b>output</b>"), nzo_id)
+        )
+        history_db.connection.commit()
+        result = run_api_handler(QueryParams({"mode": "scriptlog", "value": nzo_id}))
+        assert result.media_type == "text/plain"
+        assert result.body == b"<b>output</b>"
+
+    def test_unknown_job_is_empty(self, history_db):
+        assert run_api_handler(QueryParams({"mode": "scriptlog", "value": "SABnzbd_nzo_nope"})).body == b""
+
+    def test_missing_value(self):
+        result = json.loads(run_api_handler(QueryParams({"mode": "scriptlog"})).body)
+        assert result["status"] is False
 
 
 class TestGetRequestParams:

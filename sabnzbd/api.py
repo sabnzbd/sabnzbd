@@ -37,7 +37,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams, UploadFile
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response, StreamingResponse
+from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 # For json.dumps, orjson is magnitudes faster than ujson, but it is harder to
 # compile due to Rust dependency. Since the output is the same, we support all modules.
@@ -844,6 +844,14 @@ def _api_showlog(name: str, kwargs: QueryParams) -> StreamingResponse:
     return build_log_response()
 
 
+def _api_scriptlog(name: str, kwargs: QueryParams) -> Response:
+    """API: accepts value(=nzo_id), returns the output of the post-processing script as plain text"""
+    if value := kwargs.get("value"):
+        with sabnzbd.db_pool.connection() as history_db:
+            return PlainTextResponse(history_db.get_script_log(value))
+    return report(kwargs, _MSG_NO_VALUE)
+
+
 def _api_sessions(name: str, kwargs: QueryParams) -> Response:
     """API: list the active web-UI login sessions"""
     return report(kwargs, keyword="sessions", data=sabnzbd.SessionStore.public_list())
@@ -1238,6 +1246,7 @@ _api_table: ApiHandlerTable = {
     ("shutdown", ""): ApiEntry(_api_shutdown, 3),
     ("warnings", ""): ApiEntry(_api_warnings, 2),
     ("showlog", ""): ApiEntry(_api_showlog, 3),
+    ("scriptlog", ""): ApiEntry(_api_scriptlog, 2),
     ("sessions", ""): ApiEntry(_api_sessions, 3),
     ("sessions", "delete"): ApiEntry(_api_sessions_delete, 3),
     ("sessions", "delete_all"): ApiEntry(_api_sessions_delete_all, 3),

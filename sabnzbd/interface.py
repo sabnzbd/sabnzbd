@@ -545,16 +545,6 @@ def log(request: Request):
     return build_log_response()
 
 
-@secured_expose(route="/scriptlog", methods=["GET"])
-def scriptlog(request: Request):
-    """Needed for all skins, URL is fixed due to postproc"""
-    # No session key check, due to fixed URLs in history database
-    if name := request_params(request).get("name"):
-        with sabnzbd.db_pool.connection() as history_db:
-            return PlainTextResponse(history_db.get_script_log(name))
-    return PlainTextResponse("")
-
-
 @secured_expose(route="/robots.txt", check_for_login=False, methods=["GET"])
 def robots_txt(request: Request):
     """Keep web crawlers out"""
