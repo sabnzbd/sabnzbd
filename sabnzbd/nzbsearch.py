@@ -285,9 +285,9 @@ class NzbIndexerSearch:
             logging.debug("Indexer %s returned %s results", indexer.name, len(results))
             return results, reported_total
         except IndexerError as error:
-            logging.warning("Indexer %s search failed: %s", indexer.name, error)
+            logging.warning(T("Indexer %s search failed: %s"), indexer.name, error)
         except Exception as error:
-            logging.warning("Indexer %s search failed: %s", indexer.name, error)
+            logging.warning(T("Indexer %s search failed: %s"), indexer.name, error)
             logging.debug("Traceback: ", exc_info=True)
         return [], None
 
