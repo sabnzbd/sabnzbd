@@ -166,3 +166,13 @@ class TestHistoryDBSnapshot:
         # instance attribute with a mock whose backup() fails
         monkeypatch.setattr(history_db, "connection", mock.Mock(backup=mock.Mock(side_effect=sqlite3.Error)))
         assert db.history_db_snapshot() is None
+
+
+class TestHistoryDBAdd:
+    def test_failure_not_logged_as_added(self, pool, monkeypatch, caplog):
+        monkeypatch.setattr(db, "build_history_info", mock.Mock(return_value=()))
+        with pool.connection() as history_db:
+            monkeypatch.setattr(history_db, "execute", mock.Mock(return_value=False))
+            with caplog.at_level("INFO"):
+                history_db.add_history_db(mock.Mock(final_name="job"), "", 0, "", "")
+        assert "Added job" not in caplog.text
