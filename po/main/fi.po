@@ -1503,6 +1503,11 @@ msgstr "Virhe ladattaessa %s, korruptoitunut tiedosto havaittu"
 msgid "NZB added to queue"
 msgstr "NZB lisätty jonoon"
 
+#. Warning message
+#: sabnzbd/nzbsearch.py
+msgid "Indexer %s search failed: %s"
+msgstr ""
+
 #: sabnzbd/panic.py
 msgid "Problem with"
 msgstr "Ongelma"

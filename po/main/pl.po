@@ -1503,6 +1503,11 @@ msgstr "Błąd ładowania %s, wykryto uszkodzony plik"
 msgid "NZB added to queue"
 msgstr "NZB dodany do kolejki"
 
+#. Warning message
+#: sabnzbd/nzbsearch.py
+msgid "Indexer %s search failed: %s"
+msgstr ""
+
 #: sabnzbd/panic.py
 msgid "Problem with"
 msgstr "Problem z"

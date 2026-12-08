@@ -1495,6 +1495,11 @@ msgstr "Грешка учитавање %s, покварена датотека 
 msgid "NZB added to queue"
 msgstr "NZB додат у ред"
 
+#. Warning message
+#: sabnzbd/nzbsearch.py
+msgid "Indexer %s search failed: %s"
+msgstr ""
+
 #: sabnzbd/panic.py
 msgid "Problem with"
 msgstr "Проблем са"
