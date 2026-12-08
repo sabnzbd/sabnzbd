@@ -1,14 +1,10 @@
-Release Notes - SABnzbd 5.2.0 Release Candidate 3
+Release Notes - SABnzbd 5.2.0 Release Candidate 4
 =========================================================
 
-This is the third and lsat release candidate of version 5.2.0, containing several
+This is the last release candidate of version 5.2.0, containing several
 major improvements to the core download and post-processing handling.
 Additionally, several vulnerabilities were fixed. This also required extra
 restrictions and the removal of some functionality for security reasons.
-
-## Changes in 5.2.0 Release Candidate 3
-* Reworked large parts of the connection handling and disk writing that
-  was introduced in 5.2.0, for improved performance and stability.
 
 ## New features in 5.2.0
 
@@ -30,6 +26,7 @@ restrictions and the removal of some functionality for security reasons.
 * Unwanted Extension check now also runs on completed downloads.
 * Changed the internal web framework from CherryPy to Starlette.
 * Overview of Active Sessions is available when username and password are enabled.
+* Support single-number par2 files such as `file.vol-01.par`.
 * Updated the RSS overview page and added an option to download duplicate feed items,
   for RSS feeds (like indexer carts) that only remove items once they are fetched.
 * Proxied requests are only allowed from hosts configured in `xff_trusted_hosts`.
@@ -55,6 +52,7 @@ restrictions and the removal of some functionality for security reasons.
 * Downloads could stall in case of unexpected server responses.
 * Remove empty folders left behind by deleted samples.
 * Stalled Unrar could freeze the post-processing queue.
+* Server charts could show data from the previous day.
 * File handles could remain open after a download completed.
 * Correctly handle `HEAD` responses during availability checks.
 * Deobfuscation of some sets of RAR files would be skipped.
