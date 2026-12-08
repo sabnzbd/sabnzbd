@@ -506,6 +506,47 @@ class TestSanitizeFiles:
                 os.remove(file)
                 assert not os.path.exists(file)
 
+    @pytest.mark.platform("linux")
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_sanitize_files_with_directory_entries(self, fake_fs, reverse):
+        directory = "/complete/fo\u0308lder"
+        new_directory = "/complete/földer"
+        filename = os.path.join(directory, "da\u0308ta.txt")
+        new_filename = os.path.join(new_directory, "däta.txt")
+        fake_fs.create_file(filename, contents="data")
+        input_list = [directory, filename]
+        output_list = [new_directory, new_filename]
+        if reverse:
+            input_list.reverse()
+            output_list.reverse()
+
+        assert filesystem.sanitize_files(filelist=input_list) == output_list
+        assert input_list == ([filename, directory] if reverse else [directory, filename])
+        assert not os.path.exists(directory)
+        assert os.path.isdir(new_directory)
+        with open(new_filename) as data_file:
+            assert data_file.read() == "data"
+
+    @pytest.mark.platform("linux")
+    def test_sanitize_files_with_nested_directories(self, fake_fs):
+        directory = "/complete/fo\u0308lder"
+        nested = os.path.join(directory, "su\u0308bfolder")
+        filename = os.path.join(nested, "da\u0308ta.txt")
+        sibling = directory + "-other/data.txt"
+        fake_fs.create_file(filename, contents="data")
+        fake_fs.create_file(sibling, contents="other")
+
+        assert filesystem.sanitize_files(filelist=[nested, directory, filename, sibling]) == [
+            "/complete/földer/sübfolder",
+            "/complete/földer",
+            "/complete/földer/sübfolder/däta.txt",
+            sibling,
+        ]
+        with open("/complete/földer/sübfolder/däta.txt") as data_file:
+            assert data_file.read() == "data"
+        with open(sibling) as data_file:
+            assert data_file.read() == "other"
+
 
 class TestSameDirectory:
     def test_nothing_in_common_win_paths(self):

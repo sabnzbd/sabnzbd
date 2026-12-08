@@ -368,10 +368,18 @@ def sanitize_files(folder: Optional[str] = None, filelist: Optional[list[str]] =
         filelist = filelist or []
 
     # Loop over all the files
-    output_filelist = []
-    for old_path in filelist:
+    output_filelist = filelist[:]
+    for index in range(len(output_filelist)):
+        old_path = output_filelist[index]
         # Will skip files if there's nothing to sanitize
-        output_filelist.append(renamer(old_path, old_path))
+        new_path = renamer(old_path, old_path)
+        output_filelist[index] = new_path
+        if old_path != new_path and os.path.isdir(new_path):
+            # Keep processed and pending paths valid after renaming a directory.
+            output_filelist = [
+                new_path + path[len(old_path) :] if path == old_path or path.startswith(old_path + os.sep) else path
+                for path in output_filelist
+            ]
     return output_filelist
 
 
