@@ -98,8 +98,10 @@ ko.bindingHandlers.filedrop = {
             e.preventDefault();
             if(options.overlaySelector)
                 $(options.overlaySelector).hide();
-            if(typeof options.onFileDrop === "function") {
-                options.onFileDrop(e.originalEvent.dataTransfer.files)
+            // Dropped links or text have no files
+            var files = e.originalEvent.dataTransfer.files;
+            if(typeof options.onFileDrop === "function" && files.length) {
+                options.onFileDrop(files)
             }
         });
     }
@@ -321,9 +323,6 @@ $(document).bind('dragover', function(e) {
                         //track original index
                         var el = ui.item[0];
                         dataSet(el, INDEXKEY, ko.utils.arrayIndexOf(ui.item.parent().children(), el));
-
-                        // SABnzbd-edit: Add class to parent for active sorting
-                        $(el).parent().parent().addClass('table-active-sorting')
 
                         //make sure that fields have a chance to update model
                         ui.item.find("input:focus").change();
