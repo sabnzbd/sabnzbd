@@ -866,7 +866,8 @@ function ViewModel() {
         // Check size on open
         checkSize()
 
-        // Set the interval
+        // Set the interval, replacing any that is still running
+        clearInterval(connectionRefresh)
         connectionRefresh = setInterval(function() {
             // Start small
             checkSize()
