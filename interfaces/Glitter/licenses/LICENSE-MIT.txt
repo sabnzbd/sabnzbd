@@ -3,7 +3,6 @@
 License for:
 jQuery
 jQuery UI
-jQuery Peity
 Knockout JavaScript library
 Knockout sortable
 Knockout filedrop

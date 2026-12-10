@@ -74,10 +74,6 @@ h2 {
     cursor: pointer;
 }
 
-.main-navbar .sparkline {
-    display: none;
-}
-
 .navbar-collapse {
     padding-right: 4px;
 }
@@ -2162,7 +2158,6 @@ input[name="nzbURL"] {
 }
 
 @media screen and (max-width: 1000px) {
-    .sparkline,
     .sparkline-container {
         display: none !important;
     }

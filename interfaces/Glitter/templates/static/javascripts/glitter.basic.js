@@ -86,6 +86,18 @@ function displayDateTime(inDate, outFormat, inFormat) {
     }
 }
 
+// Draw the speed sparkline, only the points change so the page needs no new layout
+function drawSparkline(values) {
+    var width = 275, height = 32,
+        max = Math.max.apply(null, values) || 1,
+        step = width / Math.max(values.length - 1, 1);
+    var points = values.map(function(value, index) {
+        return (index * step).toFixed(1) + ',' + (height - 1 - value / max * (height - 2)).toFixed(1);
+    }).join(' ');
+    document.querySelector('.sparkline-line').setAttribute('points', points);
+    document.querySelector('.sparkline-area').setAttribute('points', '0,' + height + ' ' + points + ' ' + ((values.length - 1) * step).toFixed(1) + ',' + height);
+}
+
 // Keep dropdowns open
 function keepOpen(thisItem) {
     // Make sure we clicked the a and not the glyphicon/caret!

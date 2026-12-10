@@ -208,46 +208,16 @@ function ViewModel() {
         self.speedMetric(speedSplit[1]);
 
         // Update sparkline data
+        // We only use speedhistory from SAB if we use global settings
+        // Otherwise SAB doesn't know the refresh rate
+        if (!self.speedHistory.length && self.useGlobalOptions()) {
+            self.speedHistory = sabSpeedHistory;
+        }
         if (self.speedHistory.length >= 275) {
-            // Remove first one
             self.speedHistory.shift();
         }
-        // Add
         self.speedHistory.push(parseInt(response.queue.kbpersec));
-
-        // Is sparkline visible? Not on small mobile devices..
-        if ($('.sparkline-container').css('display') !== 'none') {
-            // Make sparkline
-            if (self.speedHistory.length === 1) {
-                // We only use speedhistory from SAB if we use global settings
-                // Otherwise SAB doesn't know the refresh rate
-                if (!self.useGlobalOptions()) {
-                    sabSpeedHistory = [];
-                } else {
-                    // Update internally
-                    self.speedHistory = sabSpeedHistory;
-                }
-
-                // Create
-                $('.sparkline').peity("line", {
-                    width: 275,
-                    height: 32,
-                    fill: '#9DDB72',
-                    stroke: '#AAFFAA',
-                    values: sabSpeedHistory
-                })
-
-                // Add option to open the server details tab
-                $('.sparkline-container').click(function() {
-                    $('a[href="#modal-options"]').trigger('click')
-                    $('a[href="#options_connections"]').trigger('click')
-                })
-
-            } else {
-                // Update
-                $('.sparkline').text(self.speedHistory.join(",")).change()
-            }
-        }
+        drawSparkline(self.speedHistory);
 
         /***
             Speedlimit
@@ -1064,6 +1034,12 @@ function ViewModel() {
             $('.history-queue-swicher .nav-tabs a[href="#' + tab_from_hash + '"]').tab('show');
         }
     }
+
+    // Clicking the sparkline opens the server details tab
+    $('.sparkline-container').click(function() {
+        $('a[href="#modal-options"]').trigger('click')
+        $('a[href="#options_connections"]').trigger('click')
+    })
 
     self.globalInterfaceSettings = [
         'dateFormat',
