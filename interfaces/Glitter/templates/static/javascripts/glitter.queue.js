@@ -46,8 +46,9 @@ function QueueListModel(parent) {
     self.shouldUpdate = function() {
         return !self.dragging;
     }
-    self.dragStart = function() {
+    self.dragStart = function(event) {
         self.dragging = true;
+        $(event.target).parent().addClass('table-active-sorting')
     }
     self.dragStop = function(event) {
         // Remove that extra label
@@ -126,7 +127,7 @@ function QueueListModel(parent) {
             mode: "switch",
             value: itemMoved.id,
             value2: itemReplaced.index()
-        }).then(self.parent.refresh);
+        }).then(function() { self.parent.refresh() });
     };
 
     // Move button clicked
@@ -144,7 +145,7 @@ function QueueListModel(parent) {
             mode: "switch",
             value: itemMoved.id,
             value2: targetIndex
-        }).then(self.parent.refresh);
+        }).then(function() { self.parent.refresh() });
 
     }
 
@@ -267,7 +268,7 @@ function QueueListModel(parent) {
             name: 'sort',
             sort: sort,
             dir: dir
-        }).then(parent.refresh)
+        }).then(function() { parent.refresh() })
     }
 
     // Show the input box
@@ -702,7 +703,7 @@ function QueueModel(parent, data) {
             mode: 'queue',
             name: (self.pausedStatus() ? 'resume' : 'pause'),
             value: self.id
-        }).then(self.parent.parent.refresh);
+        }).then(function() { self.parent.parent.refresh() });
     };
 
     // Edit name
@@ -765,7 +766,7 @@ function QueueModel(parent, data) {
                 name: 'rename',
                 value: self.id,
                 value2: newName
-            }).then(self.parent.parent.refresh)
+            }).then(function() { self.parent.parent.refresh() })
     })
 
     // See items

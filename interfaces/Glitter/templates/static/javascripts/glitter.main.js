@@ -408,7 +408,7 @@ function ViewModel() {
     self.pauseToggle = function() {
         callAPI({
             mode: (self.downloadsPaused() ? "resume" : "pause")
-        }).then(self.refresh);
+        }).then(function() { self.refresh() });
         self.downloadsPaused(!self.downloadsPaused());
     }
 
@@ -418,7 +418,7 @@ function ViewModel() {
             mode: 'config',
             name: 'set_pause',
             value: $(event.currentTarget).data('time')
-        }).then(self.refresh);
+        }).then(function() { self.refresh() });
         self.downloadsPaused(true);
     };
 
@@ -547,7 +547,7 @@ function ViewModel() {
         callAPI({
             mode: "warnings",
             name: "clear"
-        }).done(self.refresh)
+        }).done(function() { self.refresh() })
     }
 
     // Clear messages
