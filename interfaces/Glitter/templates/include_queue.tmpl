@@ -155,10 +155,9 @@
                 <!-- /ko -->
                 <td class="progress-indicator">
                     <div class="progress">
-                        <div class="progress-bar progress-bar-info" role="progressbar" aria-label="$T('Glitter-progress')" aria-valuemin="0" aria-valuemax="100" data-bind="attr: { 'style': 'width: ' + percentage() + '%; background-color: ' + progressColor() + ';', 'aria-valuenow': percentage() }">
-                            <strong data-bind="text: percentage() + '%'"></strong>
-                            <i data-bind="text: missingText"></i>
-                        </div>
+                        <div class="progress-bar progress-bar-info" role="progressbar" aria-label="$T('Glitter-progress')" aria-valuemin="0" aria-valuemax="100" data-bind="attr: { 'style': 'transform: scaleX(' + percentage() / 100 + '); background-color: ' + progressColor() + ';', 'aria-valuenow': percentage() }"></div>
+                        <strong data-bind="text: percentage() + '%'"></strong>
+                        <i data-bind="text: missingText"></i>
                         <span data-bind="text: progressText"></span>
                     </div>
                 </td>

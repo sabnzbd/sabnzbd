@@ -1903,10 +1903,6 @@ input[name="nzbURL"] {
     line-height: 25px;
 }
 
-#modal-item-files .item-files-table .progress-bar {
-    transition: none;
-}
-
 #modal-item-files .item-files-table .progress-bar>span {
     text-align: left;
     margin-left: 80px;
@@ -2460,8 +2456,25 @@ legend {
 
 .progress-bar {
     box-shadow: none;
-    -webkit-transition: width 0.3s linear;
-    transition: width 0.3s linear;
+    transition: none;
+}
+
+/* Scale instead of resize, animating the width re-lays out the whole queue table on every frame */
+.queue-table .progress-bar {
+    width: 100%;
+    transform-origin: left;
+    transition: transform 0.3s linear;
+}
+
+.queue-table .progress>strong {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 2;
+}
+
+.queue-table .progress>i {
+    z-index: 2;
 }
 
 .btn {
