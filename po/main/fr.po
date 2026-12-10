@@ -2,14 +2,14 @@
 # Copyright 2007-2026 by The SABnzbd-Team (sabnzbd.org)
 # 
 # Translators:
-# Fred L <88com88@gmail.com>, 2026
 # Safihre <safihre@sabnzbd.org>, 2026
+# Fred L <88com88@gmail.com>, 2026
 # 
 msgid ""
 msgstr ""
 "Project-Id-Version: SABnzbd-5.2.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
-"Last-Translator: Safihre <safihre@sabnzbd.org>, 2026\n"
+"Last-Translator: Fred L <88com88@gmail.com>, 2026\n"
 "Language-Team: French (https://app.transifex.com/sabnzbd/teams/111101/fr/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -4246,7 +4246,7 @@ msgstr "Modifier le flux"
 #. Config->RSS shown for a filter that cannot be used
 #: sabnzbd/skintext.py
 msgid "Incorrect filter"
-msgstr ""
+msgstr "Filtre incorrect"
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4685,12 +4685,12 @@ msgstr "Exemple"
 #. Config->Sorting, label of the resolution in the sorting examples
 #: sabnzbd/skintext.py
 msgid "Resolution"
-msgstr ""
+msgstr "Résolution"
 
 #. Config->Sorting, label of the list of valid properties
 #: sabnzbd/skintext.py
 msgid "Valid properties"
-msgstr ""
+msgstr "Propriétés valides"
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"
