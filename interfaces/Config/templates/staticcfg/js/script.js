@@ -423,7 +423,6 @@ $(document).ready(function () {
         Submit the form
     **/
     $('.fullform').ajaxForm({
-        datatype: 'json',
         // But first remove Obfuscation!
         beforeSerialize: removeObfuscation,
         beforeSubmit: function (arr, form, options) {

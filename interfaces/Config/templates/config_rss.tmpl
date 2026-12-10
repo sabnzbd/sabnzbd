@@ -687,7 +687,6 @@ jQuery(document).ready(function(){
     });
 
     jQuery('form[data-form="download-rss-job"]').ajaxForm({
-        datatype: 'json',
         beforeSubmit: function (_, form) {
             jQuery(form).find('button').attr("disabled", "disabled")
             // Remove icon and add new one
