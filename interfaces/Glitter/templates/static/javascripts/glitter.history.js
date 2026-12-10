@@ -489,7 +489,7 @@ function HistoryModel(parent, data) {
     self.index = data.index;
     self.updateAllHistory = false;
     self.hasDropdown = ko.observable(false);
-    self.historyStatus = ko.mapping.fromJS(data);
+    self.historyStatus = koMap(data);
     self.status = ko.observable(data.status);
     self.action_line = ko.observable(data.action_line);
     self.script_line = ko.observable(data.script_line);
@@ -510,7 +510,7 @@ function HistoryModel(parent, data) {
 
         // Update all ONCE?
         if(self.updateAllHistory) {
-            ko.mapping.fromJS(data, {}, self.historyStatus);
+            koMap(data, self.historyStatus);
             self.updateAllHistory = false;
         }
     };

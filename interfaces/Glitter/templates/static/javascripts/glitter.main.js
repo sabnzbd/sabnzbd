@@ -792,7 +792,7 @@ function ViewModel() {
             }
 
             // Update the servers
-            ko.mapping.fromJS(data.status.servers, {}, self.statusInfo.servers)
+            koMap(data.status.servers, self.statusInfo.servers)
 
             // Add tooltips to possible new items
             if (!isMobile) $('#modal-options [data-tooltip="true"]').tooltip({ trigger: 'hover', container: 'body' })
