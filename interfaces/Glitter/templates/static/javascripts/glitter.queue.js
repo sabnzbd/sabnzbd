@@ -575,7 +575,7 @@ function QueueModel(parent, data) {
     self.hasDropdown = ko.observable(false);
 
     // Color of the progress bar
-    self.progressColor = ko.computed(function() {
+    self.progressColor = ko.pureComputed(function() {
         // Checking
         if(self.status() === 'Checking') {
             return '#58A9FA'
@@ -614,7 +614,7 @@ function QueueModel(parent, data) {
             return self.missingMB().toFixed(0) + ' MB ' + glitterTranslate.misingArt
         }
     })
-    self.statusText = ko.computed(function() {
+    self.statusText = ko.pureComputed(function() {
         // Checking
         if(self.status() === 'Checking') {
             return glitterTranslate.checking
@@ -632,7 +632,7 @@ function QueueModel(parent, data) {
     });
 
     // Icon to better show force-priority
-    self.queueIcon = ko.computed(function() {
+    self.queueIcon = ko.pureComputed(function() {
         // Force comes first
         if(self.priority() === 2) {
             return 'glyphicon-forward'
