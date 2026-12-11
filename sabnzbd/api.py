@@ -28,6 +28,7 @@ import gc
 import socket
 import time
 import getpass
+import json
 import urllib.parse
 from dataclasses import asdict
 from threading import Thread
@@ -38,16 +39,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams, UploadFile
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
-
-# For json.dumps, orjson is magnitudes faster than ujson, but it is harder to
-# compile due to Rust dependency. Since the output is the same, we support all modules.
-try:
-    import orjson as json
-except ImportError:
-    try:
-        import ujson as json
-    except ImportError:
-        import json
 
 import sabnzbd
 from sabnzbd.constants import (
