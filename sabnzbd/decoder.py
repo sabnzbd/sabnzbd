@@ -253,7 +253,17 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
     if nzf.file_size is None and article.data_size:
         with nzf.file_lock:
             if nzf.file_size is None:
-                nzf.file_size = nzf.nzo.par2_file_size(nzf.filename) or response.file_size
+                file_size = nzf.nzo.par2_file_size(nzf.filename)
+                # Some posters randomise the yEnc size, so it must at least hold this article and every article but the last
+                if (
+                    not file_size
+                    and nzf.import_finished
+                    and (yenc_size := response.file_size)
+                    and yenc_size > (len(nzf.decodetable) - 1) * response.part_size
+                    and yenc_size >= response.part_begin + response.part_size
+                ):
+                    file_size = yenc_size
+                nzf.file_size = file_size
 
     return decoded_data
 

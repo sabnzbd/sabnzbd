@@ -322,14 +322,14 @@ class TestYencKeptBytes:
 
 class TestYencFileSize:
     @staticmethod
-    def _response(payload: bytes, size: int, crc_ok: bool = True) -> sabctools.NNTPResponse:
+    def _response(payload: bytes, size: int, crc_ok: bool = True, begin: int = 0) -> sabctools.NNTPResponse:
         encoded, crc = sabctools.yenc_encode(payload)
         if not crc_ok:
             crc ^= 0xFFFFFFFF
         raw_data = (
             b"222 0 <foo@bar>\r\n"
             + f"=ybegin part=1 line=128 size={size} name=foo.bin\r\n".encode()
-            + f"=ypart begin=1 end={len(payload)}\r\n".encode()
+            + f"=ypart begin={begin + 1} end={begin + len(payload)}\r\n".encode()
             + encoded
             + f"\r\n=yend size={len(payload)} part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
         )
@@ -342,12 +342,50 @@ class TestYencFileSize:
     @pytest.mark.parametrize("par2_size, expected", [(None, 1000), (600, 600)])
     def test_size_from_a_crc_failure_is_not_kept(self, par2_size, expected):
         payload = b"\x01" * 100
-        nzf = mock.Mock(file_size=None, filename_checked=True, file_lock=threading.RLock())
+        nzf = mock.Mock(
+            file_size=None, filename_checked=True, file_lock=threading.RLock(), import_finished=True, decodetable=[None]
+        )
         nzf.nzo.par2_file_size.return_value = par2_size
         with pytest.raises(decoder.BadData):
             decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 5000, crc_ok=False))
         assert nzf.file_size is None
         decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 1000))
+        assert nzf.file_size == expected
+
+    @pytest.mark.parametrize(
+        "size, import_finished, expected",
+        [
+            (1000, True, None),
+            (6500, True, None),
+            (6501, True, 6501),
+            (6600, False, None),
+        ],
+    )
+    def test_size_too_small_for_the_articles_is_not_kept(self, size, import_finished, expected):
+        payload = b"\x01" * 100
+        nzf = mock.Mock(
+            file_size=None,
+            filename_checked=True,
+            file_lock=threading.RLock(),
+            import_finished=import_finished,
+            decodetable=[None] * 66,
+        )
+        nzf.nzo.par2_file_size.return_value = None
+        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size))
+        assert nzf.file_size == expected
+
+    @pytest.mark.parametrize("size, expected", [(149, None), (150, 150)])
+    def test_size_must_hold_the_article_reporting_it(self, size, expected):
+        payload = b"\x01" * 50
+        nzf = mock.Mock(
+            file_size=None,
+            filename_checked=True,
+            file_lock=threading.RLock(),
+            import_finished=True,
+            decodetable=[None] * 2,
+        )
+        nzf.nzo.par2_file_size.return_value = None
+        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size, begin=100))
         assert nzf.file_size == expected
 
 
