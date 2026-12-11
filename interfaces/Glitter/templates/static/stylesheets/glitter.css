@@ -2912,18 +2912,22 @@ html[data-color-scheme="night" i] {
     font-weight: bold;
 }
 
-.nzbsearch-table .nzbsearch-title span,
-.nzbsearch-table .nzbsearch-title a {
-    display: inline-block;
-    max-width: 100%;
+.nzbsearch-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+}
+
+.nzbsearch-title-wrap a,
+.nzbsearch-title-wrap > span:not(.glyphicon) {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    vertical-align: bottom;
 }
 
-.nzbsearch-table .nzbsearch-title .glyphicon {
-    vertical-align: baseline;
+.nzbsearch-title-wrap .glyphicon {
+    flex: 0 0 auto;
 }
 
 .nzbsearch-col-size {
@@ -2931,11 +2935,15 @@ html[data-color-scheme="night" i] {
 }
 
 .nzbsearch-col-age {
-    width: 60px;
+    width: 70px;
 }
 
 .nzbsearch-col-cat {
     width: 130px;
+}
+
+.nzbsearch-col-add .btn {
+    white-space: nowrap;
 }
 
 .nzbsearch-col-favicon {
@@ -2955,7 +2963,7 @@ html[data-color-scheme="night" i] {
 }
 
 .nzbsearch-col-add {
-    width: 110px;
+    width: 135px;
     text-align: right;
 }
 

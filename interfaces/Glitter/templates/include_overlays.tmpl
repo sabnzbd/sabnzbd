@@ -627,13 +627,15 @@
                                     <!-- /ko -->
                                 </td>
                                 <td class="nzbsearch-title">
-                                    <!-- ko if: detailsUrl -->
-                                    <a data-bind="text: title, attr: { href: detailsUrl, title: title }" target="_blank" rel="noopener"></a>
-                                    <!-- /ko -->
-                                    <!-- ko ifnot: detailsUrl -->
-                                    <span data-bind="text: title, attr: { title: title }"></span>
-                                    <!-- /ko -->
-                                    <span class="glyphicon glyphicon-lock" data-bind="visible: hasPassword" title="$T('Glitter-nzbsearchPassword')"></span>
+                                    <div class="nzbsearch-title-wrap">
+                                        <!-- ko if: detailsUrl -->
+                                        <a data-bind="text: title, attr: { href: detailsUrl, title: title }" target="_blank" rel="noopener"></a>
+                                        <!-- /ko -->
+                                        <!-- ko ifnot: detailsUrl -->
+                                        <span data-bind="text: title, attr: { title: title }"></span>
+                                        <!-- /ko -->
+                                        <span class="glyphicon glyphicon-lock" data-bind="visible: hasPassword" title="$T('Glitter-nzbsearchPassword')"></span>
+                                    </div>
                                 </td>
                                 <td class="nzbsearch-col-size" data-bind="text: sizeText"></td>
                                 <td class="nzbsearch-col-age" data-bind="text: ageText"></td>
