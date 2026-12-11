@@ -1346,7 +1346,7 @@ def report(
             else:
                 info = {keyword: data}
 
-        response = utob(json.dumps(info))
+        response = json.dumps(info)
 
     # No-store: API responses must never be cached, by browsers or intermediaries.
     # Pragma is kept only for ancient HTTP/1.0 proxies; Cache-Control is what
