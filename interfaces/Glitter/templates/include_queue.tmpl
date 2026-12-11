@@ -135,23 +135,7 @@
                     </div>
                 </td>
                 <!-- ko foreach: parent.parent.extraQueueColumns -->
-                <td class="row-extra-text">
-                    <!-- ko if: \$data == 'category' -->
-                    <select class="form-control row-extra-select" data-bind="options: \$parent.parent.categoriesList, optionsValue: 'catValue', optionsText: 'catText', value: \$parent.category, valueAllowUnset: true, event: { change: \$parent.changeCat }"></select>
-                    <!-- /ko -->
-                    <!-- ko if: \$data == 'priority' && !\$parent.isFetchingBlocks -->
-                    <select class="form-control row-extra-select" data-bind="options: \$parent.parent.priorityOptions, optionsValue: 'value', optionsText: 'name', value: \$parent.priority, valueAllowUnset: true, event: { change: \$parent.changePriority }"></select>
-                    <!-- /ko -->
-                    <!-- ko if: \$data == 'processing' -->
-                    <select class="form-control row-extra-select" data-bind="options: \$parent.parent.processingOptions, optionsValue: 'value', optionsText: 'name', value: \$parent.unpackopts, valueAllowUnset: true, event: { change: \$parent.changeProcessing }"></select>
-                    <!-- /ko -->
-                    <!-- ko if: \$data == 'scripts' -->
-                    <select class="form-control row-extra-select" data-bind="options: \$parent.parent.scriptsList, optionsValue: 'scriptValue', optionsText: 'scriptText', value: \$parent.script, valueAllowUnset: true, event: { change: \$parent.changeScript }, enable: (\$parent.parent.scriptsList().length > 1)"></select>
-                    <!-- /ko -->
-                    <!-- ko if: \$data == 'age' -->
-                    <div class="row-wrap-text" data-bind="text: \$parent.showColumn(\$data)"></div>
-                    <!-- /ko -->
-                </td>
+                <td class="row-extra-text" data-bind="template: { name: 'queue-column-' + \$data }"></td>
                 <!-- /ko -->
                 <td class="progress-indicator">
                     <div class="progress">
@@ -198,6 +182,25 @@
             </tr>
         </tbody>
     </table>
+
+    <!-- One template per extra column, cheaper than an if per column type in every cell -->
+    <script type="text/html" id="queue-column-category">
+        <select class="form-control row-extra-select" data-bind="options: \$parent.parent.categoriesList, optionsValue: 'catValue', optionsText: 'catText', value: \$parent.category, valueAllowUnset: true, event: { change: \$parent.changeCat }"></select>
+    </script>
+    <script type="text/html" id="queue-column-priority">
+        <!-- ko ifnot: \$parent.isFetchingBlocks -->
+        <select class="form-control row-extra-select" data-bind="options: \$parent.parent.priorityOptions, optionsValue: 'value', optionsText: 'name', value: \$parent.priority, valueAllowUnset: true, event: { change: \$parent.changePriority }"></select>
+        <!-- /ko -->
+    </script>
+    <script type="text/html" id="queue-column-processing">
+        <select class="form-control row-extra-select" data-bind="options: \$parent.parent.processingOptions, optionsValue: 'value', optionsText: 'name', value: \$parent.unpackopts, valueAllowUnset: true, event: { change: \$parent.changeProcessing }"></select>
+    </script>
+    <script type="text/html" id="queue-column-scripts">
+        <select class="form-control row-extra-select" data-bind="options: \$parent.parent.scriptsList, optionsValue: 'scriptValue', optionsText: 'scriptText', value: \$parent.script, valueAllowUnset: true, event: { change: \$parent.changeScript }, enable: (\$parent.parent.scriptsList().length > 1)"></select>
+    </script>
+    <script type="text/html" id="queue-column-age">
+        <div class="row-wrap-text" data-bind="text: \$parent.avg_age"></div>
+    </script>
 
     <div class="queue-footer">
 

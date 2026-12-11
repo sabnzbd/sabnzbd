@@ -643,30 +643,6 @@ function QueueModel(parent, data) {
         return 'glyphicon-pause'
     })
 
-    // Extra queue columns
-    self.showColumn = function(param) {
-        switch(param) {
-            case 'category':
-                // Exception for *
-                if(self.category() === "*")
-                    return glitterTranslate.defaultText
-                return self.category();
-            case 'priority':
-                // Onload-exception
-                if(self.priority() === undefined) return;
-                return ko.utils.arrayFirst(self.parent.priorityOptions(), function(item) { return item.value === self.priority()}).name;
-            case 'processing':
-                // Onload-exception
-                if(self.unpackopts() === undefined) return;
-                return ko.utils.arrayFirst(self.parent.processingOptions(), function(item) { return item.value === self.unpackopts()}).name;
-            case 'scripts':
-                return self.script();
-            case 'age':
-                return self.avg_age();
-        }
-        return;
-    };
-
     // Every update
     self.updateFromData = function(data) {
         // Update job info
