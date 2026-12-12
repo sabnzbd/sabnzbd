@@ -402,19 +402,18 @@ class TestCategories:
 # --------------------------------------------------------------------------- #
 #  sabnzbd.atimto - the UseNeXT / Tangysoft binary RPC indexer
 # --------------------------------------------------------------------------- #
-def _atimto_string(value: str) -> bytes:
-    """Encode one String field (Int32 char count + UTF-16BE), as Atimto does."""
-    return struct.pack(">i", len(value)) + value.encode("utf-16-be")
+def _capture_plain() -> bytes:
+    """Tangysoft capture A1: hello + a "test" call carrying one String arg."""
+    stream = atimto.AtimtoStream(None)
+    stream.hello()
+    stream.call("test")
+    stream.string("hello world")
+    return bytes(stream._out)
 
 
 class TestAtimtoCodec:
     def test_hello_and_call_plaintext_matches_capture(self):
-        # Tangysoft capture A1: hello + a "test" call carrying one String arg (95 bytes)
-        stream = atimto.AtimtoStream(None)
-        stream.hello()
-        stream.call("test")
-        stream.string("hello world")
-        assert bytes(stream._out) == bytes.fromhex(
+        assert _capture_plain() == bytes.fromhex(
             "00000005"
             "000000ff"
             "0003"
@@ -435,11 +434,16 @@ class TestAtimtoCodec:
             "00680065006c006c006f00200077006f0072006c0064"
         )
 
-    def test_keystream_roundtrip(self):
-        plain = bytes(range(256)) * 3
-        wire = atimto.Keystream().scramble(plain)
-        assert wire[:2] == b"\xff\x01"
-        assert atimto.Keystream().descramble(wire) == plain
+    def test_scramble_matches_capture_wire(self):
+        # The Tangysoft capture (proto52/57, "WB(97)"): the first wire block
+        # leaves the client as ff 01 + the scrambled hello/test call above
+        assert atimto.Keystream().scramble(_capture_plain()) == bytes.fromhex(
+            "ff01a8d75ce9ce8054ad65db209be2042f2a5e51"
+            "f44ea8d75cf1ce81545165df54fe91702f2a5e0a"
+            "f44ea8d75cf1ce86540665b6946e551c2f455edb"
+            "f43da9d75cf1cf8854a86548946e5edc47993b23"
+            "98c1c5d733f1ef8823a80a48e66e0cdcf3"
+        )
 
     def test_keystream_table_evolution(self):
         # The table persists for the whole connection: the same plaintext must
@@ -466,37 +470,34 @@ class TestAtimtoIndexer:
         assert indexer.host == atimto.DEFAULT_HOST
         assert indexer.port == atimto.DEFAULT_PORT
 
-    def test_rpc_search_decodes_results(self, monkeypatch):
-        # Speculative layout: [Int32 count] + one article per Tangysoft Article
-        ticks = atimto.DOTNET_EPOCH_TICKS + 86400 * 10**7  # one day after the Unix epoch
-        payload = struct.pack(">i", 1)
-        payload += _atimto_string("msg-id@example.com")
-        payload += _atimto_string("Some.Show.S01E01")
-        payload += _atimto_string("author")
-        payload += _atimto_string("Full Author")
-        payload += struct.pack(">q", ticks)
-        payload += struct.pack(">i", 123456789)
-        payload += _atimto_string("alt.binaries.tv")
-
+    def test_rpc_search_success_still_falls_back_to_binsearch(self, monkeypatch):
+        # The RPC search response layout was never captured (no successful
+        # search answered on the wire yet), so even a successful RPC call
+        # must not block the working binsearch fallback
         class OkClient:
             def __init__(self, host, port):
                 pass
 
             def search(self, query):
-                return atimto.RESULT_ID, payload
+                return atimto.RESULT_ID, struct.pack(">i", 3)
 
             def close(self):
                 pass
 
         monkeypatch.setattr(atimto, "AtimtoClient", OkClient)
-        results, total = atimto.AtimtoIndexer("x", "search.usenext.de").search("show")
-        assert total is None
-        assert len(results) == 1
-        result = results[0]
-        assert result.title == "Some.Show.S01E01"
-        assert result.size_str
-        assert result.category == "alt.binaries.tv"
-        assert result.age == datetime(1970, 1, 2, tzinfo=timezone.utc)
+
+        def fake_get(url, **kwargs):
+            response = Mock()
+            response.text = _data("nzbsearch_binsearch.html").decode("utf-8")
+            response.raise_for_status = lambda: None
+            return response
+
+        monkeypatch.setattr(atimto.requests, "get", fake_get)
+
+        results, total = atimto.AtimtoIndexer("x", "search.usenext.de").search("ubuntu")
+        assert results
+        assert total == len(results)
+        assert results[0].url.startswith("https://binsearch.info/nzb?id=")
 
     def test_binsearch_fallback_when_rpc_rejects(self, monkeypatch):
         class RejectingClient:
@@ -540,6 +541,16 @@ class TestAtimtoIndexer:
         assert first["size"] == "335.67KB"
         assert first["group"] == "alt.binaries.cores"
         assert first["age"] == "7 days"
+
+    def test_parse_binsearch_rows_strips_cloudflare_email_markup(self):
+        # Cloudflare rewrites e-mail addresses inside the subject link; the
+        # markup must not leak into the title, escaped subject text must survive
+        page = (
+            '<tr><td class="break-keep"><a href="/details/QU9BRA==">Re: hi '
+            '<span class="__cf_email__" data-cfemail="ab">[email protected]</span> &lt;TOWN&gt;</a></td></tr>'
+        )
+        row = atimto.parse_binsearch_rows(page)[0]
+        assert row["subject"] == "Re: hi [email protected] <TOWN>"
 
     @pytest.mark.parametrize(
         ("text", "delta"),
