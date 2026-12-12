@@ -23,6 +23,7 @@ import json
 import os
 import struct
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import fields
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
@@ -456,6 +457,44 @@ class TestAtimtoCodec:
         assert atimto.Keystream().scramble(b"get_publickey") == first
 
 
+def _loaded_stream(wire: bytes) -> atimto.AtimtoStream:
+    """A stream pre-loaded with wire bytes; any further read hits EOF."""
+    stream = atimto.AtimtoStream(None)
+    stream._in.extend(wire)
+    stream._recv_into_in = Mock(side_effect=ConnectionError("eof"))
+    return stream
+
+
+def _gzip_member(payload: bytes) -> bytes:
+    compressor = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    return compressor.compress(payload) + compressor.flush()
+
+
+class TestAtimtoStream:
+    def test_read_response_plain_frame(self):
+        wire = struct.pack(">Hi", atimto.RESULT_ID, 3) + b"abc"
+        assert _loaded_stream(wire).read_response() == (atimto.RESULT_ID, b"abc")
+
+    def test_read_response_gzip_frame_buffers_the_tail(self):
+        stream = _loaded_stream(_gzip_member(struct.pack(">Hi", 0, 4) + b"oops") + b"TAIL")
+        assert stream.read_response() == (0, b"oops")
+        assert bytes(stream._in) == b"TAIL"  # stays buffered for the next response
+
+    def test_read_response_rejects_implausible_length(self):
+        # A foreign protocol (e.g. plain HTTP) must not block on a huge length
+        with pytest.raises(atimto.AtimtoError):
+            _loaded_stream(struct.pack(">Hi", atimto.RESULT_ID, atimto.MAX_RESPONSE_SIZE + 1)).read_response()
+        with pytest.raises(atimto.AtimtoError):
+            _loaded_stream(struct.pack(">Hi", atimto.RESULT_ID, -5)).read_response()
+
+    def test_read_response_rejects_truncated_and_corrupt_frames(self):
+        truncated = _gzip_member(struct.pack(">Hi", atimto.RESULT_ID, 100) + b"short")
+        with pytest.raises(atimto.AtimtoError):
+            _loaded_stream(truncated).read_response()
+        with pytest.raises(atimto.AtimtoError):
+            _loaded_stream(b"\x1f\x8b" + b"not even deflate").read_response()
+
+
 class TestAtimtoIndexer:
     def test_host_parsing(self):
         indexer = atimto.AtimtoIndexer("x", "search.usenext.de:8443")
@@ -528,19 +567,13 @@ class TestAtimtoIndexer:
         assert results
         assert total == len(results)
         first = results[0]
+        assert "ubuntu.bold.ttf" in first.title
         assert first.url == "https://binsearch.info/nzb?id=NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
         assert first.baselink == "binsearch.info"
+        assert first.size_str == "335.67KB"
+        assert first.category == "alt.binaries.cores"
+        assert timedelta(days=6) < datetime.now(timezone.utc) - first.age < timedelta(days=8)
         assert first.details_url == "https://binsearch.info/details/NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
-
-    def test_parse_binsearch_rows(self):
-        rows = atimto.parse_binsearch_rows(_data("nzbsearch_binsearch.html").decode("utf-8"))
-        assert len(rows) >= 2
-        first = rows[0]
-        assert first["id"] == "NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
-        assert "ubuntu.bold.ttf" in first["subject"]
-        assert first["size"] == "335.67KB"
-        assert first["group"] == "alt.binaries.cores"
-        assert first["age"] == "7 days"
 
     def test_parse_binsearch_rows_strips_cloudflare_email_markup(self):
         # Cloudflare rewrites e-mail addresses inside the subject link; the
@@ -572,12 +605,9 @@ class TestAtimtoConfig:
     def test_indexer_from_config_dispatches_on_kind(self):
         config.ConfigIndexer("nn", {"host": "api.example.test", "api_key": "K"})
         config.ConfigIndexer("at", {"host": "search.usenext.de", "kind": "atimto"})
+        assert config.get_config("indexers", "nn").kind() == "newznab"  # the default
         assert isinstance(nzbsearch.indexer_from_config(config.get_config("indexers", "nn")), nzbsearch.Indexer)
         assert isinstance(nzbsearch.indexer_from_config(config.get_config("indexers", "at")), atimto.AtimtoIndexer)
-
-    def test_kind_defaults_to_newznab(self):
-        config.ConfigIndexer("nn", {"host": "api.example.test", "api_key": "K"})
-        assert config.get_config("indexers", "nn").kind() == "newznab"
 
     def test_adding_atimto_indexer_persists_kind(self, monkeypatch):
         request = Mock()

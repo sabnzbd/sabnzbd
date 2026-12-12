@@ -1152,8 +1152,8 @@ def _api_config_test_indexer(value: str, kwargs: QueryParams) -> Response:
     indexer_name = kwargs.get("indexer", "")
     host = kwargs.get("host", "").strip()
     api_key = kwargs.get("api_key", "")
-    kind = kwargs.get("kind", "newznab")
     conf = config.get_config("indexers", indexer_name)
+    kind = kwargs.get("kind") or (conf.kind() if conf else "newznab")
     if "*" in api_key and not api_key.strip("*"):
         api_key = conf.api_key() if conf else ""
     api_path = conf.api_path() if conf else "/api"
