@@ -232,7 +232,7 @@ def check_saved_searches() -> int:
             for indexer in indexers:
                 try:
                     indexer_results, _reported_total = indexer.search(query, ())
-                except Exception as error:  # noqa: BLE001 - one indexer must not block the rest
+                except Exception as error:
                     logging.warning("Saved search %s: indexer %s failed: %s", title, indexer.name, error)
                     continue
                 if getattr(indexer, "fallback", False):
@@ -287,6 +287,6 @@ def check_saved_searches() -> int:
                         fresh_entry["last_check"] = new_last_check
                 SAVED_SEARCHES._write(fresh_entries)
 
-        except Exception as error:  # noqa: BLE001 - a broken saved search must not kill the run
+        except Exception as error:
             logging.warning("Saved search check failed for %s: %s", title, error)
     return notified

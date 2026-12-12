@@ -1135,7 +1135,9 @@ def _api_nzbsearch_grabbed(name: str, kwargs: QueryParams) -> Response:
     queued = [filegroup_id for filegroup_id, _nzo in sabnzbd.NzbQueue.atimto_jobs()]
     history = []
     with sabnzbd.db_pool.connection() as history_db:
-        if history_db.execute("SELECT url_info FROM history WHERE url_info LIKE ? ORDER BY completed DESC", ("%atimto_gid%",)):
+        if history_db.execute(
+            "SELECT url_info FROM history WHERE url_info LIKE ? ORDER BY completed DESC", ("%atimto_gid%",)
+        ):
             for row in history_db.cursor:
                 try:
                     info = json.loads(row["url_info"])

@@ -238,7 +238,9 @@ class AtimtoStream:
         self.int32(0)
         self.int32(1)
 
-    def call(self, method: str, os_name: str = "Windows", version: int = 91, app_vers: str = "", compression: bool = True) -> None:
+    def call(
+        self, method: str, os_name: str = "Windows", version: int = 91, app_vers: str = "", compression: bool = True
+    ) -> None:
         """Buffer the method-call envelope (arguments come after, via args()).
 
         The AppVers string is what makes the 2026 server answer: an empty
@@ -304,7 +306,7 @@ class AtimtoStream:
                 total += len(chunk)
                 if total > MAX_RESPONSE_SIZE:
                     raise AtimtoError(f"Overlong Atimto response (> {MAX_RESPONSE_SIZE} bytes)")
-        except socket.timeout:
+        except TimeoutError:
             pass
         finally:
             self._sock.settimeout(previous_timeout)
@@ -542,7 +544,14 @@ class AtimtoClient:
             raise AtimtoError(payload.decode("ascii", "replace"))
         return payload.decode("ascii", "replace")
 
-    def search_files(self, query: str, category: str = "", more_results: bool = False, language: str = "en-US", is_generated: bool = False) -> list[dict]:
+    def search_files(
+        self,
+        query: str,
+        category: str = "",
+        more_results: bool = False,
+        language: str = "en-US",
+        is_generated: bool = False,
+    ) -> list[dict]:
         """RpcClient.SearchFiles -> "search": String(q), StringA(cat), Bool, String(lang), Bool."""
 
         def write_args(stream: AtimtoStream) -> None:
@@ -560,7 +569,14 @@ class AtimtoClient:
 
         return self._structured("search", write_args, parse)
 
-    def search_files_system(self, query: str, category_id: int, more_results: bool = False, language: str = "en-US", is_generated: bool = False) -> list[dict]:
+    def search_files_system(
+        self,
+        query: str,
+        category_id: int,
+        more_results: bool = False,
+        language: str = "en-US",
+        is_generated: bool = False,
+    ) -> list[dict]:
         """RpcClient.SearchFilesSystem -> "search_s": String(q), Int32(catId), Bool, String(lang), Bool."""
 
         def write_args(stream: AtimtoStream) -> None:
@@ -578,7 +594,14 @@ class AtimtoClient:
 
         return self._structured("search_s", write_args, parse)
 
-    def search_files_virtual(self, query: str, groups: list[str], more_results: bool = False, language: str = "en-US", is_generated: bool = False) -> list[dict]:
+    def search_files_virtual(
+        self,
+        query: str,
+        groups: list[str],
+        more_results: bool = False,
+        language: str = "en-US",
+        is_generated: bool = False,
+    ) -> list[dict]:
         """RpcClient.SearchFilesVirtual -> "search_virtual".
 
         SendCategory sends a bool-terminated list inline: ``[Bool(1) StringA(group)]* Bool(0)``,
@@ -603,7 +626,14 @@ class AtimtoClient:
 
         return self._structured("search_virtual", write_args, parse)
 
-    def search_filegroups(self, query: str, category: str = "", more_results: bool = False, language: str = "en-US", is_generated: bool = False) -> tuple[bool, list[dict]]:
+    def search_filegroups(
+        self,
+        query: str,
+        category: str = "",
+        more_results: bool = False,
+        language: str = "en-US",
+        is_generated: bool = False,
+    ) -> tuple[bool, list[dict]]:
         """RpcClient.SearchFilegroups -> "search_threads": the same 5 arguments as "search".
 
         Returns (more_results_flag, filegroups); the server caps at 400.
@@ -766,9 +796,14 @@ def media_type_of(newsgroup: str, title: str) -> str:
         return "audio"
     if "tv" in group or re.search(r"\bs\d{1,2}e\d{1,2}\b", subject):
         return "video"
-    if any(token in group for token in ("movie", "divx", "xvid", "blu", "dvd", "x264", "x265", "hdtv", "video", "720p", "1080p", "2160p")):
+    if any(
+        token in group
+        for token in ("movie", "divx", "xvid", "blu", "dvd", "x264", "x265", "hdtv", "video", "720p", "1080p", "2160p")
+    ):
         return "video"
-    if any(token in group for token in ("game", "wii", "switch", "psp", "nds", "3ds")) or subject.endswith((".nsp", ".xci", ".wbfs", ".ciso")):
+    if any(token in group for token in ("game", "wii", "switch", "psp", "nds", "3ds")) or subject.endswith(
+        (".nsp", ".xci", ".wbfs", ".ciso")
+    ):
         return "games"
     if any(token in group for token in ("pictures", "image", "photos", "comic")):
         return "images"
@@ -848,7 +883,8 @@ _HOST_PORT_RE = re.compile(r"^(?P<host>[^:/]+)(:(?P<port>\d+))?$")
 """Host with optional ":port" suffix."""
 
 _PASSWORD_RE = re.compile(
-    r"\b(?:pass(?:wort|word)?|kennwort|pw|pwd)\b\s*(?:[:=]\s*|\s+[:=–—-]\s*)(\S{2,40})",
+    # The en/em dashes are deliberate password separators
+    r"\b(?:pass(?:wort|word)?|kennwort|pw|pwd)\b\s*(?:[:=]\s*|\s+[:=–—-]\s*)(\S{2,40})",  # noqa: RUF001
     re.IGNORECASE,
 )
 """Password hint regex (concept E3): a word-bounded keyword and a real
@@ -894,7 +930,9 @@ class AtimtoIndexer:
 
     kind = "atimto"
 
-    def __init__(self, name: str, host: str = DEFAULT_HOST, port: int | None = None, app_vers: str | None = None) -> None:
+    def __init__(
+        self, name: str, host: str = DEFAULT_HOST, port: int | None = None, app_vers: str | None = None
+    ) -> None:
         self.name = name
         self.capped = False
         self.fallback = False
@@ -931,9 +969,7 @@ class AtimtoIndexer:
                 client.get_thread_files(1)
             except AtimtoError as error:
                 if "too old" in str(error):
-                    raise IndexerError(
-                        f"Atimto server {self.host} rejects app_vers {self.app_vers!r}"
-                    ) from error
+                    raise IndexerError(f"Atimto server {self.host} rejects app_vers {self.app_vers!r}") from error
                 # Any other protocol answer proves the gate passed.
         except (OSError, AtimtoError) as error:
             if isinstance(error, IndexerError):
@@ -1112,9 +1148,7 @@ class AtimtoIndexer:
             parts_by_file: dict[int, list[dict]] = {}
             file_ids_with_parts = [article["file_id"] for article in articles]
             for start in range(0, len(file_ids_with_parts), NZB_PARTS_CHUNK):
-                parts_by_file.update(
-                    client.get_parts_batch(file_ids_with_parts[start : start + NZB_PARTS_CHUNK])
-                )
+                parts_by_file.update(client.get_parts_batch(file_ids_with_parts[start : start + NZB_PARTS_CHUNK]))
         finally:
             client.close()
 
@@ -1125,7 +1159,7 @@ class AtimtoIndexer:
             '<?xml version="1.0" encoding="UTF-8"?>\n',
             '<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">\n',
             '<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">\n',
-            f'<!-- Atimto thread {filegroup_id}: {_xml_escape(comment_title)} -->\n',
+            f"<!-- Atimto thread {filegroup_id}: {_xml_escape(comment_title)} -->\n",
         ]
         used = 0
         for article in articles:
@@ -1233,7 +1267,9 @@ class AtimtoIndexer:
                     category=row["group"],
                     media_type=media_type_of(row["group"], row["subject"]),
                     erotic=is_erotic(row["group"], row["subject"]),
-                    details_url=f"{BINSEARCH_URL}/nzb?id={urllib.parse.quote(row['id'])}".replace("/nzb?id=", "/details/"),
+                    details_url=f"{BINSEARCH_URL}/nzb?id={urllib.parse.quote(row['id'])}".replace(
+                        "/nzb?id=", "/details/"
+                    ),
                     password=None,
                     kind="atimto",  # the Atimto indexer's fallback; grabbed via its url
                 )

@@ -174,8 +174,7 @@ class TestCheckSavedSearches:
         assert notifications == []
 
     def test_failing_indexer_does_not_move_last_check(self, checker, monkeypatch):
-        store, notifications = checker
-        now = int(time.time())
+        store, _notifications = checker
         store.save("Linux", "linux", notify=True)
 
         class BrokenIndexer:
@@ -273,7 +272,7 @@ class TestCheckSavedSearches:
 
     def test_check_does_not_clobber_concurrent_changes(self, checker, monkeypatch, store):
         # The UI may save/delete/rename while the (slow) search runs
-        store, notifications = checker
+        store, _notifications = checker
         now = int(time.time())
         store.save("Linux", "linux", notify=True)
         store.mark_seen("Linux", [1])
@@ -295,7 +294,7 @@ class TestCheckSavedSearches:
     def test_seen_cap_keeps_the_newest_ids(self, checker, monkeypatch):
         # Insertion order, not lexicographic order: "10000" must not push
         # out "9000" just because it sorts first as a string
-        store, notifications = checker
+        store, _notifications = checker
         now = int(time.time())
         store.save("Linux", "linux", notify=True)
         store.mark_seen("Linux", [9000, 9001, 9002])

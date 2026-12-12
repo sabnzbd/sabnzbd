@@ -317,7 +317,7 @@ SKIN_TEXT = {
     "srch-appvers": TT("Protocol version"),
     "srch-appvers-explain": TT(
         "Atimto only: the client protocol version sent to the server. "
-        "Leave empty for the default - change it when the server reports \"Client is too old\"."
+        'Leave empty for the default - change it when the server reports "Client is too old".'
     ),
     "srch-testing": TT("Testing indexer..."),
     "srch-testFailed": TT("Test failed"),
@@ -948,7 +948,7 @@ SKIN_TEXT = {
     "Glitter-searchProbe": TT("Load sample"),
     "Glitter-searchAlternatives": TT("Search alternatives"),
     "Glitter-searchCompleteIsIndexClaim": TT(
-        "\"Complete\" is what the index posted - real availability shows as health % after the download."
+        '"Complete" is what the index posted - real availability shows as health % after the download.'
     ),
     "Glitter-searchFilterFiles": TT("Filter files"),
     "Glitter-multiOperations": TT("Multi-Operations"),

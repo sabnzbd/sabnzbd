@@ -764,7 +764,7 @@ class TestAtimtoIndexer:
         assert nzb.count("<file ") == 1
         assert 'subject="a.bin"' in nzb
         assert "b.bin" not in nzb
-        assert "<segment bytes=\"50\" number=\"1\">m1@x</segment>" in nzb
+        assert '<segment bytes="50" number="1">m1@x</segment>' in nzb
 
     def test_build_nzb_with_file_selection(self, monkeypatch):
         # The detail area's file selection grabs only the chosen files
@@ -933,13 +933,17 @@ class TestSavedSearchesApi:
         assert data[0]["notify"] is True
 
         response = run_async(
-            api.api_handler(QueryParams({"mode": "nzbsearch", "name": "seen", "title": "Linux", "value": "1,2", "output": "json"}))
+            api.api_handler(
+                QueryParams({"mode": "nzbsearch", "name": "seen", "title": "Linux", "value": "1,2", "output": "json"})
+            )
         )
         data = json.loads(response.body)["nzbsearch"]
         assert data[0]["seen"] == ["1", "2"]
         assert data[0]["last_check"] > 0
 
         response = run_async(
-            api.api_handler(QueryParams({"mode": "nzbsearch", "name": "delete_saved", "title": "Linux", "output": "json"}))
+            api.api_handler(
+                QueryParams({"mode": "nzbsearch", "name": "delete_saved", "title": "Linux", "output": "json"})
+            )
         )
         assert json.loads(response.body)["nzbsearch"] == []

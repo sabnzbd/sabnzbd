@@ -227,9 +227,7 @@ class Indexer:
                     size=size,
                     # Tri-state: "1" = protected, "0" = stated unprotected, absent = unknown
                     password=(
-                        None
-                        if attrs.get("password") in ("", None)
-                        else (1 if int_conv(attrs.get("password")) else 0)
+                        None if attrs.get("password") in ("", None) else (1 if int_conv(attrs.get("password")) else 0)
                     ),
                     result_id=link,
                 )
