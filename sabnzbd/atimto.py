@@ -74,6 +74,9 @@ DEFAULT_PORT = 443
 RESULT_ID = 0x0100
 """Response id marking a successful result."""
 
+MAX_RESPONSE_SIZE = 64 * 1024 * 1024
+"""Sanity bound for the response length field; a huge value means a foreign protocol."""
+
 INITTABLE = bytes(
     [
         0xA8,
@@ -128,12 +131,6 @@ class Keystream:
 
 class AtimtoError(Exception):
     """A server-side error response (id 0x0000), e.g. "4- Client is too old."."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.message = message
-        code = message.split("-", 1)[0]
-        self.code = int(code) if code.isdigit() else None
 
 
 class AtimtoStream:
@@ -236,16 +233,20 @@ class AtimtoStream:
                     self._in.clear()
                     if decompressor.unused_data:
                         self._in.extend(decompressor.unused_data)
+                head = bytes(plain[:6])
+                body = bytes(plain[6:])
             else:
-                plain = self._take(6)
-                length = struct.unpack(">i", plain[2:6])[0]
-                if length > 0:
-                    plain += self._take(length)
-            response_id = struct.unpack(">H", plain[:2])[0]
-            length = struct.unpack(">i", plain[2:6])[0]
+                head = self._take(6)
+                length = struct.unpack(">i", head[2:6])[0]
+                if not 0 <= length <= MAX_RESPONSE_SIZE:
+                    raise AtimtoError(f"Implausible Atimto response length {length}")
+                body = self._take(length) if length > 0 else b""
+            response_id, length = struct.unpack(">Hi", head)
+            if len(body) < length:
+                raise AtimtoError("Truncated Atimto response")
         except (zlib.error, struct.error) as error:
             raise AtimtoError(f"Malformed Atimto response: {error}") from error
-        return response_id, bytes(plain[6 : 6 + length])
+        return response_id, body[:length]
 
 
 class AtimtoClient:
@@ -292,7 +293,7 @@ class AtimtoClient:
         response_id, payload = self.call("get_publickey")
         if response_id != RESULT_ID:
             raise AtimtoError(payload.decode("ascii", "replace"))
-        return payload.decode("ascii")
+        return payload.decode("ascii", "replace")
 
     def search(self, query: str, category: str = "all", language: str = "en-US") -> tuple[int, bytes]:
         """The internal Atimto file search: search(String, String, String)."""
@@ -399,15 +400,13 @@ class AtimtoIndexer:
     # ------------------------------------------------------------------ #
     def test(self):
         """Verify that the Atimto RPC endpoint answers the protocol handshake."""
-        client = None
+        client = AtimtoClient(self.host, self.port)
         try:
-            client = AtimtoClient(self.host, self.port)
             public_key = client.get_public_key()
         except (OSError, AtimtoError) as error:
-            if client is not None:
-                client.close()
             raise IndexerError(f"Cannot reach Atimto server {self.host}: {error}") from error
-        client.close()
+        finally:
+            client.close()
         if not public_key.startswith("-----BEGIN"):
             raise IndexerError(f"Atimto server {self.host} returned no public key")
         return True
