@@ -16,14 +16,15 @@
 # Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 """
-tests.test_nzbsearch - Testing sabnzbd.nzbsearch
+tests.test_nzbsearch - Testing sabnzbd.nzbsearch and sabnzbd.atimto
 """
 
 import json
 import os
+import struct
 import xml.etree.ElementTree as ET
 from dataclasses import fields
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -32,6 +33,7 @@ from starlette.datastructures import QueryParams
 from werkzeug import Response
 
 import sabnzbd.api as api
+import sabnzbd.atimto as atimto
 import sabnzbd.config as config
 import sabnzbd.interface as interface
 import sabnzbd.nzbsearch as nzbsearch
@@ -395,3 +397,208 @@ class TestCategories:
         assert run_async(searcher.category_tree())[1]["subcats"] == [{"id": 2040, "name": "HD"}]
         assert calls == 2
         nzbsearch.invalidate_categories()
+
+
+# --------------------------------------------------------------------------- #
+#  sabnzbd.atimto - the UseNeXT / Tangysoft binary RPC indexer
+# --------------------------------------------------------------------------- #
+def _atimto_string(value: str) -> bytes:
+    """Encode one String field (Int32 char count + UTF-16BE), as Atimto does."""
+    return struct.pack(">i", len(value)) + value.encode("utf-16-be")
+
+
+class TestAtimtoCodec:
+    def test_hello_and_call_plaintext_matches_capture(self):
+        # Tangysoft capture A1: hello + a "test" call carrying one String arg (95 bytes)
+        stream = atimto.AtimtoStream(None)
+        stream.hello()
+        stream.call("test")
+        stream.string("hello world")
+        assert bytes(stream._out) == bytes.fromhex(
+            "00000005"
+            "000000ff"
+            "0003"
+            "00000000"
+            "00000000"
+            "00000000"
+            "00000001"
+            "00000004"
+            "74657374"
+            "0000005b"
+            "00000000"
+            "00000007"
+            "00570069006e0064006f00770073"
+            "01"
+            "00000001"
+            "00000000"
+            "0000000b"
+            "00680065006c006c006f00200077006f0072006c0064"
+        )
+
+    def test_keystream_roundtrip(self):
+        plain = bytes(range(256)) * 3
+        wire = atimto.Keystream().scramble(plain)
+        assert wire[:2] == b"\xff\x01"
+        assert atimto.Keystream().descramble(wire) == plain
+
+    def test_keystream_table_evolution(self):
+        # The table persists for the whole connection: the same plaintext must
+        # not produce the same wire bytes twice, and a fresh connection must
+        # reproduce the first block exactly
+        ks = atimto.Keystream()
+        first = ks.scramble(b"get_publickey")
+        second = ks.scramble(b"get_publickey")
+        assert first[2:] != second[2:]
+        assert atimto.Keystream().scramble(b"get_publickey") == first
+
+
+class TestAtimtoIndexer:
+    def test_host_parsing(self):
+        indexer = atimto.AtimtoIndexer("x", "search.usenext.de:8443")
+        assert indexer.host == "search.usenext.de"
+        assert indexer.port == 8443
+
+        indexer = atimto.AtimtoIndexer("x", "https://search.usenext.de")
+        assert indexer.host == "search.usenext.de"
+        assert indexer.port == atimto.DEFAULT_PORT
+
+        indexer = atimto.AtimtoIndexer("x")
+        assert indexer.host == atimto.DEFAULT_HOST
+        assert indexer.port == atimto.DEFAULT_PORT
+
+    def test_rpc_search_decodes_results(self, monkeypatch):
+        # Speculative layout: [Int32 count] + one article per Tangysoft Article
+        ticks = atimto.DOTNET_EPOCH_TICKS + 86400 * 10**7  # one day after the Unix epoch
+        payload = struct.pack(">i", 1)
+        payload += _atimto_string("msg-id@example.com")
+        payload += _atimto_string("Some.Show.S01E01")
+        payload += _atimto_string("author")
+        payload += _atimto_string("Full Author")
+        payload += struct.pack(">q", ticks)
+        payload += struct.pack(">i", 123456789)
+        payload += _atimto_string("alt.binaries.tv")
+
+        class OkClient:
+            def __init__(self, host, port):
+                pass
+
+            def search(self, query):
+                return atimto.RESULT_ID, payload
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", OkClient)
+        results, total = atimto.AtimtoIndexer("x", "search.usenext.de").search("show")
+        assert total is None
+        assert len(results) == 1
+        result = results[0]
+        assert result.title == "Some.Show.S01E01"
+        assert result.size_str
+        assert result.category == "alt.binaries.tv"
+        assert result.age == datetime(1970, 1, 2, tzinfo=timezone.utc)
+
+    def test_binsearch_fallback_when_rpc_rejects(self, monkeypatch):
+        class RejectingClient:
+            def __init__(self, host, port):
+                pass
+
+            def search(self, query):
+                return 0, b"4- Client is too old."
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", RejectingClient)
+
+        seen = {}
+
+        def fake_get(url, **kwargs):
+            seen["url"] = url
+            response = Mock()
+            response.text = _data("nzbsearch_binsearch.html").decode("utf-8")
+            response.raise_for_status = lambda: None
+            return response
+
+        monkeypatch.setattr(atimto.requests, "get", fake_get)
+
+        results, total = atimto.AtimtoIndexer("x", "search.usenext.de").search("ubuntu")
+        assert "q=ubuntu" in seen["url"]
+        assert results
+        assert total == len(results)
+        first = results[0]
+        assert first.url == "https://binsearch.info/nzb?id=NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
+        assert first.baselink == "binsearch.info"
+        assert first.details_url == "https://binsearch.info/details/NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
+
+    def test_parse_binsearch_rows(self):
+        rows = atimto.parse_binsearch_rows(_data("nzbsearch_binsearch.html").decode("utf-8"))
+        assert len(rows) >= 2
+        first = rows[0]
+        assert first["id"] == "NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
+        assert "ubuntu.bold.ttf" in first["subject"]
+        assert first["size"] == "335.67KB"
+        assert first["group"] == "alt.binaries.cores"
+        assert first["age"] == "7 days"
+
+    @pytest.mark.parametrize(
+        ("text", "delta"),
+        [("12 hours", timedelta(hours=12)), ("3 days", timedelta(days=3)), ("2 weeks", timedelta(weeks=2))],
+    )
+    def test_age_text_parsing(self, text, delta):
+        age = atimto._parse_age_text(text)
+        assert abs((datetime.now(timezone.utc) - age) - delta) < timedelta(seconds=5)
+
+    def test_garbage_age_is_unknown(self):
+        assert atimto._parse_age_text("whenever") == nzbsearch.UNKNOWN_AGE
+
+    def test_empty_query_returns_nothing(self):
+        results, total = atimto.AtimtoIndexer("x").search("   ")
+        assert results == [] and total is None
+
+
+class TestAtimtoConfig:
+    def test_indexer_from_config_dispatches_on_kind(self):
+        config.ConfigIndexer("nn", {"host": "api.example.test", "api_key": "K"})
+        config.ConfigIndexer("at", {"host": "search.usenext.de", "kind": "atimto"})
+        assert isinstance(nzbsearch.indexer_from_config(config.get_config("indexers", "nn")), nzbsearch.Indexer)
+        assert isinstance(nzbsearch.indexer_from_config(config.get_config("indexers", "at")), atimto.AtimtoIndexer)
+
+    def test_kind_defaults_to_newznab(self):
+        config.ConfigIndexer("nn", {"host": "api.example.test", "api_key": "K"})
+        assert config.get_config("indexers", "nn").kind() == "newznab"
+
+    def test_adding_atimto_indexer_persists_kind(self, monkeypatch):
+        request = Mock()
+        request.state.params = QueryParams({"name": "usenext", "host": "search.usenext.de", "kind": "atimto"})
+        monkeypatch.setattr(config, "save_config", lambda: None)
+        monkeypatch.setattr(nzbsearch, "invalidate_categories", lambda: None)
+
+        interface.config_nzbsearch_add_indexer(request)
+
+        assert config.get_config("indexers", "usenext").kind() == "atimto"
+
+    def test_api_test_indexer_uses_the_kind(self, monkeypatch):
+        tested = {}
+
+        def fake_test(self):
+            tested["name"] = self.name
+            tested["host"] = self.host
+
+        monkeypatch.setattr(atimto.AtimtoIndexer, "test", fake_test)
+        response = run_async(
+            api.api_handler(
+                QueryParams(
+                    {
+                        "mode": "config",
+                        "name": "test_indexer",
+                        "indexer": "at",
+                        "host": "search.usenext.de",
+                        "kind": "atimto",
+                        "output": "json",
+                    }
+                )
+            )
+        )
+        assert json.loads(response.body)["value"]["result"] is True
+        assert tested == {"name": "at", "host": "search.usenext.de"}
