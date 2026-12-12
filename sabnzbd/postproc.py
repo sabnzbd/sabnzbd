@@ -357,8 +357,8 @@ class PostProcessor(Thread):
                 continue
 
             # Flag NZO as being processed
-            nzo.pp_active = True
             nzo.rar_cancellation = rars.CancellationToken()
+            nzo.pp_active = True
 
             # Pause downloader, if users wants that
             if cfg.pause_on_post_processing():
@@ -1015,7 +1015,9 @@ def try_rar_check(nzo: NzbObject, rar_files: list[str]) -> bool:
             msg = T("[%s] RAR-based verification failed: %s") % (setname, T("Passworded"))
             nzo.set_unpack_info("Repair", msg)
             return True
-        except (rars.Error, rars.Cancelled, OSError) as e:
+        except rars.Cancelled:
+            return False
+        except (rars.Error, OSError) as e:
             nzo.fail_msg = T("RAR files failed to verify")
             msg = T("[%s] RAR-based verification failed: %s") % (setname, e)
             nzo.set_unpack_info("Repair", msg, setname)

@@ -70,6 +70,7 @@ class TestRarCheck:
         nzo.rar_cancellation.cancel()
 
         assert not postproc.try_rar_check(nzo, self.write_set(tmp_path))
+        assert nzo.fail_msg == ""
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
