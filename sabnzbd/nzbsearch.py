@@ -15,11 +15,12 @@
 # along with this program; if not, write to the Free Software
 # Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
-"""sabnzbd.nzbsearch - Search configured newznab indexers.
+"""sabnzbd.nzbsearch - Search configured indexers.
 
-Two classes:
-    Indexer          - one configured Newznab endpoint.
-    NzbIndexerSearch - fans a search out across configured indexers.
+Two indexer implementations:
+    Indexer          - one configured Newznab endpoint (this module).
+    AtimtoIndexer    - one UseNeXT Atimto endpoint (sabnzbd.atimto).
+NzbIndexerSearch fans a search out across configured indexers.
 
 This module only returns plain dataclasses/lists/dicts - building the actual
 API response belongs to api.py.
@@ -206,9 +207,25 @@ class Indexer:
         return results, int_conv(response.get("total")) if response is not None else None
 
 
-def indexer_from_config(conf: config.ConfigIndexer) -> Indexer:
+def indexer_from_values(name: str, kind: str, host: str, api_path: str, api_key: str):
+    """Build the indexer implementation for a set of config values.
+
+    "newznab" (the default) is a standard Newznab HTTP API; "atimto" is
+    UseNeXT's binary RPC protocol (sabnzbd.atimto).
+    """
+    if kind == "atimto":
+        # Local import: atimto imports from this module, so a top-level import would cycle
+        from sabnzbd import atimto
+
+        return atimto.AtimtoIndexer(name, host)
+    return Indexer(name, host, api_path, api_key)
+
+
+def indexer_from_config(conf: config.ConfigIndexer):
     values = conf.get_dict()
-    return Indexer(values["name"], values["host"], values["api_path"], values["api_key"])
+    return indexer_from_values(
+        values["name"], values.get("kind", "newznab"), values["host"], values["api_path"], values["api_key"]
+    )
 
 
 class CategoryCache:

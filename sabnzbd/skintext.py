@@ -307,6 +307,9 @@ SKIN_TEXT = {
     "srch-enable": TT("Enable Indexer Search"),
     "srch-host": TT("Indexer URL"),
     "srch-apikey": TT("API Key"),
+    "srch-kind": TT("Type"),
+    "srch-kind-newznab": TT("Newznab"),
+    "srch-kind-atimto": TT("Atimto (UseNeXT)"),
     "srch-testing": TT("Testing indexer..."),
     "srch-testFailed": TT("Test failed"),
     "button-test": TT("Test"),  #: Button to test an indexer connection

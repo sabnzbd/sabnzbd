@@ -614,10 +614,10 @@ class ConfigServer(ConfigSection):
 
 
 class ConfigIndexer(ConfigSection):
-    """Class defining a single newznab search indexer"""
+    """Class defining a single search indexer"""
 
     SECTION = "indexers"
-    KEYWORDS = ("host", "api_key", "api_path", "enable", "notes")
+    KEYWORDS = ("host", "api_key", "api_path", "enable", "kind", "notes")
 
     def create_options(self, section: str):
         self.host = OptionStr(section, "host", add=False)
@@ -625,6 +625,8 @@ class ConfigIndexer(ConfigSection):
         self.api_key = OptionPassword(section, "api_key", add=False)
         self.api_path = OptionStr(section, "api_path", "/api", add=False)
         self.enable = OptionBool(section, "enable", True, add=False)
+        # "newznab" (default) or "atimto" (UseNeXT's binary RPC indexer)
+        self.kind = OptionStr(section, "kind", "newznab", add=False)
         self.notes = OptionStr(section, "notes", add=False)
 
 

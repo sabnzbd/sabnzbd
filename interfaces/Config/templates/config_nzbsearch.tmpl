@@ -21,6 +21,7 @@
                         <th class="nzbsearch-favicon-col">&nbsp;</th>
                         <th>&nbsp;</th>
                         <th>$T('name')</th>
+                        <th>$T('srch-kind')</th>
                         <th>$T('srch-host')</th>
                         <th>$T('srch-apikey')</th>
                         <th>&nbsp;</th>
@@ -29,6 +30,12 @@
                         <td class="nzbsearch-favicon-col">&nbsp;</td>
                         <td><input type="checkbox" name="enable" value="1" checked /></td>
                         <td><input type="text" name="name" placeholder="Indexer" size="25" required /></td>
+                        <td>
+                            <select name="kind" class="kindSelect">
+                                <option value="newznab" selected="selected">$T('srch-kind-newznab')</option>
+                                <option value="atimto">$T('srch-kind-atimto')</option>
+                            </select>
+                        </td>
                         <td><input type="text" name="host" placeholder="https://api.indexer.example" size="25" required /></td>
                         <td><input type="text" name="api_key" size="25" required /></td>
                         <td class="nowrap">
@@ -56,6 +63,7 @@
                         <th class="nzbsearch-favicon-col">&nbsp;</th>
                         <th>&nbsp;</th>
                         <th>$T('name')</th>
+                        <th>$T('srch-kind')</th>
                         <th>$T('srch-host')</th>
                         <th>$T('srch-apikey')</th>
                         <th>&nbsp;</th>
@@ -65,6 +73,12 @@
                         <td class="nzbsearch-favicon-col"><div class="favicon" data-domain="$indexer['baselink']"></div></td>
                         <td><input type="checkbox" name="enable" value="1" class="toggleIndexerCheckbox" data-name="$indexer['name']" <!--#if $indexer['enable'] then 'checked="checked"' else ""#--> /></td>
                         <td><input type="text" name="name" value="$indexer['name']" size="25" required /></td>
+                        <td>
+                            <select name="kind" class="kindSelect">
+                                <option value="newznab" <!--#if $indexer['kind'] != 'atimto' then 'selected="selected"' else ""#-->>$T('srch-kind-newznab')</option>
+                                <option value="atimto" <!--#if $indexer['kind'] == 'atimto' then 'selected="selected"' else ""#-->>$T('srch-kind-atimto')</option>
+                            </select>
+                        </td>
                         <td><input type="text" name="host" value="$indexer['host']" size="25" /></td>
                         <td><input type="password" name="api_key" value="$indexer["api_key"]" size="25" autocomplete="new-password" /></td>
                         <td class="nowrap">
@@ -144,6 +158,21 @@ jQuery(document).ready(function() {
             button.removeAttr('disabled').attr('aria-busy', 'false');
             button.find('span').toggleClass('glyphicon-sort glyphicon-refresh spin-glyphicon');
         });
+    });
+
+    // The Atimto indexer speaks binary RPC without an API key: relax the form
+    function updateKindHint(form) {
+        var isAtimto = form.find('.kindSelect').val() === 'atimto';
+        var keyInput = form.find('[name=api_key]');
+        keyInput.prop('required', !isAtimto);
+        keyInput.closest('td').css('opacity', isAtimto ? 0.45 : 1);
+        form.find('[name=host]').attr('placeholder', isAtimto ? 'search.usenext.de' : 'https://api.indexer.example');
+    }
+    jQuery('.kindSelect').each(function() {
+        updateKindHint(jQuery(this).closest('form'));
+    });
+    jQuery('.kindSelect').on('change', function() {
+        updateKindHint(jQuery(this).closest('form'));
     });
 });
 </script>
