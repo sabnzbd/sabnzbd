@@ -1152,6 +1152,7 @@ def _api_config_test_indexer(value: str, kwargs: QueryParams) -> Response:
     indexer_name = kwargs.get("indexer", "")
     host = kwargs.get("host", "").strip()
     api_key = kwargs.get("api_key", "")
+    kind = kwargs.get("kind", "newznab")
     conf = config.get_config("indexers", indexer_name)
     if "*" in api_key and not api_key.strip("*"):
         api_key = conf.api_key() if conf else ""
@@ -1159,7 +1160,7 @@ def _api_config_test_indexer(value: str, kwargs: QueryParams) -> Response:
     if not host:
         return report(kwargs, data={"result": False, "message": T("Indexer URL is not set.")})
     try:
-        sabnzbd.nzbsearch.Indexer(indexer_name, host, api_path, api_key).test()
+        sabnzbd.nzbsearch.indexer_from_values(indexer_name, kind, host, api_path, api_key).test()
         return report(kwargs, data={"result": True, "message": T("Connected")})
     except sabnzbd.nzbsearch.IndexerError as error:
         return report(kwargs, data={"result": False, "message": str(error)})
