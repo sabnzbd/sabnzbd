@@ -160,11 +160,14 @@ jQuery(document).ready(function() {
         });
     });
 
-    // The Atimto indexer speaks binary RPC without an API key: relax the form
+    // The Atimto indexer speaks binary RPC without an API key: relax the form.
+    // Only the add form gets a required key - a saved indexer may keep none.
     function updateKindHint(form) {
         var isAtimto = form.find('.kindSelect').val() === 'atimto';
         var keyInput = form.find('[name=api_key]');
-        keyInput.prop('required', !isAtimto);
+        if (form.attr('data-form') === 'add-indexer') {
+            keyInput.prop('required', !isAtimto);
+        }
         keyInput.closest('td').css('opacity', isAtimto ? 0.45 : 1);
         form.find('[name=host]').attr('placeholder', isAtimto ? 'search.usenext.de' : 'https://api.indexer.example');
     }

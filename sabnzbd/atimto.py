@@ -43,18 +43,15 @@ to it over a custom binary RPC protocol on plain TCP (port 443):
     ``[Int32 length][ASCII]``, Date = 8-byte .NET ticks, ByteArray =
     ``[Int32 length][raw bytes]``.
 
-Current server (2026): the handshake and ``get_publickey`` /
-``get_server_list`` are answered, every other call gets
-``"4- Client is too old."`` ("Diese Version wird nicht mehr unterstuetzt,
-bitte aktualisieren.") - Tangysoft 0.3 itself gets the same verdict. The
-indexer therefore falls back to binsearch.info, the first external search
-provider of Tangysoft's own ``SearchServer.List``, whenever the internal
-Atimto search is rejected.
+Current server (2026): the handshake and ``get_publickey`` are answered,
+every other call gets ``"4- Client is too old."`` ("Diese Version wird
+nicht mehr unterstuetzt, bitte aktualisieren.") - Tangysoft 0.3 itself gets
+the same verdict. The indexer therefore falls back to binsearch.info, the
+first external search provider of Tangysoft's own ``SearchServer.List``.
 """
 
 from __future__ import annotations
 
-import base64
 import html as html_lib
 import logging
 import re
@@ -67,8 +64,8 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 import sabnzbd
-from sabnzbd.misc import get_base_url, to_units
-from sabnzbd.nzbsearch import DEFAULT_TIMEOUT, IndexerError, SearchResult, UNKNOWN_AGE
+from sabnzbd.misc import get_base_url
+from sabnzbd.nzbsearch import DEFAULT_TIMEOUT, SEARCH_LIMIT, IndexerError, SearchResult, UNKNOWN_AGE
 
 DEFAULT_HOST = "search.usenext.de"
 DEFAULT_PORT = 443
@@ -103,16 +100,13 @@ INITTABLE = bytes(
 )
 """Initial keystream table, captured from the Tangysoft client."""
 
-DOTNET_EPOCH_TICKS = 621355968000000000
-"""Offset of the Unix epoch in .NET ticks (100 ns units since 0001-01-01)."""
-
 BINSEARCH_URL = "https://binsearch.info"
 """Fallback search provider - Tangysoft SearchServer.List id 2."""
 
-# Same parameters as Tangysoft's own external search link:
-# http://binsearch.info/?q=#&max=25&adv_age=7&server=
-BINSEARCH_SEARCH_URL = BINSEARCH_URL + "/?q={query}&max={max_results}&adv_age=7&server="
-BINSEARCH_MAX_RESULTS = 25
+# Tangysoft's own external search link was
+# http://binsearch.info/?q=#&max=25&adv_age=7&server= ; the age filter changed
+# no row in 2026, so request a full page of fresh results instead.
+BINSEARCH_SEARCH_URL = BINSEARCH_URL + "/?q={query}&max={max_results}"
 
 
 class Keystream:
@@ -129,17 +123,6 @@ class Keystream:
             slot = index % 20
             out.append(value ^ table[slot])
             table[slot] = (table[slot] + value) & 0xFF
-        return bytes(out)
-
-    def descramble(self, wire: bytes) -> bytes:
-        """``0xFF 0x01`` + payload -> plaintext bytes (table evolves)."""
-        out = bytearray()
-        table = self._table
-        for index, value in enumerate(wire[2:]):
-            slot = index % 20
-            plain = value ^ table[slot]
-            out.append(plain)
-            table[slot] = (table[slot] + plain) & 0xFF
         return bytes(out)
 
 
@@ -171,9 +154,6 @@ class AtimtoStream:
     def word(self, value: int) -> None:
         self._out += struct.pack(">H", value)
 
-    def int64(self, value: int) -> None:
-        self._out += struct.pack(">q", value)
-
     def boolean(self, value: bool) -> None:
         self._out += bytes((1 if value else 0,))
 
@@ -183,13 +163,6 @@ class AtimtoStream:
     def string_a(self, value: str) -> None:
         encoded = value.encode("ascii")
         self._out += struct.pack(">i", len(encoded)) + encoded
-
-    def bytes_field(self, value: bytes) -> None:
-        self._out += struct.pack(">i", len(value)) + value
-
-    def date(self, value: datetime) -> None:
-        ticks = int(value.timestamp() * 1e7) + DOTNET_EPOCH_TICKS
-        self.int64(ticks)
 
     def args(self, data: bytes) -> None:
         """Append already-encoded method arguments to the current block."""
@@ -252,23 +225,26 @@ class AtimtoStream:
         also on the protocol version); detect it from the wire. Whatever
         follows the member stays buffered for the next response.
         """
-        if self._peek(2) == b"\x1f\x8b":
-            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            plain = bytearray()
-            while not decompressor.eof:
-                if not self._in:
-                    self._recv_into_in()
-                plain += decompressor.decompress(bytes(self._in))
-                self._in.clear()
-                if decompressor.unused_data:
-                    self._in.extend(decompressor.unused_data)
-        else:
-            plain = self._take(6)
+        try:
+            if self._peek(2) == b"\x1f\x8b":
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                plain = bytearray()
+                while not decompressor.eof:
+                    if not self._in:
+                        self._recv_into_in()
+                    plain += decompressor.decompress(bytes(self._in))
+                    self._in.clear()
+                    if decompressor.unused_data:
+                        self._in.extend(decompressor.unused_data)
+            else:
+                plain = self._take(6)
+                length = struct.unpack(">i", plain[2:6])[0]
+                if length > 0:
+                    plain += self._take(length)
+            response_id = struct.unpack(">H", plain[:2])[0]
             length = struct.unpack(">i", plain[2:6])[0]
-            if length > 0:
-                plain += self._take(length)
-        response_id = struct.unpack(">H", plain[:2])[0]
-        length = struct.unpack(">i", plain[2:6])[0]
+        except (zlib.error, struct.error) as error:
+            raise AtimtoError(f"Malformed Atimto response: {error}") from error
         return response_id, bytes(plain[6 : 6 + length])
 
 
@@ -300,6 +276,7 @@ class AtimtoClient:
             self._send(method, args, **kwargs)
             return self.str.read_response()
         except ConnectionError:
+            self.close()  # the server closed it; do not leak the socket
             self._connect()
             self._send(method, args, **kwargs)
             return self.str.read_response()
@@ -322,121 +299,11 @@ class AtimtoClient:
         args = b"".join(self.str.encode_string(value) for value in (query, category, language))
         return self.call("search", args)
 
-    def login(self, login_encoded: str, password_encoded: str) -> tuple[int, bytes]:
-        """Login with RSA-encoded credentials (see encode_credentials)."""
-        args = self.str.encode_string(login_encoded) + self.str.encode_string(password_encoded)
-        return self.call("login", args)
-
-    def get_server_list(self) -> tuple[int, bytes]:
-        """The NNTP server list (RpcClient.GetServerList's wire call).
-
-        The raw wire answers it with "4- Client is too old." in 2026, while
-        the real client's GetServerList (encrypted IL, unknown transport)
-        still delivered the three UseNeXT servers - kept for protocol
-        completeness, not used by the indexer.
-        """
-        return self.call("get_server_list")
-
     def close(self) -> None:
         try:
             self._sock.close()
         except OSError:
             pass
-
-
-def encode_credentials(public_key_pem: str, login: str, password: str) -> tuple[str, str]:
-    """RSA-encrypt login and password with the server's public key.
-
-    Tangysoft's Account.LoginEncoded / Account.PasswordEncoded are
-    RSA-1024 (PKCS#1 v1.5) base64 blocks of the credentials.
-    """
-    from cryptography.hazmat.primitives.asymmetric import padding
-    from cryptography.hazmat.primitives.serialization import load_pem_public_key
-
-    key = load_pem_public_key(public_key_pem.encode("ascii"))
-    encoded = []
-    for value in (login, password):
-        encrypted = key.encrypt(value.encode("utf-8"), padding.PKCS1v15())
-        encoded.append(base64.b64encode(encrypted).decode("ascii"))
-    return encoded[0], encoded[1]
-
-
-# ---------------------------------------------------------------------- #
-#  Search response decoding
-# ---------------------------------------------------------------------- #
-def _ticks_to_datetime(ticks: int) -> datetime:
-    try:
-        return datetime.fromtimestamp((ticks - DOTNET_EPOCH_TICKS) / 1e7, tz=timezone.utc)
-    except (OSError, OverflowError, ValueError):
-        return UNKNOWN_AGE
-
-
-def _decode_search_results(payload: bytes, baselink: str) -> list[SearchResult]:
-    """Decode a successful search response into search results.
-
-    Speculative: the 2026 server rejects every call but get_publickey, so no
-    successful search response was ever captured. Assumed layout, matching
-    the field order of Tangysoft's Article class: ``[Int32 count]`` followed
-    by ``count`` articles of
-    ``String(MessageID) String(Subject) String(Author) String(FullAuthor)
-    Long(date ticks) Int(size) String(newsgroup)``.
-    """
-    offset = 0
-
-    def take_int32() -> int:
-        nonlocal offset
-        value = struct.unpack(">i", payload[offset : offset + 4])[0]
-        offset += 4
-        return value
-
-    def take_int64() -> int:
-        nonlocal offset
-        value = struct.unpack(">q", payload[offset : offset + 8])[0]
-        offset += 8
-        return value
-
-    def take_string() -> str:
-        nonlocal offset
-        char_count = take_int32()
-        value = payload[offset : offset + char_count * 2].decode("utf-16-be", "replace")
-        offset += char_count * 2
-        return value
-
-    try:
-        article_count = take_int32()
-    except struct.error:
-        return []
-    if article_count < 0 or article_count > 10000:
-        return []
-
-    results = []
-    for _ in range(article_count):
-        try:
-            message_id = take_string()
-            subject = take_string()
-            author = take_string()
-            full_author = take_string()
-            date_ticks = take_int64()
-            size = take_int32()
-            newsgroup = take_string()
-        except (struct.error, UnicodeDecodeError):
-            break
-        results.append(
-            SearchResult(
-                title=subject,
-                # An NZB needs GetParts(fileID); dormant until the server
-                # answers protocol-5 calls again.
-                url="",
-                baselink=baselink,
-                size_str=to_units(size, "B"),
-                age=_ticks_to_datetime(date_ticks),
-                category=newsgroup,
-                details_url="",
-                password=False,
-            )
-        )
-        del message_id, author, full_author  # kept for a future GetParts path
-    return results
 
 
 # ---------------------------------------------------------------------- #
@@ -457,6 +324,7 @@ _SUBJECT_RE = re.compile(r'href="/details/[^"?]+"[^>]*>(.*?)</a>', re.DOTALL)
 _SIZE_RE = re.compile(r'bg-white">([^<]+)</span>')
 _GROUP_RE = re.compile(r'href="/search\?group=([^"]+)"')
 _AGE_RE = re.compile(r'<td class="min-w-20">([^<]+)</td>')
+_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _parse_age_text(text: str) -> datetime:
@@ -483,7 +351,10 @@ def parse_binsearch_rows(page: str) -> list[dict]:
         rows.append(
             {
                 "id": id_match.group(1),
-                "subject": html_lib.unescape(subject_match.group(1)).strip() if subject_match else "",
+                # Strip markup before unescaping: Cloudflare wraps e-mail
+                # addresses in the subject link in a span, while real subjects
+                # carry escaped text like "&lt;TOWN&gt;" that must survive.
+                "subject": html_lib.unescape(_TAG_RE.sub("", subject_match.group(1))).strip() if subject_match else "",
                 "size": size_match.group(1).strip() if size_match else "",
                 "group": html_lib.unescape(group_match.group(1)) if group_match else "",
                 "age": age_match.group(1).strip() if age_match else "",
@@ -546,41 +417,48 @@ class AtimtoIndexer:
         return []
 
     def search(self, text: str, category_ids: tuple = ()) -> tuple[list[SearchResult], int | None]:
-        """Search the Atimto RPC protocol; fall back to binsearch.info."""
+        """Search over the Atimto RPC protocol, falling back to binsearch.info.
+
+        The search call goes over the wire (Atimto sees the same protocol as
+        Tangysoft), but its response layout was never captured - the 2026
+        server rejects it - so results always come from binsearch.info,
+        Tangysoft's first external search provider, exactly like that client.
+        """
         text = (text or "").strip()
         if not text:
             return [], None
-        rpc_results = self._rpc_search(text)
-        if rpc_results:
-            logging.debug("Atimto indexer %s: RPC search returned %s results", self.name, len(rpc_results))
-            return rpc_results, None
         # category_ids are ignored: neither the Atimto search call nor the
         # binsearch link of Tangysoft carries a category filter.
+        self._rpc_search(text)
         return self._binsearch_search(text)
 
     # ------------------------------------------------------------------ #
     #  Internals
     # ------------------------------------------------------------------ #
-    def _rpc_search(self, text: str) -> list[SearchResult]:
-        """One Atimto search call; [] when the server rejects it or fails."""
+    def _rpc_search(self, text: str) -> None:
+        """Make the Atimto search call on the wire; the answer is only logged."""
         client = None
         try:
             client = AtimtoClient(self.host, self.port)
             response_id, payload = client.search(text)
         except (OSError, AtimtoError) as error:
             logging.debug("Atimto indexer %s: RPC search failed: %s", self.name, error)
-            return []
+            return
         finally:
             if client is not None:
                 client.close()
-        if response_id != RESULT_ID:
+        if response_id == RESULT_ID:
+            logging.debug(
+                "Atimto indexer %s: search answered %d bytes; result layout not decoded yet",
+                self.name,
+                len(payload),
+            )
+        else:
             logging.debug("Atimto indexer %s: search rejected: %r", self.name, payload[:80])
-            return []
-        return _decode_search_results(payload, get_base_url(self.host))
 
     def _binsearch_search(self, text: str) -> tuple[list[SearchResult], int | None]:
         """Scrape binsearch.info - Tangysoft's external search provider."""
-        url = BINSEARCH_SEARCH_URL.format(query=urllib.parse.quote(text), max_results=BINSEARCH_MAX_RESULTS)
+        url = BINSEARCH_SEARCH_URL.format(query=urllib.parse.quote(text), max_results=SEARCH_LIMIT)
         headers = {"User-Agent": f"SABnzbd/{sabnzbd.__version__}"}
         logging.debug("Atimto indexer %s: falling back to %s", self.name, url)
         try:
