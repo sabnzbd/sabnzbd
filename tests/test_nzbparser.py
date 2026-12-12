@@ -20,7 +20,11 @@ tests.test_nzbparser - Tests of basic NZB parsing
 """
 
 import os
+import random
+from unittest import mock
+
 import pytest
+import rars
 from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, create_and_read_nzb_fp
 import sabnzbd.nzbparser as nzbparser
 from sabnzbd.nzb import NzbObject
@@ -73,3 +77,33 @@ class TestNzbParser:
         #  Strange articles sizes
         #  Correct parsing of dates
         assert False
+
+    def test_corrupt_nzb_in_rar_archive(self, tmp_path):
+        builder = rars.RarBuilder(level=0)
+        builder.add_bytes(random.Random(1).randbytes(5000), "job.nzb")
+        archive = os.fspath(builder.write(os.path.join(tmp_path, "job.rar"))[0])
+        with open(archive, "r+b") as file:
+            file.seek(-2000, os.SEEK_END)
+            byte = file.read(1)
+            file.seek(-1, os.SEEK_CUR)
+            file.write(bytes([byte[0] ^ 0xFF]))
+
+        result, nzo_ids = nzbparser.process_nzb_archive_file("job.rar", archive, keep=True)
+
+        assert result == nzbparser.AddNzbFileResult.ERROR
+        assert nzo_ids == []
+
+    def test_rar_archive_missing_later_volumes_imports_from_the_first(self, tmp_path):
+        builder = rars.RarBuilder(level=0, volume_size=16384)
+        builder.add_bytes(b"<nzb/>", "first.nzb")
+        builder.add_bytes(random.Random(1).randbytes(60000), "large.nfo")
+        volumes = builder.write(os.path.join(tmp_path, "job.part01.rar"))
+        for volume in volumes[1:]:
+            os.remove(volume)
+
+        with mock.patch.object(nzbparser, "NzbObject"), mock.patch("sabnzbd.NzbQueue", create=True) as queue:
+            queue.add.return_value = "SABnzbd_nzo_first"
+            result, nzo_ids = nzbparser.process_nzb_archive_file("job.rar", os.fspath(volumes[0]), keep=True)
+
+        assert result == nzbparser.AddNzbFileResult.OK
+        assert nzo_ids == ["SABnzbd_nzo_first"]

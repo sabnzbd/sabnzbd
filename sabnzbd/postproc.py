@@ -27,7 +27,7 @@ import time
 import re
 import gc
 import queue
-import rarfile
+import rars
 from typing import Optional
 
 import sabnzbd
@@ -50,7 +50,6 @@ from sabnzbd.misc import (
     change_queue_complete_action,
     run_script,
     is_none,
-    SABRarFile,
 )
 from sabnzbd.filesystem import (
     points_into_program_dir,
@@ -246,6 +245,8 @@ class PostProcessor(Thread):
             if nzo.nzo_id in nzo_ids:
                 nzo.abort_direct_unpacker()
                 sabnzbd.par2repair.cancel(nzo)
+                if nzo.rar_cancellation:
+                    nzo.rar_cancellation.cancel()
                 if nzo.pp_active:
                     nzo.pp_active = False
                     try:
@@ -356,6 +357,7 @@ class PostProcessor(Thread):
                 continue
 
             # Flag NZO as being processed
+            nzo.rar_cancellation = rars.CancellationToken()
             nzo.pp_active = True
 
             # Pause downloader, if users wants that
@@ -483,10 +485,10 @@ def process_job(nzo: NzbObject) -> bool:
         if flag_repair and cfg.safe_postproc():
             all_ok = all_ok and not par_error
 
-        # Without par2 there is nothing to repair missing articles with, except unrar using REV files
+        # Without par2 there is nothing to repair missing articles with, RAR sets are left to unpack
         if all_ok and nzo.bytes_missing and not nzo.extrapars and cfg.safe_postproc():
             _, rars, _, _, _ = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
-            if not (flag_unpack and cfg.enable_unrar() and rars):
+            if not (flag_unpack and rars):
                 emsg = T("Download failed - Not on your server(s)") + " - https://sabnzbd.org/not-complete"
                 nzo.fail_msg = emsg
                 nzo.set_unpack_info("Download", emsg)
@@ -921,7 +923,7 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
                 par_error = sfv_check_result is False
 
             # If no luck with SFV, do RAR-check
-            if sfv_check_result is None and cfg.enable_unrar():
+            if sfv_check_result is None:
                 # Check for RAR's with a sensible extension
                 _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False, extra_dirs=nzo.sub_directories())
                 if rars:
@@ -984,39 +986,38 @@ def try_sfv_check(nzo: NzbObject) -> Optional[bool]:
     return True
 
 
-def try_rar_check(nzo: NzbObject, rars: list[str]) -> bool:
+def try_rar_check(nzo: NzbObject, rar_files: list[str]) -> bool:
     """Attempt to verify set using the RARs
     Return True if verified, False when failed
     When setname is '', all RAR files will be used, otherwise only the matching one
     If no RAR's are found, returns True
     """
     # Sort for better processing
-    rars.sort(key=functools.cmp_to_key(rar_sort))
+    rar_files.sort(key=functools.cmp_to_key(rar_sort))
 
     # Test
-    if rars:
-        setname = setname_from_path(rars[0])
+    if rar_files:
+        setname = setname_from_path(rar_files[0])
         nzo.status = Status.VERIFYING
         nzo.set_unpack_info("Repair", T("Trying RAR-based verification"), setname)
         nzo.set_action_line(T("Trying RAR-based verification"), "...")
         try:
-            # Requires de-unicode for RarFile to work!
-            zf = SABRarFile(rars[0])
-
-            # Skip if it's encrypted
-            if zf.needs_password():
-                msg = T("[%s] RAR-based verification failed: %s") % (setname, T("Passworded"))
-                nzo.set_unpack_info("Repair", msg)
-                return True
-
             # Will throw exception if something is wrong
-            zf.testrar()
+            with rars.RarFile(rar_files[0], cancellation=nzo.rar_cancellation) as zf:
+                zf.testrar(cancellation=nzo.rar_cancellation)
             # Success!
             msg = T("RAR files verified successfully")
             nzo.set_unpack_info("Repair", msg, setname)
             logging.info(msg)
             return True
-        except rarfile.Error as e:
+        except rars.PasswordRequired:
+            # Skip if it's encrypted
+            msg = T("[%s] RAR-based verification failed: %s") % (setname, T("Passworded"))
+            nzo.set_unpack_info("Repair", msg)
+            return True
+        except rars.Cancelled:
+            return False
+        except (rars.Error, OSError) as e:
             nzo.fail_msg = T("RAR files failed to verify")
             msg = T("[%s] RAR-based verification failed: %s") % (setname, e)
             nzo.set_unpack_info("Repair", msg, setname)
@@ -1078,15 +1079,18 @@ def rar_renamer(nzo: NzbObject) -> int:
         file_to_check = os.path.join(nzo.download_path, file_to_check)
 
         # We only want rar files; guard against cbr files due to pr#3114
-        if (
-            not os.path.isfile(file_to_check)
-            or get_ext(file_to_check) == ".cbr"
-            or not rarfile.is_rarfile(file_to_check)
-        ):
+        if not os.path.isfile(file_to_check) or get_ext(file_to_check) == ".cbr" or not rars.is_rarfile(file_to_check):
             continue
 
         # if a rar file is fully encrypted, RarFile() will return an empty list:
-        rar_contents = SABRarFile(file_to_check, part_only=True).filelist()
+        try:
+            with rars.RarFile(file_to_check, first_volume_only=True) as zf:
+                rar_contents = [info.filename for info in zf.infolist() if not info.is_dir()]
+        except rars.PasswordRequired:
+            rar_contents = []
+        except (rars.Error, OSError) as e:
+            logging.info("Skipping unreadable RAR file %s: %s", file_to_check, e)
+            continue
         if not rar_contents:
             logging.info(
                 "Download %s contains a fully encrypted & obfuscated rar-file: %s.",

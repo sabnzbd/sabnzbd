@@ -53,8 +53,7 @@ from sabnzbd.filesystem import (
 )
 from sabnzbd.misc import name_to_cat, cat_pp_script_sanitizer
 from sabnzbd.constants import DEFAULT_PRIORITY, VALID_ARCHIVES, AddNzbFileResult
-from sabnzbd.misc import SABRarFile
-import rarfile
+import rars
 
 
 def add_nzbfile(
@@ -175,22 +174,34 @@ def process_nzb_archive_file(
         catdir = cat
     filename, cat = name_to_cat(filename, catdir)
 
+    zf = None
     try:
         if zipfile.is_zipfile(path):
             zf = zipfile.ZipFile(path)
-        elif rarfile.is_rarfile(path):
-            zf = SABRarFile(path)
+            names = zf.namelist()
+        elif rars.is_rarfile(path):
+            zf = rars.RarFile(path)
+            try:
+                infos = zf.infolist()
+            except rars.MissingVolume:
+                # Import from the first volume alone
+                zf.close()
+                zf = rars.RarFile(path, first_volume_only=True)
+                infos = zf.infolist()
+            names = [info.filename for info in infos if not info.is_dir()]
         elif sabnzbd.newsunpack.is_sevenfile(path):
             zf = sabnzbd.newsunpack.SevenZip(path)
+            names = zf.namelist()
         else:
             logging.info("File %s is not a supported archive!", filename)
             return AddNzbFileResult.ERROR, []
     except Exception:
         logging.info(T("Cannot read %s"), path, exc_info=True)
+        if zf is not None:
+            zf.close()
         return AddNzbFileResult.RETRY, []
 
     status: AddNzbFileResult = AddNzbFileResult.NO_FILES_FOUND
-    names = zf.namelist()
     nzbcount = 0
     for name in names:
         name = name.lower()
@@ -205,7 +216,7 @@ def process_nzb_archive_file(
             if name.lower().endswith(".nzb"):
                 try:
                     datap = zf.open(name)
-                except OSError:
+                except (OSError, rars.Error):
                     logging.error(T("Cannot read %s"), name, exc_info=True)
                     zf.close()
                     return AddNzbFileResult.ERROR, []
@@ -257,6 +268,7 @@ def process_nzb_archive_file(
 
         # Close the pointer to the compressed file
         zf.close()
+        zf = None
 
         try:
             if not keep:

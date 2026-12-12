@@ -29,6 +29,8 @@ import itertools
 from typing import Literal, Optional, TypedDict, BinaryIO
 from collections import deque
 
+import rars
+
 # SABnzbd modules
 import sabnzbd
 from sabnzbd.nzb.article import TryList, Article
@@ -304,6 +306,7 @@ class NzbObject(TryList):
         self.direct_unpacker: Optional[sabnzbd.directunpacker.DirectUnpacker] = None  # The DirectUnpacker instance
         # Live par2 repair sessions per set name, not saved
         self.par2_sessions: dict[str, sabnzbd.par2repair.RepairSession] = {}
+        self.rar_cancellation: Optional[rars.CancellationToken] = None
         # Files a par2 repair rewrote, not saved
         self.par2_rewritten: set[str] = set()
         # When the failed articles of a file still downloading may next add par2, not saved
@@ -1171,7 +1174,7 @@ class NzbObject(TryList):
     @property
     def direct_unpack_progress(self) -> Optional[str]:
         """Report status of current Direct Unpack, if one is active"""
-        if self.direct_unpacker and self.direct_unpacker.active_instance:
+        if self.direct_unpacker and self.direct_unpacker.cancellation:
             return self.direct_unpacker.get_formatted_stats()
 
     @property
@@ -1966,6 +1969,7 @@ class NzbObject(TryList):
         self.to_be_removed = False
         self.direct_unpacker = None
         self.par2_sessions = {}
+        self.rar_cancellation = None
         self.par2_rewritten = set()
         self.next_prospective_add = 0.0
         self.filenames = set()

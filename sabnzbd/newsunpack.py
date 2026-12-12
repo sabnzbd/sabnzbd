@@ -30,10 +30,9 @@ import time
 import io
 import shutil
 import functools
-import rarfile
+import rars
 import sabctools
 from typing import BinaryIO, Optional, Any
-from contextlib import suppress
 
 import sabnzbd
 import sabnzbd.par2repair as par2repair
@@ -48,15 +47,12 @@ from sabnzbd.misc import (
     run_command,
     build_and_run_command,
     format_time_left,
-    SABRarFile,
 )
 from sabnzbd.filesystem import (
     make_script_path,
-    real_path,
     globber_full,
     renamer,
     clip_path,
-    long_path,
     remove_file,
     listdir_full,
     setname_from_path,
@@ -79,18 +75,13 @@ from sabnzbd.constants import Status
 
 # Regex globals
 RAR_V3_RE = re.compile(r"\.(?P<ext>part\d*)$", re.I)
-RAR_EXTRACTFROM_RE = re.compile(r"^Extracting\sfrom\s(.+)")
-RAR_EXTRACTED_RE = re.compile(r"^(Extracting|Creating|...)\s+(.*?)\s+OK\s*$")
 SEVENZIP_PATH_RE = re.compile("^Path = (.+)")
 
 # Constants
 SEVENZIP_ID = b"7z\xbc\xaf'\x1c"
-RAR_COMMAND = None
 NICE_COMMAND = None
 SEVENZIP_COMMAND = None
 IONICE_COMMAND = None
-RAR_PROBLEM = False
-RAR_VERSION = 0
 SEVENZIP_VERSION = ""
 
 
@@ -107,27 +98,14 @@ def find_programs(curdir: str):
     if sabnzbd.MACOS:
         if sabnzbd.MACOSARM64:
             # ARM64 versions
-            sabnzbd.newsunpack.RAR_COMMAND = check(curdir, "macos/unrar/arm64/unrar")
             sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "macos/7zip/arm64/7zz")
         else:
             # Regular x64 versions
-            sabnzbd.newsunpack.RAR_COMMAND = check(curdir, "macos/unrar/unrar")
             sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "macos/7zip/7zz")
 
     if sabnzbd.WINDOWS:
-        # UnRAR has no arm64 version, so we skip it also for 7zip
-        sabnzbd.newsunpack.RAR_COMMAND = check(curdir, "win/unrar/UnRAR.exe")
         sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "win/7zip/7za.exe")
     else:
-        if not sabnzbd.newsunpack.RAR_COMMAND:
-            sabnzbd.newsunpack.RAR_COMMAND = find_on_path(
-                (
-                    "unrar",
-                    "rar",
-                    "unrar3",
-                    "rar3",
-                )
-            )
         sabnzbd.newsunpack.NICE_COMMAND = find_on_path("nice")
         sabnzbd.newsunpack.IONICE_COMMAND = find_on_path("ionice")
 
@@ -152,16 +130,8 @@ def find_programs(curdir: str):
             )
 
     if not (sabnzbd.WINDOWS or sabnzbd.MACOS):
-        # Run check on rar version
-        version, original = unrar_check(sabnzbd.newsunpack.RAR_COMMAND)
-        sabnzbd.newsunpack.RAR_PROBLEM = not original or version < sabnzbd.constants.REC_RAR_VERSION
-        sabnzbd.newsunpack.RAR_VERSION = version
-
         # Run check on 7zip
         sabnzbd.newsunpack.SEVENZIP_VERSION = sevenzip_check(sabnzbd.newsunpack.SEVENZIP_COMMAND)
-
-    # Set the path for rarfile
-    rarfile.UNRAR_TOOL = sabnzbd.newsunpack.RAR_COMMAND
 
 
 ENV_NZO_FIELDS = [
@@ -332,14 +302,13 @@ def unpacker(
                 newfiles.extend(newf)
             logging.info("Filejoin finished on %s", nzo.download_path)
 
-    if cfg.enable_unrar():
-        new_rars = [rar for rar in xrars if rar not in rars]
-        if new_rars:
-            logging.info("Unrar starting on %s", nzo.download_path)
-            error, newf = rar_unpack(nzo, workdir_complete, one_folder, new_rars)
-            if newf:
-                newfiles.extend(newf)
-            logging.info("Unrar finished on %s", nzo.download_path)
+    new_rars = [rar for rar in xrars if rar not in rars]
+    if new_rars:
+        logging.info("RAR unpack starting on %s", nzo.download_path)
+        error, newf = rar_unpack(nzo, workdir_complete, one_folder, new_rars)
+        if newf:
+            newfiles.extend(newf)
+        logging.info("RAR unpack finished on %s", nzo.download_path)
 
     if cfg.enable_7zip() and SEVENZIP_COMMAND:
         new_sevens = [seven for seven in xsevens if seven not in sevens]
@@ -601,9 +570,8 @@ def rar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, rars: li
         else:
             logging.info("Extracting rarfile %s (belonging to %s) to %s", rarpath, rar_set, extraction_path)
             try:
-                fail, newfiles, rars = rar_extract(
-                    rarpath, len(rar_sets[rar_set]), one_folder, nzo, rar_set, extraction_path
-                )
+                fail, newfiles, volumes = rar_extract(rarpath, one_folder, nzo, rar_set, extraction_path)
+                rars = rar_sets[rar_set] + [volume for volume in volumes if volume not in rar_sets[rar_set]]
                 success = not fail
             except Exception:
                 success = False
@@ -661,15 +629,15 @@ def rar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, rars: li
 
 
 def rar_extract(
-    rarfile_path: str, numrars: int, one_folder: bool, nzo: NzbObject, setname: str, extraction_path: str
+    rarfile_path: str, one_folder: bool, nzo: NzbObject, setname: str, extraction_path: str
 ) -> tuple[int, list[str], list[str]]:
     """Unpack single rar set 'rarfile' to 'extraction_path',
     with password tries
-    Return fail==0(ok)/fail==1(error)/fail==2(wrong password)/fail==3(crc-error), new_files, rars
+    Return fail==0(ok)/fail==1(error)/fail==2(wrong password)/fail==3(crc-error), new_files, volumes
     """
     fail = 0
     new_files = []
-    rars = []
+    volumes = []
     passwords = get_all_passwords(nzo)
 
     # Sanity check, does the folder exist? Could be removed by aborted Direct Unpack
@@ -680,265 +648,99 @@ def rar_extract(
 
     for password in passwords:
         if password:
-            logging.debug('Trying unrar with password "%s"', password)
-            msg = T('Trying unrar with password "%s"') % password
+            logging.debug('Trying to unpack with password "%s"', password)
+            msg = T('Trying to unpack with password "%s"') % password
             nzo.set_unpack_info("Unpack", msg, setname)
-        fail, new_files, rars = rar_extract_core(
-            rarfile_path, numrars, one_folder, nzo, setname, extraction_path, password
-        )
+        fail, new_files, volumes = rar_extract_core(rarfile_path, one_folder, nzo, setname, extraction_path, password)
         if fail != 2:
             break
 
-    return fail, new_files, rars
+    return fail, new_files, volumes
 
 
 def rar_extract_core(
-    rarfile_path: str, numrars: int, one_folder: bool, nzo: NzbObject, setname: str, extraction_path: str, password: str
+    rarfile_path: str, one_folder: bool, nzo: NzbObject, setname: str, extraction_path: str, password: str
 ) -> tuple[int, list[str], list[str]]:
     """Unpack single rar set 'rarfile_path' to 'extraction_path'
-    Return fail==0(ok)/fail==1(error)/fail==2(wrong password)/fail==3(crc-error), new_files, rars
+    Return fail==0(ok)/fail==1(error)/fail==2(wrong password)/fail==3(crc-error), new_files, volumes
     """
     start = time.time()
-
     logging.debug("Extraction path: %s", extraction_path)
-    logging.debug("Found rar version: %s", rarfile.get_rar_version(rarfile_path))
 
-    if password:
-        password_command = "-p%s" % password
-    else:
-        password_command = "-p-"
+    numrars = 1
 
-    if one_folder or cfg.flat_unpack():
-        action = "e"
-    else:
-        action = "x"
-    if cfg.overwrite_files():
-        overwrite = "-o+"  # Enable overwrite
-        rename = "-o+"  # Dummy
-    else:
-        overwrite = "-o-"  # Disable overwrite
-        rename = "-or"  # Auto renaming
+    def report_progress(event: rars.ProgressEvent):
+        if event.percentage:
+            curr = (event.volume_index or 0) + 1
+            nzo.set_action_line(
+                T("Unpacking"), "%02d/%02d %s" % (curr, numrars, add_time_left(event.percentage, start))
+            )
 
-    if RAR_PROBLEM:
-        # Use only oldest options, specifically no "-or" or "-scf"
-        command = [
-            RAR_COMMAND,
-            action,
-            "-idp",
-            overwrite,
-            password_command,
-            rarfile_path,
-            extraction_path,
-        ]
-    else:
-        # The -scf forces the output to be UTF8
-        # On Windows, specifically remove long path from destination so Unrar handles it
-        command = [
-            RAR_COMMAND,
-            action,
-            "-idp",
-            "-scf",
-            overwrite,
-            rename,
-            "-ai",
-            password_command,
-            rarfile_path,
-            clip_path(extraction_path),
-        ]
+    cancellation = nzo.rar_cancellation
+    checksum_may_be_password = False
+    volumes = []
+    try:
+        with rars.RarFile(rarfile_path, password=password or None, cancellation=cancellation) as rarfile:
+            logging.debug("Found rar version: %s", rarfile.family)
+            checksum_may_be_password = rarfile.needs_password
+            if checksum_may_be_password and rarfile.family == rars.ArchiveFamily.RAR50_PLUS:
+                checksum_may_be_password = (
+                    password in rars.check_password(rarfile_path, [password], cancellation=cancellation).undetermined
+                )
+            if rarfile.is_first_volume is not False:
+                volumes = [os.fspath(path) for path in rarfile.volume_paths()]
+            numrars = len(volumes) or 1
+            nzo.set_action_line(T("Unpacking"), "00/%02d" % numrars)
+            extracted = rarfile.extractall(
+                extraction_path,
+                password=password or None,
+                overwrite=bool(cfg.overwrite_files()) or "rename",
+                progress=report_progress,
+                cancellation=cancellation,
+                restore_times=not cfg.ignore_unrar_dates(),
+                restore_modes=False,
+                in_place=True,
+                flatten=bool(one_folder or cfg.flat_unpack()),
+            )
+    except (rars.BadPassword, rars.PasswordRequired) as error:
+        return rar_extract_failed(nzo, setname, error, 2, T("Unpacking failed, archive requires a password"))
+    except rars.MissingVolume as error:
+        missing = str(error)
+        if error.path:
+            missing = get_filename(error.path)
+        return rar_extract_failed(nzo, setname, error, 1, T("Unpacking failed, unable to find %s") % missing)
+    except rars.VolumeOrderError as error:
+        return rar_extract_failed(nzo, setname, error, 1, T("Unpacking failed, RAR volumes are out of order"))
+    except rars.ChecksumError as error:
+        if checksum_may_be_password:
+            return rar_extract_failed(nzo, setname, error, 2, T("Unpacking failed, archive requires a password"))
+        return rar_extract_failed(nzo, setname, error, 3, T("Corrupt RAR file"))
+    except rars.NotRarFile as error:
+        return rar_extract_failed(nzo, setname, error, 3, T("Unusable RAR file"))
+    except rars.BadRarFile as error:
+        return rar_extract_failed(nzo, setname, error, 3, T("Corrupt RAR file"))
+    except rars.Cancelled as error:
+        return rar_extract_failed(nzo, setname, error, 1, T("Post-processing was aborted"))
+    except OSError as error:
+        msg = "%s %s" % (T("Unpacking failed, write error or disk is full?"), error)
+        return rar_extract_failed(nzo, setname, error, 1, msg)
+    except rars.Error as error:
+        return rar_extract_failed(nzo, setname, error, 1, T("Unpacking failed, %s") % error)
 
-        if cfg.ignore_unrar_dates():
-            command.insert(3, "-tsm-")
-        if unrar_parameters := cfg.unrar_parameters().split():
-            for param in unrar_parameters:
-                command.insert(-2, param)
-
-    # On Windows, UnRar uses a custom argument parser
-    # See: https://github.com/sabnzbd/sabnzbd/issues/1043
-    p = build_and_run_command(command, windows_unrar_command=True, stdin=subprocess.PIPE)
-    sabnzbd.PostProcessor.external_process = p
-
-    nzo.set_action_line(T("Unpacking"), "00/%02d" % numrars)
-
-    # Loop over the output from rar!
-    curr = 0
-    extracted = []
-    rarfiles = []
-    fail = 0
-    requires_kill = False
-    inrecovery = False
-    lines = []
-    linebuf = io.StringIO()
-
-    while 1:
-        while 1:
-            # Keep reading until reaching space or end of line
-            char = p.stdout.read(1)
-            linebuf.write(char)
-
-            if char in {" ", "\n", ""}:
-                break
-
-        # End of program
-        if not char:
-            break
-
-        line = linebuf.getvalue()
-
-        # Handle whole lines
-        if char == "\n":
-            linebuf.truncate(0)
-            linebuf.seek(0)
-            # Skip empty lines
-            line = line[:-1]
-            if not line:
-                continue
-            lines.append(line)
-            if line.startswith("Extracting from"):
-                filename = re.search(RAR_EXTRACTFROM_RE, line).group(1)
-                if filename not in rarfiles:
-                    rarfiles.append(filename)
-                curr += 1
-                perc = (curr / numrars) * 100
-                nzo.set_action_line(T("Unpacking"), "%02d/%02d %s" % (curr, numrars, add_time_left(perc, start)))
-
-            elif line.find("recovery volumes found") > -1:
-                inrecovery = True  # and thus start ignoring "Cannot find volume" for a while
-                logging.debug("unrar recovery start: %s" % line)
-            elif line.startswith("Reconstruct"):
-                # end of reconstruction: 'Reconstructing... 100%' or 'Reconstructing... ' (both success), or 'Reconstruction impossible'
-                inrecovery = False
-                logging.debug("unrar recovery result: %s" % line)
-
-            elif line.startswith("Cannot find volume") and not inrecovery:
-                filename = get_filename(line[19:])
-                msg = T("Unpacking failed, unable to find %s") % filename
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 1
-
-            elif line.endswith("- CRC failed"):
-                msg = T("Unpacking failed, CRC error")
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 2  # Older unrar versions report a wrong password as a CRC error
-
-            elif line.startswith("File too large"):
-                msg = T("Unpacking failed, file too large for filesystem (FAT?)")
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 1
-
-            elif line.startswith("Write error"):
-                msg = "%s %s" % (T("Unpacking failed, write error or disk is full?"), line[11:])
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 1
-
-            elif line.startswith("There is not enough space on the disk"):
-                msg = T("Unpacking failed, disk full")
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 1
-                # After this is a line that requires user input ([R]etry, [A]bort), which hangs, so we need a kill
-                requires_kill = True
-
-            elif line.startswith("Cannot create"):
-                # Check if maybe it can be salvaged
-                line = p.stdout.readline()
-                lines.append(line.strip())
-                # Error is different on Linux and Windows
-                if line.startswith(("Invalid argument", "The filename, directory name, or volume label syntax")):
-                    # Read another line
-                    line = p.stdout.readline()
-                    lines.append(line.strip())
-                    # Will it try to correct?
-                    if line.startswith("WARNING: Attempting to correct"):
-                        # Great! Let it try
-                        logging.info("Unrar detected invalid filename and is attempting to correct")
-                        continue
-
-                msg = "%s %s" % (T("Unpacking failed, write error or disk is full?"), line)
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 1
-                # Kill the process (can stay in endless loop on Windows Server)
-                requires_kill = True
-
-            elif line.startswith("ERROR: "):
-                nzo.fail_msg = line
-                nzo.set_unpack_info("Unpack", line, setname)
-                fail = 1
-
-            elif (
-                "The specified password is incorrect" in line
-                or "Incorrect password" in line
-                or ("ncrypted file" in line and (("CRC failed" in line) or ("Checksum error" in line)))
-            ):
-                # unrar 3.x: "Encrypted file: CRC failed in oLKQfrcNVivzdzSG22a2xo7t001.part1.rar (password incorrect ?)"
-                # unrar 4.x: "CRC failed in the encrypted file oLKQfrcNVivzdzSG22a2xo7t001.part1.rar. Corrupt file or wrong password."
-                # unrar 5.x: "Checksum error in the encrypted file oLKQfrcNVivzdzSG22a2xo7t001.part1.rar. Corrupt file or wrong password."
-                # unrar 5.01: "The specified password is incorrect."
-                # unrar 5.80: "Incorrect password for oLKQfrcNVivzdzSG22a2xo7t001.part1.rar"
-                msg = T("Unpacking failed, archive requires a password")
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 2
-
-            elif "is not RAR archive" in line:
-                # Unrecognizable RAR file
-                msg = T("Unusable RAR file")
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 3
-
-            elif "checksum error" in line or "Unexpected end of archive" in line:
-                # Corrupt archive or passworded, we can't know
-                # packed data checksum error in volume FILE
-                msg = T("Corrupt RAR file")
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Unpack", msg, setname)
-                fail = 3
-
-            elif m := re.search(RAR_EXTRACTED_RE, line):
-                # In case of flat-unpack, UnRar still prints the whole path (?!)
-                unpacked_file = m.group(2)
-                if cfg.flat_unpack():
-                    unpacked_file = get_filename(unpacked_file)
-                extracted.append(real_path(extraction_path, unpacked_file))
-        elif line.endswith("[R]etry, [A]bort "):
-            fail = 1
-            msg = "%s %s" % (T("Unpacking failed, write error or disk is full?"), line)
-            nzo.fail_msg = msg
-            nzo.set_unpack_info("Unpack", msg, setname)
-            with suppress(IOError):
-                p.stdin.write("A\n")
-
-        if fail:
-            if requires_kill:
-                p.kill()
-            else:
-                p.terminate()
-            try:
-                p.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.communicate()
-            logging.debug("UNRAR output: \n%s", "\n".join(lines))
-            return fail, [], []
-
-    if p.stdout:
-        p.stdout.close()
-    p.wait()
-
-    # Which files did we use to extract this?
-    rarfiles = rar_volumelist(rarfile_path, password, rarfiles)
-
-    logging.debug("UNRAR output: \n%s", "\n".join(lines))
+    extracted = [os.fspath(path) for path in extracted]
     msg = T("Unpacked %s files/folders in %s") % (len(extracted), format_time_string(time.time() - start))
     nzo.set_unpack_info("Unpack", msg, setname)
     logging.info(msg)
+    return 0, extracted, volumes
 
-    return 0, extracted, rarfiles
+
+def rar_extract_failed(
+    nzo: NzbObject, setname: str, error: Exception, fail: int, msg: str
+) -> tuple[int, list[str], list[str]]:
+    logging.info("Unpacking %s failed: %r", setname, error)
+    nzo.fail_msg = msg
+    nzo.set_unpack_info("Unpack", msg, setname)
+    return fail, [], []
 
 
 ##############################################################################
@@ -1392,7 +1194,6 @@ def create_env(nzo: Optional[NzbObject] = None, extra_env_fields: dict[str, Any]
             "program_dir": sabnzbd.DIR_PROG,
             "api_key": cfg.api_key(),
             "api_url": f"{sabnzbd.BROWSER_URL}/api",
-            "rar_command": sabnzbd.newsunpack.RAR_COMMAND,
             "7zip_command": sabnzbd.newsunpack.SEVENZIP_COMMAND,
             "version": sabnzbd.__version__,
         }
@@ -1416,35 +1217,6 @@ def create_env(nzo: Optional[NzbObject] = None, extra_env_fields: dict[str, Any]
             del env["PYTHONHOME"]
 
     return env
-
-
-def rar_volumelist(rarfile_path: str, password: str, known_volumes: list[str]) -> list[str]:
-    """List volumes that are part of this rarset
-    and merge them with parsed paths list, removing duplicates.
-    We assume RarFile is right and use parsed paths as backup.
-    """
-    # UnRar is required to read some RAR files
-    # RarFile can fail in special cases
-    try:
-        zf = SABRarFile(rarfile_path)
-
-        # setpassword can fail due to bugs in RarFile
-        if password:
-            try:
-                zf.setpassword(password)
-            except Exception:
-                pass
-        zf_volumes = zf.volumelist()
-    except Exception:
-        zf_volumes = []
-
-    # Remove duplicates
-    zf_volumes_base = [get_filename(vol) for vol in zf_volumes]
-    for known_volume in known_volumes:
-        if get_filename(known_volume) not in zf_volumes_base:
-            # Long-path notation just to be sure
-            zf_volumes.append(long_path(known_volume))
-    return zf_volumes
 
 
 # Sort the various RAR filename formats properly :\
@@ -1546,27 +1318,6 @@ def quick_check_set(setname: str, nzo: NzbObject) -> bool:
         nzo.renamed_file(renames)
 
     return result
-
-
-def unrar_check(rar: str) -> tuple[int, bool]:
-    """Return version number of unrar, where "5.01" returns 501
-    Also return whether an original version is found
-    (version, original)
-    """
-    version = 0
-    original = False
-    if rar:
-        try:
-            version = run_command([rar])
-        except Exception:
-            return version, original
-        original = "Alexander Roshal" in version
-
-        if m := re.search(r"RAR\s(\d+)\.(\d+)", version):
-            version = int(m.group(1)) * 100 + int(m.group(2))
-        else:
-            version = 0
-    return version, original
 
 
 def sevenzip_check(sevenzip: str) -> str:
@@ -1734,7 +1485,7 @@ def parse_sfv(sfv_filename: str) -> dict[str, bytes]:
 
 def add_time_left(perc: float, start_time: Optional[float] = None, time_used: Optional[float] = None) -> str:
     """Calculate time left based on current progress, if it is taking more than 10 seconds"""
-    if not time_used:
+    if time_used is None:
         time_used = time.time() - start_time
     if time_used > 10:
         return " - %s %s" % (format_time_left(int((100 - perc) / (perc / time_used)), short_format=True), T("left"))

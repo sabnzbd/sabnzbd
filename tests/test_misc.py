@@ -29,14 +29,14 @@ import subprocess
 import sys
 import tempfile
 import wave
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from functools import cached_property
 from random import randint, sample
 from typing import Optional
 from unittest import mock
 
 import pytest
-import rarfile
+import rars
 import socks
 
 from sabnzbd import lang, misc, newsunpack, cfg
@@ -48,7 +48,6 @@ from sabnzbd.constants import (
     HIGH_PRIORITY,
     NORMAL_PRIORITY,
 )
-from sabnzbd.misc import SABRarFile
 from tests.testhelper import SAB_BASE_DIR
 
 
@@ -618,22 +617,6 @@ class TestMisc:
         assert (
             not failure_calls
         ), "AttributeError was raised (extractMetadata returned None but .get() was called on it)"
-
-    @pytest.mark.parametrize(
-        "test_input, expected_output",
-        [
-            (["cmd1", 9, "cmd3"], '"cmd1" "9" "cmd3"'),  # sending all commands as valid string
-            (["", "cmd1", "5"], '"" "cmd1" "5"'),  # sending blank string
-            (["cmd1", None, "cmd3", "tail -f"], '"cmd1" "" "cmd3" "tail -f"'),  # sending None in command
-            (["cmd1", 0, "ps ux"], '"cmd1" "" "ps ux"'),  # sending 0
-            (['pass"word', "command"], '"pass""word" "command"'),  # special escaping of unrar
-        ],
-    )
-    def test_list2cmdline_unrar(self, test_input, expected_output):
-        """Test to convert list to a cmd.exe-compatible command string"""
-        res = misc.list2cmdline_unrar(test_input)
-        # Make sure the output is cmd.exe-compatible
-        assert res == expected_output
 
     def test_recursive_html_escape(self):
         """Very basic test if the recursive clean-up works"""
@@ -1490,12 +1473,6 @@ class TestBuildAndRunCommand:
         assert mock_subproc_popen.call_args[1]["startupinfo"].dwFlags == win32process.STARTF_USESHOWWINDOW
         assert mock_subproc_popen.call_args[1]["startupinfo"].wShowWindow == win32con.SW_HIDE
 
-        # See: https://github.com/sabnzbd/sabnzbd/issues/1043
-        misc.build_and_run_command(["UnRar.exe", "\\\\?\\C:\\path\\"])
-        assert mock_subproc_popen.call_args[0][0] == ["UnRar.exe", "\\\\?\\C:\\path\\"]
-        misc.build_and_run_command(["UnRar.exe", "\\\\?\\C:\\path\\", "pass'\"word"], windows_unrar_command=True)
-        assert mock_subproc_popen.call_args[0][0] == '"UnRar.exe" "\\\\?\\C:\\path\\" "pass\'""word"'
-
     @mock.patch("sabnzbd.misc.userxbit")
     @mock.patch("subprocess.Popen")
     def test_std_override(self, mock_subproc_popen, userxbit):
@@ -1528,11 +1505,6 @@ class TestBuildAndRunCommand:
         ]
         os.remove(temp_file_path)
 
-        # Make sure Windows UnRar patching stays on Windows
-        test_cmd = ["unrar", "/home/", "pass'\"word"]
-        misc.build_and_run_command(test_cmd, windows_unrar_command=True)
-        assert mock_subproc_popen.call_args[0][0] == test_cmd
-
         # Have to fake these for it to work
         monkeypatch.setattr(newsunpack, "IONICE_COMMAND", "ionice")
         monkeypatch.setattr(newsunpack, "NICE_COMMAND", "nice")
@@ -1550,7 +1522,7 @@ class TestBuildAndRunCommand:
         ]
 
 
-class TestSABRarFile:
+class TestRarsCheckPassword:
     @pytest.mark.parametrize(
         "test_dir, rar_files, password, expected_correct",
         [
@@ -1599,14 +1571,14 @@ class TestSABRarFile:
         ],
     )
     def test_rar5_check_password(self, test_dir, rar_files, password, expected_correct):
-        expected = nullcontext() if expected_correct else pytest.raises(rarfile.RarWrongPassword)
-
         for rar_file in rar_files:
-            with SABRarFile(os.path.join(test_dir, rar_file), part_only=True) as zf:
-                with expected:
-                    zf.setpassword(password)
-                if zf._file_parser.has_header_encryption() and expected_correct:
-                    assert zf.namelist()
+            check = rars.check_password(os.path.join(test_dir, rar_file), [password])
+            if not check.needs_password:
+                assert expected_correct
+            else:
+                assert (check.correct == password or password in check.undetermined) == expected_correct
+            if expected_correct:
+                assert check.archive.namelist()
 
     @pytest.mark.parametrize(
         "test_dir, rar_files, expected_files",
@@ -1619,13 +1591,13 @@ class TestSABRarFile:
         ],
     )
     def test_rar5_check_password_after_parse(self, test_dir, rar_files, expected_files):
-        """The password check should occur after parse finishes so
-        that infolist is fully populated when headers are not encrypted"""
+        """A wrong password should still leave the file list
+        fully populated when headers are not encrypted"""
         for rar_file in rar_files:
-            with SABRarFile(os.path.join(test_dir, rar_file), part_only=True) as zf:
-                with pytest.raises(rarfile.RarWrongPassword):
-                    zf.setpassword("WRONG_PASSWORD")
-                assert zf.namelist() == expected_files
+            check = rars.check_password(os.path.join(test_dir, rar_file), ["WRONG_PASSWORD"])
+            assert check.correct is None
+            assert not check.undetermined
+            assert check.archive.namelist() == expected_files
 
 
 def patched_cgroup_open(files: dict[str, str]):
