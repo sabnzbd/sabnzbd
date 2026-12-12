@@ -494,6 +494,16 @@ class TestAtimtoStream:
         with pytest.raises(atimto.AtimtoError):
             _loaded_stream(b"\x1f\x8b" + b"not even deflate").read_response()
 
+    def test_read_response_bounds_gzip_output(self):
+        # A huge or lying length must not expand without bound before the
+        # binsearch fallback runs
+        bomb = _gzip_member(struct.pack(">Hi", atimto.RESULT_ID, atimto.MAX_RESPONSE_SIZE + 1))
+        with pytest.raises(atimto.AtimtoError):
+            _loaded_stream(bomb).read_response()
+        lying = _gzip_member(struct.pack(">Hi", atimto.RESULT_ID, 3) + b"abcdefghij")
+        with pytest.raises(atimto.AtimtoError):
+            _loaded_stream(lying).read_response()
+
 
 class TestAtimtoIndexer:
     def test_host_parsing(self):
