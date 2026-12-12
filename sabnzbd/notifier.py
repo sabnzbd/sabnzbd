@@ -95,6 +95,7 @@ NOTIFICATION_TYPES = {
     "quota": TT("Quota"),  #: Notification
     "queue_done": TT("Queue finished"),  #: Notification
     "new_login": TT("User logged in"),  #: Notification
+    "newhits": TT("New search hits"),  #: Notification (saved searches, journey H)
     "other": TT("Other Messages"),  #: Notification
 }
 
@@ -333,6 +334,8 @@ def send_apprise(title, msg, notification_type, force=False, test=None):
         "queue_done": apprise.common.NotifyType.INFO,
         # User logged in
         "new_login": apprise.common.NotifyType.INFO,
+        # New search hits (saved searches, journey H)
+        "newhits": apprise.common.NotifyType.INFO,
         # Other Messages
         "other": apprise.common.NotifyType.INFO,
     }

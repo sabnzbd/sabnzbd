@@ -75,6 +75,7 @@ from sabnzbd.filesystem import (
 )
 from sabnzbd.nzb import NzbObject, NzbFile
 import sabnzbd.cfg as cfg
+from sabnzbd.keyring import KEYRING
 from sabnzbd.constants import Status
 
 # Regex globals
@@ -687,6 +688,18 @@ def rar_extract(
             rarfile_path, numrars, one_folder, nzo, setname, extraction_path, password
         )
         if fail != 2:
+            # The password was accepted (fail 0) or the failure is not a
+            # password problem (fail 1).
+            if password:
+                if fail == 0:
+                    # A clean extraction proves the password: record it (even
+                    # over an earlier guess) and remember it (concept E4).
+                    # fail 1 can be a full disk or a missing volume, so it
+                    # only fills a gap.
+                    nzo.correct_password = password
+                    KEYRING.learn(password, source="unpacked")
+                elif not nzo.correct_password:
+                    nzo.correct_password = password
             break
 
     return fail, new_files, rars
@@ -1009,6 +1022,13 @@ def seven_extract(
         fail, new_files = seven_extract_core(nzo, seven_path, extraction_path, seven_set, one_folder, password)
         if fail != 2:
             # anything else than a password problem (so: OK, or disk problem):
+            if password:
+                if fail == 0:
+                    # A clean extraction proves the password (concept E4)
+                    nzo.correct_password = password
+                    KEYRING.learn(password, source="unpacked")
+                elif not nzo.correct_password:
+                    nzo.correct_password = password
             break
 
     return fail, new_files
@@ -1055,8 +1075,10 @@ def seven_extract_core(
 
     # Anything else than 0 as RC: 7z unpack had a problem
     if ret > 0:
-        # Let's try to find the cause:
-        if "Data Error in encrypted file. Wrong password?" in output:
+        # Let's try to find the cause. "Wrong password?" comes before the
+        # CRC check: store archives report a wrong password as
+        # "CRC Failed in encrypted file ... Wrong password?".
+        if "Wrong password?" in output:
             msg = T("Unpacking failed, archive requires a password")
         elif "Disk full." in output or "No space left on device" in output:
             # note: the above does not work with 7z version 16.02, and does work with 7z 19.00 and higher

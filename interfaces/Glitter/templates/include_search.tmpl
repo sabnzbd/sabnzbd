@@ -1,0 +1,411 @@
+<div class="search" id="search-tab">
+    <div class="search-header">
+        <h2>$T('Glitter-searchTab')</h2>
+        <a href="$url('config/nzbsearch')" target="_blank" aria-label="$T('Glitter-nzbsearchManageIndexers')">
+            <span class="glyphicon glyphicon-cog" data-tooltip="true" data-placement="left" title="$T('Glitter-nzbsearchManageIndexers')"></span>
+        </a>
+    </div>
+
+    <!-- Readiness banner: no indexer configured (concept A0) -->
+    <div class="search-banner" data-bind="visible: search.noIndexers">
+        <span class="glyphicon glyphicon-info-sign" aria-hidden="true"></span>
+        <span data-bind="text: glitterTranslate.search.noIndexers"></span>
+    </div>
+
+    <!-- "Currently popular" banner: the empty query is the discover search (A1) -->
+    <div class="search-discover" data-bind="visible: search.isDiscover">
+        <span class="glyphicon glyphicon-fire" aria-hidden="true"></span>
+        <strong data-bind="text: glitterTranslate.search.currentlyPopular"></strong>
+    </div>
+
+    <!-- The search: only Enter or a click starts it (concept A2) -->
+    <form class="search-bar" data-bind="submit: search.runSearch">
+        <div class="input-group">
+            <input type="text" class="form-control search-term-input" autocomplete="off"
+                aria-label="$T('Glitter-searchTab')"
+                data-bind="textInput: search.searchTerm, attr: { placeholder: glitterTranslate.search.placeholder }" />
+            <span class="input-group-btn">
+                <button type="submit" class="btn btn-primary" data-bind="enable: search.canSearch, css: { disabled: search.isSearching }">
+                    <span class="glyphicon glyphicon-search" aria-hidden="true"></span> $T('Glitter-search')
+                </button>
+            </span>
+        </div>
+        <div class="search-bar-tools">
+            <button type="button" class="btn btn-default" data-bind="click: search.runDiscover, enable: !search.isSearching()"
+                aria-label="$T('Glitter-searchCurrentlyPopular')">
+                <span class="glyphicon glyphicon-fire" aria-hidden="true"></span> $T('Glitter-searchCurrentlyPopular')
+            </button>
+            <button type="button" class="btn btn-default" data-bind="click: search.toggleSavedSearches"
+                aria-label="$T('Glitter-searchSavedSearches')">
+                <span class="glyphicon glyphicon-star" aria-hidden="true"></span> $T('Glitter-searchSavedSearches')
+            </button>
+            <a href="#" data-bind="click: function () { search.showMoreFilters(!search.showMoreFilters()); }">
+                <span class="glyphicon glyphicon-filter" aria-hidden="true"></span> $T('Glitter-searchMoreFilters')
+            </a>
+        </div>
+    </form>
+
+    <!-- Saved searches & notifications (journey H): star panel with save form -->
+    <div class="search-saved-panel" data-bind="visible: search.showSavedSearches">
+        <div class="search-saved-list" data-bind="foreach: search.savedSearches">
+            <span class="search-saved-item">
+                <a href="#" data-bind="click: \$parent.search.openSaved, text: \$data.title"></a>
+                <span class="glyphicon glyphicon-bell search-saved-notify" aria-hidden="true"
+                    data-bind="visible: \$data.notify" data-tooltip="true" data-placement="bottom"
+                    title="$T('Glitter-searchNotifyHits')"></span>
+                <span data-bind="visible: \$parent.search.renamingTitle() !== \$data.title">
+                    <a href="#" aria-label="$T('Glitter-searchRename')" data-bind="click: function () { \$parent.search.startRename(\$data); }">
+                        <span class="glyphicon glyphicon-pencil" aria-hidden="true"></span>
+                    </a>
+                    <button type="button" class="close" aria-label="$T('Glitter-searchDelete')"
+                        data-bind="click: function () { \$parent.search.deleteSaved(\$data); }">&times;</button>
+                </span>
+                <span class="search-rename-box" data-bind="visible: \$parent.search.renamingTitle() === \$data.title">
+                    <input type="text" data-bind="textInput: \$parent.search.renewTitle" />
+                    <button type="button" class="btn btn-default btn-xs" data-bind="click: function () { \$parent.search.commitRename(\$data); }">OK</button>
+                    <button type="button" class="btn btn-default btn-xs" aria-label="$T('Glitter-searchCloseDetail')" data-bind="click: \$parent.search.cancelRename">&times;</button>
+                </span>
+            </span>
+        </div>
+        <div class="search-save-form" data-bind="visible: search.showSaveForm">
+            <label class="search-filter-field">
+                <span>$T('Glitter-searchSearchTitle')</span>
+                <input type="text" data-bind="textInput: search.saveTitle" />
+            </label>
+            <label class="search-filter-field search-filter-checkbox">
+                <input type="checkbox" data-bind="checked: search.saveNotify" />
+                <span data-bind="text: glitterTranslate.search.notifyHits"></span>
+            </label>
+            <button type="button" class="btn btn-primary btn-sm"
+                data-bind="click: search.saveCurrent, enable: search.saveTitle().trim() !== ''">
+                <span data-bind="text: glitterTranslate.search.saveSearch"></span>
+            </button>
+            <p class="search-detail-empty" data-bind="visible: search.capped, text: glitterTranslate.search.capped"></p>
+        </div>
+        <div class="search-save-open">
+            <button type="button" class="btn btn-default btn-sm" data-bind="click: function () { search.openSaveForm(true); }">
+                <span class="glyphicon glyphicon-pushpin" aria-hidden="true"></span>
+                <span data-bind="text: glitterTranslate.search.saveSearch"></span>
+            </button>
+        </div>
+    </div>
+
+    <!-- More filters: text (with -exclusions), size, age, erotic (concept A4) -->
+    <div class="search-more-filters" data-bind="visible: search.showMoreFilters">
+        <label class="search-filter-field search-filter-text">
+            <span>$T('Glitter-searchTextFilter')</span>
+            <input type="text" class="form-control input-sm"
+                data-bind="textInput: search.textFilter, attr: { placeholder: glitterTranslate.search.textFilterHint }" />
+        </label>
+        <label class="search-filter-field">
+            <span>$T('Glitter-searchMinSize')</span>
+            <input type="number" min="0" step="1" class="form-control input-sm" data-bind="textInput: search.minSizeMb" />
+        </label>
+        <label class="search-filter-field">
+            <span>$T('Glitter-searchMaxAge')</span>
+            <input type="number" min="0" step="1" class="form-control input-sm" data-bind="textInput: search.maxAgeDays" />
+        </label>
+        <label class="search-filter-field search-filter-checkbox">
+            <input type="checkbox" data-bind="checked: search.hideErotic" />
+            <span>$T('Glitter-searchHideErotic')</span>
+        </label>
+    </div>
+
+    <!-- Media-type chips (concept A3): "Other" never disappears silently;
+         "Deutsch zuerst" prioritizes recognized German hits (A4) -->
+    <div class="search-chips" data-bind="visible: search.hasResults()">
+        <!-- ko foreach: search.mediaChips -->
+        <button type="button" class="search-chip"
+            data-bind="click: function () { \$parent.search.setMediaType(\$data.value); },
+                css: { 'search-chip-active': \$parent.search.mediaType() === \$data.value }">
+            <span data-bind="text: \$data.label"></span>
+            <span class="search-chip-count" data-bind="text: \$data.count"></span>
+        </button>
+        <!-- /ko -->
+        <button type="button" class="search-chip search-chip-german"
+            data-bind="click: search.toggleGermanFirst, css: { 'search-chip-active': search.germanFirst() }">
+            <span class="glyphicon glyphicon-globe" aria-hidden="true"></span>
+            <span data-bind="text: glitterTranslate.search.germanFirst"></span>
+        </button>
+    </div>
+
+    <!-- Indexer status: failures only, plus fallback and the honest 400-cap (A5) -->
+    <div class="search-indexer-status" data-bind="visible: search.indexerErrors().length > 0">
+        <!-- ko foreach: search.indexerErrors -->
+        <div class="search-indexer-error">
+            <span class="glyphicon glyphicon-exclamation-sign" aria-hidden="true"></span>
+            <span data-bind="text: glitterTranslate.search.indexerFailed.replace('%s', \$data.name).replace('%s', \$data.error || '')"></span>
+        </div>
+        <!-- /ko -->
+    </div>
+    <div class="search-indexer-status" data-bind="visible: search.fallbackActive">
+        <span class="glyphicon glyphicon-info-sign" aria-hidden="true"></span>
+        <span data-bind="text: glitterTranslate.search.fallbackActive"></span>
+    </div>
+    <div class="search-indexer-status" data-bind="visible: search.capped">
+        <span class="glyphicon glyphicon-info-sign" aria-hidden="true"></span>
+        <span data-bind="text: glitterTranslate.search.capped"></span>
+    </div>
+
+    <!-- Filter status (concept A4/S1) -->
+    <div class="search-filter-status" data-bind="visible: search.filtersActive() && search.hasResults()">
+        <span data-bind="text: search.filterStatusText"></span>
+        <a href="#" data-bind="click: search.resetFilters">$T('Glitter-searchShowAll')</a>
+        <span class="search-erotic-count" data-bind="visible: search.hideErotic() && search.eroticHiddenCount() > 0">
+            (<span data-bind="text: glitterTranslate.search.eroticHidden.replace('%s', search.eroticHiddenCount())"></span>
+            <a href="#" data-bind="click: function () { search.hideErotic(false); }">$T('Glitter-searchShow')</a>)
+        </span>
+    </div>
+
+    <!-- Zero hits: concrete help, no repeated search (concept A5);
+         direct entry into a notifying saved search (journey H) -->
+    <div class="search-zero-hits" data-bind="visible: search.showZeroHits">
+        <span class="glyphicon glyphicon-search" aria-hidden="true"></span>
+        <span data-bind="text: glitterTranslate.search.zeroHits"></span>
+        <button type="button" class="btn btn-default btn-sm" data-bind="click: function () { search.openSaveForm(true); }">
+            <span class="glyphicon glyphicon-bell" aria-hidden="true"></span>
+            <span data-bind="text: glitterTranslate.search.notifyMe"></span>
+        </button>
+    </div>
+
+    <!-- Results: one row per release (concept A3) -->
+    <table class="table table-hover search-table" data-bind="visible: search.hasResults()">
+        <thead>
+            <tr>
+                <th scope="col" class="search-col-title">
+                    <a href="#" data-bind="click: function () { search.setSort('title'); }, css: { 'search-sort-active': search.sortField() === 'title' }">$T('name')</a>
+                </th>
+                <th scope="col" class="search-col-media"><span class="sr-only">$T('Glitter-media-other')</span></th>
+                <th scope="col" class="search-col-files">
+                    <a href="#" data-bind="click: function () { search.setSort('files'); }, css: { 'search-sort-active': search.sortField() === 'files' }">$T('Glitter-searchDetailFiles')</a>
+                </th>
+                <th scope="col" class="search-col-comments">
+                    <a href="#" data-bind="click: function () { search.setSort('comments'); }, css: { 'search-sort-active': search.sortField() === 'comments' }">$T('Glitter-searchDetailComments')</a>
+                </th>
+                <th scope="col" class="search-col-size">
+                    <a href="#" data-bind="click: function () { search.setSort('size'); }, css: { 'search-sort-active': search.sortField() === 'size' }">$T('size')</a>
+                </th>
+                <th scope="col" class="search-col-age">
+                    <a href="#" data-bind="click: function () { search.setSort('age'); }, css: { 'search-sort-active': search.sortField() === 'age' }">$T('nzo-age')</a>
+                </th>
+                <th scope="col" class="search-col-indexer"><span class="sr-only">$T('Glitter-nzbsearchTitle')</span></th>
+                <th scope="col" class="search-col-grab"><span class="sr-only">$T('Glitter-searchGrab')</span></th>
+            </tr>
+        </thead>
+        <tbody data-bind="foreach: search.filteredResults">
+            <tr class="search-row" data-bind="css: { 'search-row-open': detailOpen }">
+                <td class="search-col-title">
+                    <div class="search-title-wrap">
+                        <!-- ko if: faviconUrl -->
+                        <img class="search-favicon" alt="" loading="lazy" referrerpolicy="no-referrer"
+                            data-bind="attr: { src: faviconUrl }, event: { error: function (data, event) { jQuery(event.target).hide(); } }" />
+                        <!-- /ko -->
+                        <a href="#" class="search-title-link" data-bind="text: title, click: \$data.toggleDetail"
+                            title="$T('Glitter-searchOpenDetail')"></a>
+                    </div>
+                    <div class="search-row-meta">
+                        <span class="search-row-group" data-bind="text: category"></span>
+                        <!-- ko if: hasNfo -->
+                        <span class="search-row-flag" data-tooltip="true" data-placement="bottom" title="NFO"><span class="glyphicon glyphicon-file" aria-hidden="true"></span></span>
+                        <!-- /ko -->
+                        <!-- ko if: grabbedText() !== '' -->
+                        <span class="search-row-grabbed"><span class="glyphicon glyphicon-ok" aria-hidden="true"></span> <span data-bind="text: grabbedText"></span></span>
+                        <!-- /ko -->
+                    </div>
+                </td>
+                <td class="search-col-media">
+                    <span class="search-media-chip" data-bind="text: mediaLabel, css: { 'search-media-erotic': erotic }"></span>
+                </td>
+                <td class="search-col-files"><span data-bind="text: countFiles || ''"></span></td>
+                <td class="search-col-comments"><span data-bind="text: numComments || ''"></span></td>
+                <td class="search-col-size"><span data-bind="text: sizeText"></span></td>
+                <td class="search-col-age"><span data-bind="text: ageText"></span></td>
+                <td class="search-col-indexer"><span data-bind="text: indexer"></span></td>
+                <td class="search-col-grab">
+                    <div class="search-grab-group">
+                        <button type="button" class="btn search-grab-btn"
+                            data-bind="click: \$data.grab, css: grabButtonClass, enable: !grabDisabled(), text: grabLabel"></button>
+                        <!-- ko if: grabState() === 'done' -->
+                        <button type="button" class="btn btn-default search-undo-btn"
+                            data-bind="click: \$data.undoGrab, text: glitterTranslate.search.undo"
+                            aria-label="$T('Glitter-searchUndo')"></button>
+                        <!-- /ko -->
+                    </div>
+                </td>
+            </tr>
+
+            <!-- Detail area (concept A6): file list open, NFO/comments/similar collapsed -->
+            <!-- ko if: detailOpen() -->
+            <tr class="search-detail-row">
+                <td colspan="8">
+                    <div class="search-detail">
+                        <div class="search-detail-header">
+                            <strong data-bind="text: title"></strong>
+                            <span class="search-detail-meta">
+                                <span data-bind="text: sizeText"></span>
+                                <span data-bind="text: ' · ' + glitterTranslate.search.detailFilesCount.replace('%s', files().length)"></span>
+                            </span>
+                            <button type="button" class="close search-detail-close" aria-label="$T('Glitter-searchCloseDetail')"
+                                data-bind="click: \$data.closeDetail">&times;</button>
+                        </div>
+
+                        <div class="search-detail-space" data-bind="visible: spaceWarningText() !== ''">
+                            <span class="glyphicon glyphicon-hdd" aria-hidden="true"></span>
+                            <span data-bind="text: spaceWarningText"></span>
+                        </div>
+
+                        <!-- File list with selection (only Atimto rows have one);
+                             name filter + type icons + single-click selection (concept A6) -->
+                        <!-- ko if: isAtimto -->
+                        <div class="search-detail-section" data-bind="visible: detailLoading">
+                            <span class="glyphicon glyphicon-refresh spin-glyphicon" aria-hidden="true"></span>
+                        </div>
+                        <div class="search-detail-section" data-bind="visible: detailError()">
+                            <span class="glyphicon glyphicon-exclamation-sign" aria-hidden="true"></span>
+                            <span data-bind="text: detailError"></span>
+                        </div>
+                        <div class="search-detail-section" data-bind="visible: filesLoaded()">
+                            <h4>
+                                <span class="glyphicon glyphicon-list" aria-hidden="true"></span> $T('Glitter-searchDetailFiles')
+                                <small data-bind="text: glitterTranslate.search.filesSelected.replace('%s', selectedFileIds().length).replace('%s', files().length)"></small>
+                            </h4>
+                            <!-- v2.3 journey C: "complete" is the index's claim;
+                                 real availability shows up as health % after the
+                                 download. Only relevant for Atimto rows. -->
+                            <p class="search-detail-hint" data-bind="visible: \$parent.isAtimto, text: glitterTranslate.search.completeIsIndexClaim"></p>
+                            <input type="text" class="form-control input-sm search-file-filter"
+                                aria-label="$T('Glitter-searchFilterFiles')"
+                                data-bind="textInput: fileFilter, attr: { placeholder: glitterTranslate.search.filterFiles }" />
+                            <div class="search-no-repair" data-bind="visible: showNoRepairHint()">
+                                <span class="glyphicon glyphicon-info-sign" aria-hidden="true"></span>
+                                <span data-bind="text: glitterTranslate.search.noRepair"></span>
+                            </div>
+                            <table class="table search-files-table">
+                                <tbody data-bind="foreach: filteredFiles">
+                                    <tr class="search-file-row"
+                                        data-bind="css: { 'search-file-par2': isPar2, 'search-file-incomplete': complete === false, 'search-file-sample': isSample },
+                                            click: function (data, event) { if (jQuery(event.target).closest('input, button').length === 0) data.selectOnly(); }">
+                                        <td class="search-file-check">
+                                            <input type="checkbox"
+                                                data-bind="checked: selected, click: function (data, event) { event.stopPropagation(); return true; }" />
+                                        </td>
+                                        <td class="search-file-name">
+                                            <span class="glyphicon search-file-icon" aria-hidden="true" data-bind="css: iconClass"></span>
+                                            <span data-bind="text: name"></span>
+                                        </td>
+                                        <td class="search-file-size" data-bind="text: sizeText"></td>
+                                        <td class="search-file-parts" data-bind="text: parts"></td>
+                                        <td class="search-file-actions">
+                                            <!-- ko if: isSample -->
+                                            <button type="button" class="btn btn-default btn-xs"
+                                                data-bind="click: grabFile" aria-label="$T('Glitter-searchProbe')">
+                                                <span class="glyphicon glyphicon-download" aria-hidden="true"></span> $T('Glitter-searchProbe')
+                                            </button>
+                                            <!-- /ko -->
+                                            <!-- ko if: isPar2 -->
+                                            <span class="search-file-par2-badge">PAR2</span>
+                                            <!-- /ko -->
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <!-- NFO preview (get_nfo) -->
+                        <div class="search-detail-section">
+                            <a href="#" data-bind="click: \$data.toggleNfo">
+                                <span class="glyphicon" aria-hidden="true"
+                                    data-bind="css: { 'glyphicon-triangle-right': !showNfo(), 'glyphicon-triangle-bottom': showNfo() }"></span>
+                                $T('Glitter-searchDetailNfo')
+                            </a>
+                            <pre class="search-nfo" data-bind="visible: showNfo() && nfo() !== '', text: nfo"></pre>
+                            <p class="search-detail-empty"
+                                data-bind="visible: showNfo() && nfo() === '', text: glitterTranslate.search.noNfo"></p>
+                        </div>
+
+                        <!-- Comments (get_comments), newest first, no write field -->
+                        <div class="search-detail-section">
+                            <a href="#" data-bind="click: \$data.toggleComments">
+                                <span class="glyphicon" aria-hidden="true"
+                                    data-bind="css: { 'glyphicon-triangle-right': !showComments(), 'glyphicon-triangle-bottom': showComments() }"></span>
+                                $T('Glitter-searchDetailComments') (<span data-bind="text: comments().length"></span>)
+                            </a>
+                            <div class="search-comments" data-bind="visible: showComments()">
+                                <!-- ko foreach: comments -->
+                                <div class="search-comment">
+                                    <div class="search-comment-meta">
+                                        <strong data-bind="text: author"></strong>
+                                        <span data-bind="text: created"></span>
+                                    </div>
+                                    <div class="search-comment-text" data-bind="text: text"></div>
+                                </div>
+                                <!-- /ko -->
+                                <p class="search-detail-empty"
+                                    data-bind="visible: comments().length === 0, text: glitterTranslate.search.noComments"></p>
+                            </div>
+                        </div>
+
+                        <!-- Similar releases (similar_filegroups), lazy on open -->
+                        <div class="search-detail-section">
+                            <a href="#" data-bind="click: \$data.toggleSimilar">
+                                <span class="glyphicon" aria-hidden="true"
+                                    data-bind="css: { 'glyphicon-triangle-right': !showSimilar(), 'glyphicon-triangle-bottom': showSimilar() }"></span>
+                                $T('Glitter-searchDetailSimilar')
+                            </a>
+                            <div class="search-similar" data-bind="visible: showSimilar()">
+                                <!-- ko foreach: similar -->
+                                <div class="search-similar-item">
+                                    <span data-bind="text: \$data.title"></span>
+                                    <span class="search-similar-meta"
+                                        data-bind="text: (\$data.size_str || '') + ' · ' + (\$data.count_files || 0)"></span>
+                                </div>
+                                <!-- /ko -->
+                                <p class="search-detail-empty"
+                                    data-bind="visible: similar().length === 0, text: glitterTranslate.search.noSimilar"></p>
+                            </div>
+                        </div>
+
+                        <!-- Password hints from NFO/comments (concept E3): try silently -->
+                        <div class="search-detail-section" data-bind="visible: passwordHints().length > 0">
+                            <h4><span class="glyphicon glyphicon-lock" aria-hidden="true"></span> $T('srv-password')</h4>
+                            <!-- ko foreach: passwordHints -->
+                            <button type="button" class="btn btn-default btn-sm search-pw-hint"
+                                data-bind="click: \$parent.usePasswordHint, css: { 'search-pw-hint-active': \$parent.passwordOverride() === password }">
+                                <span data-bind="text: password"></span>
+                                <small data-bind="text: sourceText"></small>
+                            </button>
+                            <!-- /ko -->
+                            <div class="search-pw-current" data-bind="visible: passwordOverride() !== ''">
+                                <span data-bind="text: glitterTranslate.search.grabWithPassword"></span>
+                                <a href="#" aria-label="$T('Glitter-clearSearch')"
+                                    data-bind="click: clearPasswordOverride">&times;</a>
+                            </div>
+                        </div>
+                        <!-- /ko -->
+                    </div>
+                </td>
+            </tr>
+            <!-- /ko -->
+        </tbody>
+    </table>
+
+    <!-- Saved passwords (concept E4): one list from keyring + password file -->
+    <div class="search-passwords">
+        <a href="#" data-bind="click: search.togglePasswords">
+            <span class="glyphicon glyphicon-lock" aria-hidden="true"></span> $T('Glitter-searchSavedPasswords')
+            <span class="badge" data-bind="text: search.savedPasswords().length, visible: search.savedPasswords().length > 0"></span>
+        </a>
+        <div class="search-passwords-list" data-bind="visible: search.showPasswords()">
+            <p class="search-detail-empty"
+                data-bind="visible: search.savedPasswords().length === 0, text: glitterTranslate.search.noSavedPasswords"></p>
+            <!-- ko foreach: search.savedPasswords -->
+            <span class="search-password-item">
+                <code data-bind="text: \$data.password"></code>
+                <small data-bind="text: \$data.source"></small>
+                <button type="button" class="close" aria-label="$T('Glitter-searchDelete')"
+                    data-bind="visible: \$data.source !== 'file', click: \$parent.search.deletePassword">&times;</button>
+            </span>
+            <!-- /ko -->
+        </div>
+    </div>
+</div>

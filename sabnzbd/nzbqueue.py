@@ -959,6 +959,19 @@ class NzbQueue:
         return lst
 
     @NzbQueueLocker
+    def atimto_jobs(self) -> list[tuple[int, NzbObject]]:
+        """Return (filegroup_id, job) pairs for jobs grabbed via the Atimto grab.
+
+        Used by the search UI to mark releases that are already in the queue
+        or post-processing ("Schon geladen am ...").
+        """
+        return [
+            (nzo.nzo_info["atimto_filegroup_id"], nzo)
+            for nzo in chain(self.__nzo_list, sabnzbd.PostProcessor.get_queue())
+            if nzo.nzo_info.get("atimto_filegroup_id")
+        ]
+
+    @NzbQueueLocker
     def have_name_or_md5sum(self, name: str, md5sum: str) -> bool:
         """Check whether this name or md5sum is already
         in the queue or the post-processing queue"""

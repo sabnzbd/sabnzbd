@@ -8,6 +8,7 @@ function ViewModel() {
     self.history = new HistoryListModel(this);
     self.filelist = new Fileslisting(this);
     self.nzbsearch = new NzbSearchModel(this);
+    self.search = new SearchModel(this);
 
     // Set status varibales
     self.isRestarting = ko.observable(false);
@@ -38,6 +39,7 @@ function ViewModel() {
     self.timeLeft = ko.observable("0:00");
     self.diskSpaceLeft1 = ko.observable();
     self.diskSpaceLeft2 = ko.observable();
+    self.freeSpaceMb = ko.observable(0); // numeric free MB on the download disk (search tab space warning)
     self.queueDataLeft = ko.observable();
     self.diskSpaceExceeded1 = ko.observable(false);
     self.diskSpaceExceeded2 = ko.observable(false);
@@ -170,6 +172,9 @@ function ViewModel() {
 
         // Disk sizes
         self.diskSpaceLeft1(response.queue.diskspace1_norm)
+        // Free disk space (GB -> MB): the search tab warns before grabbing a
+        // release larger than the disk has free - not the queue's mbleft.
+        self.freeSpaceMb(parseFloat(response.queue.diskspace1) * 1024 || 0)
 
         // Same sizes? Then it's all 1 disk!
         if (response.queue.diskspace1 !== response.queue.diskspace2) {

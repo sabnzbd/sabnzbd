@@ -419,6 +419,16 @@ def process_job(nzo: NzbObject) -> bool:
     # Get the NZB name
     filename = nzo.final_name
 
+    # Journey C "Teile-Realität": plain-language note about the parts the
+    # servers no longer deliver. Computed here, while the files still
+    # exist, and reused by the failure and completion messages.
+    parts_note = ""
+    if nzo.bytes_missing:
+        parts_count, parts_names = nzo.missing_parts()
+        parts_note = T("%s parts no longer delivered (retention/takedown)") % parts_count
+        if parts_names:
+            parts_note += ": " + ", ".join(parts_names)
+
     # Download-processes can mark job as failed, skip all steps
     if nzo.fail_msg:
         all_ok = False
@@ -434,6 +444,8 @@ def process_job(nzo: NzbObject) -> bool:
             else:
                 emsg = T("Download failed - Not on your server(s)")
                 empty = True
+            if parts_note:
+                emsg += " - " + parts_note
             emsg += " - https://sabnzbd.org/not-complete"
             nzo.fail_msg = emsg
             nzo.set_unpack_info("Download", emsg)
@@ -487,7 +499,10 @@ def process_job(nzo: NzbObject) -> bool:
         if all_ok and nzo.bytes_missing and not nzo.extrapars and cfg.safe_postproc():
             _, rars, _, _, _ = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
             if not (flag_unpack and cfg.enable_unrar() and rars):
-                emsg = T("Download failed - Not on your server(s)") + " - https://sabnzbd.org/not-complete"
+                emsg = T("Download failed - Not on your server(s)")
+                if parts_note:
+                    emsg += " - " + parts_note
+                emsg += " - https://sabnzbd.org/not-complete"
                 nzo.fail_msg = emsg
                 nzo.set_unpack_info("Download", emsg)
                 nzo.status = Status.FAILED
@@ -661,6 +676,11 @@ def process_job(nzo: NzbObject) -> bool:
                     script_error = True
                     all_ok = False
                     nzo.fail_msg = script_line
+
+            # Completed despite missing parts (par2 repaired them, or the
+            # post-proc was unsafe): tell the user what retention took.
+            if all_ok and parts_note:
+                nzo.set_unpack_info("Download", parts_note)
 
             # Email the results
             if cfg.email_endjob():

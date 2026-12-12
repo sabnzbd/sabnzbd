@@ -41,6 +41,7 @@ class Scheduler:
         self.pause_end: Optional[float] = None  # Moment when pause will end
         self.resume_task: Optional[kronos.Task] = None
         self.rss_task: Optional[kronos.Task] = None  # RSS interval task
+        self.search_task: Optional[kronos.Task] = None  # Saved-search check task (journey H)
         self.restart_scheduler = False
         self.pp_pause_event = False
         self.load_schedules()
@@ -192,6 +193,19 @@ class Scheduler:
             sabnzbd.RSSReader.next_run = time.time() + delay * 60
             self.rss_task = self.scheduler.add_interval_task(sabnzbd.RSSReader.run, "RSS", delay * 60, interval * 60)
 
+        # Set saved-search check interval (journey H: notify on new hits)
+        if cfg.enable_nzbsearch():
+            from sabnzbd.savedsearches import check_saved_searches
+
+            search_interval = cfg.search_check_rate()
+            search_delay = random.randint(0, search_interval - 1)
+            logging.info("Scheduling saved-search check every %s min (delay=%s)", search_interval, search_delay)
+            # Threaded: a discover search can take 30-60 s and must not
+            # delay the scheduled pauses and speedlimit changes.
+            self.search_task = self.scheduler.add_interval_task(
+                check_saved_searches, "SavedSearches", search_delay * 60, search_interval * 60, "threaded"
+            )
+
         if cfg.version_check():
             # Check for new release daily at a random time
             m = random.randint(0, 59)
@@ -249,6 +263,8 @@ class Scheduler:
 
         # Subscribe to special schedule changes
         cfg.rss_rate.callback(self.scheduler_restart_guard)
+        cfg.search_check_rate.callback(self.scheduler_restart_guard)
+        cfg.enable_nzbsearch.callback(self.scheduler_restart_guard)
 
     def analyse(self, was_paused=False, priority=None):
         """Determine what pause/resume state we would have now.

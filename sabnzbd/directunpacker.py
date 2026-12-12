@@ -38,6 +38,7 @@ from sabnzbd.newsunpack import RAR_EXTRACTFROM_RE, RAR_EXTRACTED_RE, rar_volumel
 from sabnzbd.postproc import prepare_extraction_path
 from sabnzbd.misc import SABRarFile
 from sabnzbd.utils.diskspeed import diskspeedmeasure
+from sabnzbd.keyring import KEYRING
 
 # Need a lock to make sure start and stop is handled correctly
 # Otherwise we could stop while the thread was still starting
@@ -236,6 +237,10 @@ class DirectUnpacker(threading.Thread):
                     # Take note of the correct password
                     if self.nzo.password and not self.nzo.correct_password:
                         self.nzo.correct_password = self.nzo.password
+                    if self.nzo.correct_password:
+                        # A clean direct unpack proves the password too
+                        # (concept E4) - otherwise this path never learns.
+                        KEYRING.learn(self.nzo.correct_password, source="unpacked")
 
                     # Add to success
                     rarfile_path = os.path.join(self.nzo.download_path, self.rarfile_nzf.filename)

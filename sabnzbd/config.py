@@ -617,7 +617,7 @@ class ConfigIndexer(ConfigSection):
     """Class defining a single search indexer"""
 
     SECTION = "indexers"
-    KEYWORDS = ("host", "api_key", "api_path", "enable", "kind", "notes")
+    KEYWORDS = ("host", "api_key", "api_path", "enable", "kind", "app_vers", "notes")
 
     def create_options(self, section: str):
         self.host = OptionStr(section, "host", add=False)
@@ -627,6 +627,9 @@ class ConfigIndexer(ConfigSection):
         self.enable = OptionBool(section, "enable", True, add=False)
         # "newznab" (default) or "atimto" (UseNeXT's binary RPC indexer)
         self.kind = OptionStr(section, "kind", "newznab", add=False)
+        # Atimto only: the client protocol version that passes the server's
+        # gate; empty means the protocol default ("5.65")
+        self.app_vers = OptionStr(section, "app_vers", "", add=False)
         self.notes = OptionStr(section, "notes", add=False)
 
 

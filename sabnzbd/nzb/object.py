@@ -26,6 +26,7 @@ import datetime
 import threading
 import difflib
 import itertools
+import json
 from typing import Literal, Optional, TypedDict, BinaryIO
 from collections import deque
 
@@ -128,6 +129,10 @@ class NzoInfo(TypedDict, total=False):
     failure: str
     details: str
     password: str
+    # Atimto release origin (set by the internal grab; persists into the queue
+    # file and, via nzo_info_url_info, into history1.db's url_info column)
+    atimto_filegroup_id: int
+    atimto_query: str
     # RSS feed source name
     RSS: str
     # Download duration in seconds (set on completion)
@@ -136,6 +141,22 @@ class NzoInfo(TypedDict, total=False):
     bad_articles: int
     missing_articles: int
     duplicate_articles: int
+
+
+def nzo_info_url_info(nzo_info: NzoInfo) -> str:
+    """The url_info value stored in history1.db and exposed by the API.
+
+    Precedence: the indexer's details/more_info URL, else - for jobs grabbed
+    through the Atimto internal grab - the release origin (filegroup id and
+    search query) as compact JSON, so duplicate marking, re-grab and the
+    alternative search keep working after the job ended (concept B3).
+    """
+    url_info = nzo_info.get("details", "") or nzo_info.get("more_info", "")
+    if not url_info and nzo_info.get("atimto_filegroup_id"):
+        url_info = json.dumps(
+            {"atimto_gid": nzo_info["atimto_filegroup_id"], "atimto_query": nzo_info.get("atimto_query", "")}
+        )
+    return url_info
 
 
 class NzbEmpty(Exception):
@@ -1351,6 +1372,25 @@ class NzbObject(TryList):
 
         # Check based on availability ratio
         return availability_ratio >= req_ratio, availability_ratio
+
+    def missing_parts(self, limit: int = 10) -> tuple[int, list[str]]:
+        """(count, names) of the parts the servers no longer deliver (journey C).
+
+        Retention/takedown shows up as missing articles: the count is what
+        was lost, the names only illustrate it (capped at ``limit``). Par2
+        files are repair data and do not count.
+        """
+        count = 0
+        names = []
+        for nzf in self.files:
+            if nzf.is_par2:
+                continue
+            missing = sum(1 for article in nzf.decodetable if not article.on_disk)
+            if missing:
+                count += missing
+                if len(names) < limit:
+                    names.append(nzf.filename)
+        return count, names
 
     def check_first_article_availability(self) -> bool:
         """Use the first articles to see if

@@ -101,10 +101,22 @@ function NzbSearchResult(data) {
     self.hasPassword = !!data.password;
     self.detailsUrl = data.details_url || '';
     self.categoryText = self.category;
+    self.filegroupId = data.filegroup_id !== null && data.filegroup_id !== undefined ? data.filegroup_id : null;
+    // Atimto rows carry no NZB URL: they are grabbed through the internal
+    // endpoint instead of the Add-NZB modal.
+    self.isAtimto = !self.url && data.kind === 'atimto' && self.filegroupId !== null;
 
     // Open the Add NZB modal, pre-filled, instead of adding straight to the queue -
     // stacked on top of the still-open search modal rather than replacing it
     self.openAddModal = function() {
+        if (self.isAtimto) {
+            callAPI({ mode: 'nzbsearch', name: 'grab', filegroup: self.filegroupId }, 90000).done(function (response) {
+                if (response && response.status) {
+                    $('#modal-nzbsearch').modal('hide');
+                }
+            });
+            return;
+        }
         var addNzbModal = $('#modal-add-nzb');
         addNzbModal.find('input[name="nzbURL"]').val(self.url);
         $('#nzbname').val(self.title);

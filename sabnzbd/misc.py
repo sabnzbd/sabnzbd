@@ -1256,9 +1256,15 @@ def create_https_certificates(ssl_cert: str, ssl_key: str) -> bool:
     return True
 
 
-def get_all_passwords(nzo) -> list[str]:
+def get_all_passwords(nzo, include_learned: bool = True) -> list[str]:
     """Get all passwords, from the NZB, meta and password file. In case a working password is
-    already known, try it first."""
+    already known, try it first.
+
+    ``include_learned`` adds the passwords verified by earlier unpacks
+    (the keyring). The assembler passes False: it only decides whether a
+    job needs a password, and RAR3/4 archives accept any password at
+    setpassword time, so a learned password would be "verified" blindly.
+    """
     passwords = []
     if nzo.correct_password:
         passwords.append(nzo.correct_password)
@@ -1276,6 +1282,16 @@ def get_all_passwords(nzo) -> list[str]:
     if meta_passwords:
         passwords.extend(meta_passwords)
         logging.info("Read %s passwords from meta data in NZB: %s", len(meta_passwords), meta_passwords)
+
+    # Verified passwords learned from earlier unpacks (keyring, MRU) go
+    # first among the guesses: the most recently working password comes
+    # before the file's, so the common case costs one rar invocation.
+    if include_learned:
+        from sabnzbd.keyring import KEYRING
+
+        saved = KEYRING.passwords()
+        if saved:
+            passwords.extend(pw for pw in saved if pw not in passwords)
 
     pw_file = cfg.password_file.get_path()
     if pw_file:

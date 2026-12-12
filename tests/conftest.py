@@ -70,6 +70,20 @@ def pytest_configure(config):
         random.seed(testrunuid)
 
 
+@pytest.fixture(autouse=True)
+def clear_password_keyring():
+    """The keyring singleton persists in the test cache dir between tests.
+
+    A password learned by one test's unpack would otherwise leak into the
+    next test's password cascade (e.g. a wrong-password test that suddenly
+    finds the previous test's "secret" and succeeds).
+    """
+    from sabnzbd.keyring import KEYRING
+
+    KEYRING._write([])
+    yield
+
+
 @pytest.fixture(scope="session")
 def warm_up_guessit():
     """Force guessit to load its bundled config before any fake filesystem is active."""

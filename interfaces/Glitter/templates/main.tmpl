@@ -127,6 +127,60 @@
             glitterTranslate.nzbsearch = {};
             glitterTranslate.nzbsearch.allCategories = "$T('Glitter-nzbsearchAllCategories')";
             glitterTranslate.nzbsearch.resultsLimited = "$T('Glitter-nzbsearchResultsLimited')";
+
+            glitterTranslate.search = {};
+            glitterTranslate.search.grab = "$T('Glitter-searchGrab')";
+            glitterTranslate.search.grabbing = "$T('Glitter-searchGrabbing')";
+            glitterTranslate.search.inQueue = "$T('Glitter-searchInQueue')";
+            glitterTranslate.search.undo = "$T('Glitter-searchUndo')";
+            glitterTranslate.search.retry = "$T('Glitter-searchRetry')";
+            glitterTranslate.search.already = "$T('Glitter-searchAlready')";
+            glitterTranslate.search.alreadyHistory = "$T('Glitter-searchAlreadyHistory')";
+            glitterTranslate.search.files = "$T('Glitter-searchDetailFiles')";
+            glitterTranslate.search.nfo = "$T('Glitter-searchDetailNfo')";
+            glitterTranslate.search.comments = "$T('Glitter-searchDetailComments')";
+            glitterTranslate.search.similar = "$T('Glitter-searchDetailSimilar')";
+            glitterTranslate.search.noComments = "$T('Glitter-searchDetailNoComments')";
+            glitterTranslate.search.noSimilar = "$T('Glitter-searchDetailNoSimilar')";
+            glitterTranslate.search.textFilter = "$T('Glitter-searchTextFilter')";
+            glitterTranslate.search.textFilterHint = "$T('Glitter-searchTextFilterHint')";
+            glitterTranslate.search.filterStatus = "$T('Glitter-searchFilterStatus')";
+            glitterTranslate.search.showAll = "$T('Glitter-searchShowAll')";
+            glitterTranslate.search.eroticHidden = "$T('Glitter-searchEroticHidden')";
+            glitterTranslate.search.show = "$T('Glitter-searchShow')";
+            glitterTranslate.search.indexerFailed = "$T('Glitter-searchIndexerFailed')";
+            glitterTranslate.search.fallbackActive = "$T('Glitter-searchFallbackActive')";
+            glitterTranslate.search.capped = "$T('Glitter-searchCapped')";
+            glitterTranslate.search.zeroHits = "$T('Glitter-searchZeroHits')";
+            glitterTranslate.search.noRepair = "$T('Glitter-searchNoRepair')";
+            glitterTranslate.search.completeIsIndexClaim = "$T('Glitter-searchCompleteIsIndexClaim')";
+            glitterTranslate.search.filesSelected = "$T('Glitter-searchFilesSelected')";
+            glitterTranslate.search.detailFilesCount = "$T('Glitter-searchDetailFilesCount')";
+            glitterTranslate.search.spaceWarning = "$T('Glitter-searchSpaceWarning')";
+            glitterTranslate.search.grabWithPassword = "$T('Glitter-searchGrabWithPassword')";
+            glitterTranslate.search.noIndexers = "$T('Glitter-nzbsearchNoIndexers')";
+            glitterTranslate.search.placeholder = "$T('Glitter-searchPlaceholder')";
+            glitterTranslate.search.noSavedPasswords = "$T('Glitter-searchNoSavedPasswords')";
+            glitterTranslate.search.currentlyPopular = "$T('Glitter-searchCurrentlyPopular')";
+            glitterTranslate.search.germanFirst = "$T('Glitter-searchGermanFirst')";
+            glitterTranslate.search.savedSearches = "$T('Glitter-searchSavedSearches')";
+            glitterTranslate.search.saveSearch = "$T('Glitter-searchSaveSearch')";
+            glitterTranslate.search.searchTitle = "$T('Glitter-searchSearchTitle')";
+            glitterTranslate.search.notifyHits = "$T('Glitter-searchNotifyHits')";
+            glitterTranslate.search.rename = "$T('Glitter-searchRename')";
+            glitterTranslate.search.notifyMe = "$T('Glitter-searchNotifyMe')";
+            glitterTranslate.search.probe = "$T('Glitter-searchProbe')";
+            glitterTranslate.search.filterFiles = "$T('Glitter-searchFilterFiles')";
+            glitterTranslate.search.mediaTypes = [];
+            glitterTranslate.search.mediaTypes[''] = "$T('Glitter-searchShowAll')";
+            glitterTranslate.search.mediaTypes['video'] = "$T('Glitter-media-video')";
+            glitterTranslate.search.mediaTypes['audio'] = "$T('Glitter-media-audio')";
+            glitterTranslate.search.mediaTypes['books'] = "$T('Glitter-media-books')";
+            glitterTranslate.search.mediaTypes['images'] = "$T('Glitter-media-images')";
+            glitterTranslate.search.mediaTypes['games'] = "$T('Glitter-media-games')";
+            glitterTranslate.search.mediaTypes['software'] = "$T('Glitter-media-software')";
+            glitterTranslate.search.mediaTypes['other'] = "$T('Glitter-media-other')";
+            glitterTranslate.search.age = "$T('nzo-age')";
         </script>
 
         <script type="text/javascript" src="$url('staticcfg/js/jquery-3.8.0.min.js', v=$cache_buster)"></script>
@@ -143,6 +197,7 @@
         <script type="text/javascript" src="$url('static/javascripts/glitter.history.js', v=$cache_buster)"></script>
         <script type="text/javascript" src="$url('static/javascripts/glitter.filelist.pagination.js', v=$cache_buster)"></script>
         <script type="text/javascript" src="$url('static/javascripts/glitter.nzbsearch.js', v=$cache_buster)"></script>
+        <script type="text/javascript" src="$url('static/javascripts/glitter.search.js', v=$cache_buster)"></script>
         <script type="text/javascript">
             jQuery(function () {
                 ko.applyBindings(new ViewModel(), document.getElementById("sabnzbd"));
@@ -165,6 +220,11 @@
                 <li>
                     <a href="#history-tab" data-toggle="tab">$T('menu-history') <span class="badge badge-info" data-bind="text: history.ppItems, visible: history.ppItems"></span><span class="badge" data-bind="text: history.totalItems"></span></a>
                 </li>
+                <!--#if $enable_nzbsearch#-->
+                <li>
+                    <a href="#search-tab" data-toggle="tab">$T('Glitter-searchTab')</a>
+                </li>
+                <!--#end if#-->
                 <li>
                     <a href="#queue-messages" data-toggle="tab">$T('warnings') <span class="badge" data-bind="text: hasMessages, css: { 'badge-warning':  hasMessages() }"></span></a>
                 </li>
@@ -175,6 +235,9 @@
             <!--#include $webdir + "/include_queue.tmpl"#-->
             <!--#include $webdir + "/include_messages.tmpl"#-->
             <!--#include $webdir + "/include_history.tmpl"#-->
+            <!--#if $enable_nzbsearch#-->
+            <!--#include $webdir + "/include_search.tmpl"#-->
+            <!--#end if#-->
         </div>
 
         <!--#include $webdir + "/include_overlays.tmpl"#-->

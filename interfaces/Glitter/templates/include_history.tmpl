@@ -124,6 +124,9 @@
                                     </div>
                                 </div>
                                 <!-- /ko -->
+                                <div class="col-sm-12 text-right" data-bind="visible: atimtoInfo">
+                                    <a href="#" class="btn btn-default" data-bind="click: searchAlternatives"><span class="glyphicon glyphicon-search"></span> $T('Glitter-searchAlternatives')</a>
+                                </div>
                                 <div class="col-sm-12 text-right" data-bind="visible: failed()">
                                     <a href="#" class="btn btn-default mark-completed-btn" data-bind="click: markAsCompleted"><span class="glyphicon glyphicon-ok"></span> $T('button-mark-completed')</a>
                                 </div>

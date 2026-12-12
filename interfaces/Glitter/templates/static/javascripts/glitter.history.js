@@ -553,6 +553,28 @@ function HistoryModel(parent, data) {
         return self.script_line();
     });
 
+    // Journey C "Teile-Realität": Atimto jobs carry their release origin in
+    // url_info (compact JSON), so the search tab can offer alternatives.
+    self.atimtoInfo = ko.pureComputed(function () {
+        var raw = self.historyStatus.url_info && self.historyStatus.url_info();
+        if (!raw || raw.indexOf('atimto_gid') === -1) return null;
+        try {
+            var info = JSON.parse(raw);
+            return info && info.atimto_gid ? info : null;
+        } catch (e) {
+            return null;
+        }
+    });
+
+    self.searchAlternatives = function () {
+        var info = self.atimtoInfo();
+        if (!info) return;
+        var searchModel = self.parent && self.parent.parent && self.parent.parent.search;
+        if (searchModel) {
+            searchModel.openAlternatives(info.atimto_gid, info.atimto_query || '', self.historyStatus.name());
+        }
+    };
+
     // Extra history columns
     self.showColumn = function(param) {
         // Picked anything?

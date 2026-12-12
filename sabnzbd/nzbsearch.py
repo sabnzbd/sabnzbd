@@ -78,16 +78,37 @@ def parse_xml_response(data: bytes) -> ET.Element:
 
 @dataclass(slots=True)
 class SearchResult:
-    """One Newznab search hit, normalized for the search modal."""
+    """One search hit, normalized for the search UI.
+
+    The fields mirror what the indexers actually report (File-First concept,
+    decision 4): anything an indexer cannot know stays None/0 instead of
+    pretending. ``filegroup_id`` marks Atimto rows - they carry the release
+    detail (file list, NFO, comments, similar) and grab through the internal
+    grab endpoint; Newznab rows carry ``url`` and nothing else.
+    """
 
     title: str
-    url: str  # NZB download link (already carries the indexer apikey)
+    url: str  # NZB download link (already carries the indexer apikey); "" for Atimto
     baselink: str  # indexer's root domain, e.g. "example.com" - for its favicon
     size_str: str = ""  # human-readable, e.g. "1.4 GB"
     age: datetime = UNKNOWN_AGE
     category: str = ""
     details_url: str = ""
-    password: bool = False
+    password: int | None = None  # tri-state: None unknown, 0 no, 1 yes, 2 hinted
+    # Release-level facts (Atimto filegroups; Newznab may fill some too)
+    filegroup_id: int | None = None
+    indexer: str = ""  # indexer name that produced this result (badge)
+    kind: str = "newznab"  # indexer kind: "newznab" or "atimto"
+    size: int = 0  # bytes, for sorting and the size filter
+    age_ts: int = 0  # unix timestamp (0 = unknown), for sorting and the age filter
+    count_files: int = 0  # files in the release
+    has_nfo: bool = False
+    num_comments: int = 0
+    media_type: str = ""  # heuristic chip: video/audio/... or "" when unknown
+    erotic: bool = False  # hide-by-default filter (Tangysoft FilterErotic=false)
+    has_par2: bool | None = None  # tri-state: None unknown, False no, True yes
+    complete: bool | None = None  # tri-state: None unknown, False partial, True complete
+    result_id: str = ""  # stable row id (filegroup id or url) for the UI
 
 
 class Indexer:
@@ -95,6 +116,8 @@ class Indexer:
 
     Knows how to build its own request URLs and fetch and parse search results.
     """
+
+    kind = "newznab"
 
     def __init__(self, name: str, base_url: str, api_path: str, api_key: str):
         self.name = name
@@ -198,33 +221,47 @@ class Indexer:
                     baselink=self.baselink,
                     size_str=to_units(size, "B"),
                     age=age.astimezone(timezone.utc),
+                    age_ts=int(age.astimezone(timezone.utc).timestamp()),
                     category=text_from_element(item, "category"),
                     details_url=details_url,
-                    password=attrs.get("password") not in ("", "0", None),
+                    size=size,
+                    # Tri-state: "1" = protected, "0" = stated unprotected, absent = unknown
+                    password=(
+                        None
+                        if attrs.get("password") in ("", None)
+                        else (1 if int_conv(attrs.get("password")) else 0)
+                    ),
+                    result_id=link,
                 )
             )
         response = channel.find("{*}response")
         return results, int_conv(response.get("total")) if response is not None else None
 
 
-def indexer_from_values(name: str, kind: str, host: str, api_path: str, api_key: str):
+def indexer_from_values(name: str, kind: str, host: str, api_path: str, api_key: str, app_vers: str = ""):
     """Build the indexer implementation for a set of config values.
 
     "newznab" (the default) is a standard Newznab HTTP API; "atimto" is
-    UseNeXT's binary RPC protocol (sabnzbd.atimto).
+    UseNeXT's binary RPC protocol (sabnzbd.atimto). Atimto's AppVers gate
+    version is configurable per indexer; empty means the protocol default.
     """
     if kind == "atimto":
         # Local import: atimto imports from this module, so a top-level import would cycle
         from sabnzbd import atimto
 
-        return atimto.AtimtoIndexer(name, host)
+        return atimto.AtimtoIndexer(name, host, app_vers=app_vers or None)
     return Indexer(name, host, api_path, api_key)
 
 
 def indexer_from_config(conf: config.ConfigIndexer):
     values = conf.get_dict()
     return indexer_from_values(
-        values["name"], values.get("kind", "newznab"), values["host"], values["api_path"], values["api_key"]
+        values["name"],
+        values.get("kind", "newznab"),
+        values["host"],
+        values["api_path"],
+        values["api_key"],
+        values.get("app_vers", ""),
     )
 
 
@@ -271,42 +308,77 @@ class NzbIndexerSearch:
         self,
         text: str,
         category_ids: list | None = None,
-    ) -> tuple[list[SearchResult], int]:
-        """Query every enabled indexer and return their latest results."""
+    ) -> tuple[list[SearchResult], int, list[dict]]:
+        """Query every enabled indexer and return their latest results.
+
+        Returns (results, reported total, indexer_status). The status list
+        reports every indexer on the answer level (File-First concept,
+        decision 4): failures, the 400-result cap and binsearch fallbacks -
+        so the UI can name problems instead of showing a green checkmark
+        for noise.
+        """
         text = (text or "").strip()
         category_ids = tuple(category_ids or ())
         if not self.indexers:
-            return [], 0
-        logging.info("Searching %s enabled indexers", len(self.indexers))
-        outcomes = await asyncio.gather(*(self._search_one(indexer, text, category_ids) for indexer in self.indexers))
+            return [], 0, []
+        indexers = self.indexers
+        if not text:
+            # Empty query = "currently popular" discover search (concept A1):
+            # only Atimto serves that list; a Newznab indexer with q="" would
+            # just answer with its own recent feed, which is not the concept.
+            indexers = [indexer for indexer in self.indexers if getattr(indexer, "kind", "newznab") == "atimto"]
+            if not indexers:
+                return [], 0, []
+        logging.info("Searching %s enabled indexers", len(indexers))
+        outcomes = await asyncio.gather(*(self._search_one(indexer, text, category_ids) for indexer in indexers))
 
         results = []
         total_available = 0
-        for indexer_results, reported_total in outcomes:
+        indexer_status = []
+        for indexer, outcome in zip(indexers, outcomes):
+            indexer_results = outcome["results"]
             results.extend(indexer_results)
+            reported_total = outcome["reported_total"]
             total_available += reported_total if reported_total is not None else len(indexer_results)
+            indexer_status.append(
+                {
+                    "name": indexer.name,
+                    "kind": getattr(indexer, "kind", "newznab"),
+                    "ok": outcome["error"] is None,
+                    "error": outcome["error"],
+                    "count": len(indexer_results),
+                    "capped": bool(getattr(indexer, "capped", False)),
+                    "fallback": bool(getattr(indexer, "fallback", False)),
+                }
+            )
         results.sort(key=lambda result: result.age, reverse=True)
         logging.info("Indexer search returned %s results (%s reported available)", len(results), total_available)
-        return results, total_available
+        return results, total_available, indexer_status
 
     async def _search_one(
         self,
         indexer: Indexer,
         text: str,
         category_ids: tuple,
-    ) -> tuple[list[SearchResult], int | None]:
-        """Search one indexer off the event loop; never raises - failures return no results."""
+    ) -> dict:
+        """Search one indexer off the event loop; never raises - failures report an error."""
         try:
             logging.debug("Searching indexer %s", indexer.name)
             results, reported_total = await run_in_threadpool(indexer.search, text, category_ids)
             logging.debug("Indexer %s returned %s results", indexer.name, len(results))
-            return results, reported_total
+            for result in results:
+                result.indexer = indexer.name
+                result.kind = getattr(indexer, "kind", "newznab")
+                if not result.result_id:
+                    result.result_id = str(result.filegroup_id) if result.filegroup_id is not None else result.url
+            return {"results": results, "reported_total": reported_total, "error": None}
         except IndexerError as error:
             logging.warning(T("Indexer %s search failed: %s"), indexer.name, error)
+            return {"results": [], "reported_total": None, "error": str(error)}
         except Exception as error:
             logging.warning(T("Indexer %s search failed: %s"), indexer.name, error)
             logging.debug("Traceback: ", exc_info=True)
-        return [], None
+            return {"results": [], "reported_total": None, "error": str(error)}
 
     async def category_tree(self) -> list[dict]:
         """Return the cached category tree, fanning out to indexers concurrently to build it once."""

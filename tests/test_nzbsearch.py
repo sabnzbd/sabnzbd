@@ -112,7 +112,7 @@ class TestParsing:
         assert first.baselink == "localhost"
         assert first.size_str
         assert isinstance(first.age, datetime)
-        assert results[1].password is True
+        assert results[1].password == 1  # "password=1" in the RSS means protected
         assert [item.name for item in fields(nzbsearch.SearchResult)] == [
             "title",
             "url",
@@ -122,6 +122,19 @@ class TestParsing:
             "category",
             "details_url",
             "password",
+            "filegroup_id",
+            "indexer",
+            "kind",
+            "size",
+            "age_ts",
+            "count_files",
+            "has_nfo",
+            "num_comments",
+            "media_type",
+            "erotic",
+            "has_par2",
+            "complete",
+            "result_id",
         ]
 
     def test_newznab_error_message(self):
@@ -287,7 +300,7 @@ class TestNzbIndexerSearch:
         _make_indexer_config("alpha", httpserver, mount="/one")
         _make_indexer_config("beta", httpserver, mount="/two")
 
-        results, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
+        results, _, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
         assert len(results) == 4
         titles = [r.title for r in results]
         # The same release appears on both indexers; both copies are kept
@@ -301,7 +314,7 @@ class TestNzbIndexerSearch:
         _make_indexer_config("good", httpserver, mount="/ok")
         _make_indexer_config("broken", httpserver, mount="/bad")
 
-        results, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
+        results, _, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
         assert len(results) == 2  # only the reachable indexer's results
 
     def test_failed_search_is_logged_as_warning(self, httpserver: HTTPServer, caplog):
@@ -327,9 +340,20 @@ class TestNzbIndexerSearch:
             indexer.test()
 
     def test_no_indexers_configured(self):
-        results, total_available = run_async(nzbsearch.NzbIndexerSearch().search("show"))
+        results, total_available, indexer_status = run_async(nzbsearch.NzbIndexerSearch().search("show"))
         assert results == []
         assert total_available == 0
+        assert indexer_status == []
+
+    def test_empty_query_skips_newznab_indexers(self):
+        # "Gerade beliebt" is the Atimto discover list (concept A1): a
+        # Newznab-only setup has no discover list and answers empty
+        searcher = nzbsearch.NzbIndexerSearch()
+        searcher.indexers = [nzbsearch.Indexer("nn", "http://nn.example", "/api", "K")]
+        results, total_available, indexer_status = run_async(searcher.search(""))
+        assert results == []
+        assert total_available == 0
+        assert indexer_status == []
 
     def test_category_filter_and_fixed_limit_passed_through(self, httpserver: HTTPServer):
         seen = {}
@@ -457,12 +481,29 @@ class TestAtimtoCodec:
         assert atimto.Keystream().scramble(b"get_publickey") == first
 
 
+class _FakeSocket:
+    """Socket double: delivers the wire bytes in one piece, then EOF."""
+
+    def __init__(self, data: bytes):
+        self._data = data
+        self._pos = 0
+        self._timeout = None
+
+    def recv(self, count: int) -> bytes:
+        chunk = self._data[self._pos : self._pos + count]
+        self._pos += count
+        return chunk
+
+    def settimeout(self, timeout):
+        self._timeout = timeout
+
+    def gettimeout(self):
+        return self._timeout
+
+
 def _loaded_stream(wire: bytes) -> atimto.AtimtoStream:
     """A stream pre-loaded with wire bytes; any further read hits EOF."""
-    stream = atimto.AtimtoStream(None)
-    stream._in.extend(wire)
-    stream._recv_into_in = Mock(side_effect=ConnectionError("eof"))
-    return stream
+    return atimto.AtimtoStream(_FakeSocket(wire))
 
 
 def _gzip_member(payload: bytes) -> bytes:
@@ -475,10 +516,11 @@ class TestAtimtoStream:
         wire = struct.pack(">Hi", atimto.RESULT_ID, 3) + b"abc"
         assert _loaded_stream(wire).read_response() == (atimto.RESULT_ID, b"abc")
 
-    def test_read_response_gzip_frame_buffers_the_tail(self):
+    def test_read_response_gzip_frame_ignores_trailing_bytes(self):
+        # The server may hang up right after the answer; trailing bytes past
+        # the gzip member must not break parsing of the frame itself
         stream = _loaded_stream(_gzip_member(struct.pack(">Hi", 0, 4) + b"oops") + b"TAIL")
         assert stream.read_response() == (0, b"oops")
-        assert bytes(stream._in) == b"TAIL"  # stays buffered for the next response
 
     def test_read_response_rejects_implausible_length(self):
         # A foreign protocol (e.g. plain HTTP) must not block on a huge length
@@ -505,6 +547,29 @@ class TestAtimtoStream:
             _loaded_stream(lying).read_response()
 
 
+def _filegroup(filegroup_id: int, title: str, newsgroup: str, size: int = 1000) -> dict:
+    """A complete Filegroup record for the indexer tests."""
+    return {
+        "filegroup_id": filegroup_id,
+        "title": title,
+        "size": size,
+        "count_files": 1,
+        "last_date": datetime(2026, 12, 1, tzinfo=timezone.utc),
+        "newsgroup": newsgroup,
+        "is_index": False,
+        "is_nfo": False,
+        "thread_type": 1028,
+        "num_comments": 0,
+        "avg_rating": 0,
+        "flags": 0,
+    }
+
+
+def _never_binsearch(monkeypatch):
+    """Make any binsearch detour fail loudly."""
+    monkeypatch.setattr(atimto.requests, "get", lambda *args, **kwargs: pytest.fail("binsearch must not be queried"))
+
+
 class TestAtimtoIndexer:
     def test_host_parsing(self):
         indexer = atimto.AtimtoIndexer("x", "search.usenext.de:8443")
@@ -519,42 +584,57 @@ class TestAtimtoIndexer:
         assert indexer.host == atimto.DEFAULT_HOST
         assert indexer.port == atimto.DEFAULT_PORT
 
-    def test_rpc_search_success_still_falls_back_to_binsearch(self, monkeypatch):
-        # The RPC search response layout was never captured (no successful
-        # search answered on the wire yet), so even a successful RPC call
-        # must not block the working binsearch fallback
+    def test_rpc_search_returns_filegroups(self, monkeypatch):
+        # The RPC path is primary: filegroups become SearchResults with the
+        # filegroup id and media heuristics - no binsearch detour
         class OkClient:
-            def __init__(self, host, port):
+            def __init__(self, host, port=None, app_vers=""):
                 pass
 
-            def search(self, query):
-                return atimto.RESULT_ID, struct.pack(">i", 3)
+            def search_filegroups(self, query, category="", more_results=False, language="en-US", is_generated=False):
+                return False, [_filegroup(12345, "Ubuntu.24.04.Desktop.amd64.iso", "alt.binaries.linux.iso")]
 
             def close(self):
                 pass
 
         monkeypatch.setattr(atimto, "AtimtoClient", OkClient)
-
-        def fake_get(url, **kwargs):
-            response = Mock()
-            response.text = _data("nzbsearch_binsearch.html").decode("utf-8")
-            response.raise_for_status = lambda: None
-            return response
-
-        monkeypatch.setattr(atimto.requests, "get", fake_get)
+        _never_binsearch(monkeypatch)
 
         results, total = atimto.AtimtoIndexer("x", "search.usenext.de").search("ubuntu")
-        assert results
-        assert total == len(results)
-        assert results[0].url.startswith("https://binsearch.info/nzb?id=")
+        assert total == 1
+        first = results[0]
+        assert first.filegroup_id == 12345
+        assert first.kind == "atimto"
+        assert first.indexer == ""  # the fan-out stamps it, the indexer does not
+        assert first.media_type == "software"
+        assert first.url == ""
+        assert first.result_id == "12345"
+        assert first.age_ts > 0
+
+    def test_rpc_search_reports_the_cap(self, monkeypatch):
+        class CappedClient:
+            def __init__(self, host, port=None, app_vers=""):
+                pass
+
+            def search_filegroups(self, *args, **kwargs):
+                return True, []  # is_more: the server has more than it sent
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", CappedClient)
+        indexer = atimto.AtimtoIndexer("x")
+        results, total = indexer.search("ubuntu")
+        assert indexer.capped is True
+        assert results == [] and total is None
 
     def test_binsearch_fallback_when_rpc_rejects(self, monkeypatch):
         class RejectingClient:
-            def __init__(self, host, port):
+            def __init__(self, host, port=None, app_vers=""):
                 pass
 
-            def search(self, query):
-                return 0, b"4- Client is too old."
+            def search_filegroups(self, *args, **kwargs):
+                raise atimto.AtimtoError("4- Client is too old.")
 
             def close(self):
                 pass
@@ -572,7 +652,9 @@ class TestAtimtoIndexer:
 
         monkeypatch.setattr(atimto.requests, "get", fake_get)
 
-        results, total = atimto.AtimtoIndexer("x", "search.usenext.de").search("ubuntu")
+        indexer = atimto.AtimtoIndexer("x", "search.usenext.de")
+        results, total = indexer.search("ubuntu")
+        assert indexer.fallback is True
         assert "q=ubuntu" in seen["url"]
         assert results
         assert total == len(results)
@@ -580,10 +662,148 @@ class TestAtimtoIndexer:
         assert "ubuntu.bold.ttf" in first.title
         assert first.url == "https://binsearch.info/nzb?id=NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
         assert first.baselink == "binsearch.info"
-        assert first.size_str == "335.67KB"
+        assert first.size_str == "336 KB"  # normalized to SABnzbd's unit style
         assert first.category == "alt.binaries.cores"
         assert timedelta(days=6) < datetime.now(timezone.utc) - first.age < timedelta(days=8)
         assert first.details_url == "https://binsearch.info/details/NWZiNTYzNTAtMTY3Zi0zNGYxLWExNDEtZTYzMDExYzA1YzYz"
+
+    @pytest.mark.parametrize(
+        ("group", "title", "expected"),
+        [
+            ("alt.binaries.mp3", "Some.Album.2024", "audio"),
+            ("alt.binaries.tv", "Show.S01E02.720p", "video"),
+            ("alt.binaries.e-book", "A.Book.Title", "books"),
+            ("alt.binaries.xbox", "Game.NSP", "games"),
+            ("alt.binaries.pictures.celebrities", "Holiday.Set", "images"),
+            ("alt.binaries.pc.games", "Installer", "games"),  # games beats software
+            ("alt.binaries.soft.windows", "Tool.1.0", "software"),
+            ("alt.binaries.multimedia", "Whatever", "other"),  # unknown stays visible
+        ],
+    )
+    def test_media_type_heuristics(self, group, title, expected):
+        assert atimto.media_type_of(group, title) == expected
+
+    def test_erotic_flag(self):
+        assert atimto.is_erotic("alt.binaries.xxx", "Set") is True
+        assert atimto.is_erotic("alt.binaries.pictures", "Holiday") is False
+
+    def test_password_hints_from_nfo_and_comments(self, monkeypatch):
+        class HintClient:
+            def __init__(self, host, port=None, app_vers=""):
+                pass
+
+            def get_nfo(self, thread_id):
+                return True, b"Password: sekret123\r\nEnjoy!\r\n"
+
+            def get_comments(self, thread_id):
+                return [
+                    {"author": "a", "text": "pw = second456", "lang": "en", "rating": 0, "created": None},
+                    {"author": "b", "text": "Passt super, wirklich", "lang": "de", "rating": 0, "created": None},
+                ]
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", HintClient)
+        candidates = atimto.AtimtoIndexer("x").password_candidates(7)
+        # "Passt super" has no separator and must not yield a hint
+        assert [(c["password"], c["source"]) for c in candidates] == [
+            ("sekret123", "nfo"),
+            ("second456", "comment"),
+        ]
+
+    def test_build_nzb_filters_segmentless_files(self, monkeypatch):
+        class NzbClient:
+            def __init__(self, host, port=None, app_vers=""):
+                pass
+
+            def get_thread_files(self, thread_id):
+                filegroup = _filegroup(thread_id, "Release.Title", "alt.binaries.test")
+                articles = [
+                    {
+                        "file_id": 1,
+                        "subject": "a.bin",
+                        "author": "poster",
+                        "size": 50,
+                        "date": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                        "total_parts": 1,
+                        "message_id": "<m1@x>",
+                        "newsgroup": "alt.binaries.test",
+                        "thread_id": thread_id,
+                        "complete": True,
+                        "is_upload_file": True,
+                    },
+                    {
+                        "file_id": 2,
+                        "subject": "b.bin",
+                        "author": "poster",
+                        "size": 50,
+                        "date": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                        "total_parts": 0,
+                        "message_id": "",
+                        "newsgroup": "alt.binaries.test",
+                        "thread_id": thread_id,
+                        "complete": True,
+                        "is_upload_file": True,
+                    },
+                ]
+                return filegroup, articles
+
+            def get_parts_batch(self, file_ids):
+                # Only file 1 has segments; file 2 would stall the queue empty
+                assert file_ids == [1, 2]
+                return {1: [{"part_num": 1, "size": 50, "message_id": "<m1@x>"}]}
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", NzbClient)
+        nzb_content, nzb_filename = atimto.AtimtoIndexer("x").build_nzb(99)
+        assert nzb_filename == "Release.Title.nzb"
+        nzb = nzb_content.decode("utf-8")
+        assert nzb.count("<file ") == 1
+        assert 'subject="a.bin"' in nzb
+        assert "b.bin" not in nzb
+        assert "<segment bytes=\"50\" number=\"1\">m1@x</segment>" in nzb
+
+    def test_build_nzb_with_file_selection(self, monkeypatch):
+        # The detail area's file selection grabs only the chosen files
+        class SelectionClient:
+            def __init__(self, host, port=None, app_vers=""):
+                pass
+
+            def get_thread_files(self, thread_id):
+                filegroup = _filegroup(thread_id, "Package.Title", "alt.binaries.test")
+                articles = [
+                    {
+                        "file_id": file_id,
+                        "subject": name,
+                        "author": "poster",
+                        "size": 10,
+                        "date": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                        "total_parts": 1,
+                        "message_id": f"<m{file_id}@x>",
+                        "newsgroup": "alt.binaries.test",
+                        "thread_id": thread_id,
+                        "complete": True,
+                        "is_upload_file": True,
+                    }
+                    for file_id, name in [(1, "a.bin"), (2, "b.bin"), (3, "c.bin")]
+                ]
+                return filegroup, articles
+
+            def get_parts_batch(self, file_ids):
+                return {file_id: [{"part_num": 1, "size": 10, "message_id": f"<m{file_id}@x>"}] for file_id in file_ids}
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", SelectionClient)
+        nzb_content, _ = atimto.AtimtoIndexer("x").build_nzb(99, file_ids=[2, 3])
+        nzb = nzb_content.decode("utf-8")
+        assert nzb.count("<file ") == 2
+        assert "a.bin" not in nzb
+        assert 'subject="b.bin"' in nzb and 'subject="c.bin"' in nzb
 
     def test_parse_binsearch_rows_strips_cloudflare_email_markup(self):
         # Cloudflare rewrites e-mail addresses inside the subject link; the
@@ -606,9 +826,43 @@ class TestAtimtoIndexer:
     def test_garbage_age_is_unknown(self):
         assert atimto._parse_age_text("whenever") == nzbsearch.UNKNOWN_AGE
 
-    def test_empty_query_returns_nothing(self):
+    def test_empty_query_is_the_discover_search(self, monkeypatch):
+        # "Gerade beliebt" (concept A1): an empty query asks the server for
+        # its recent list instead of returning nothing
+        class DiscoverClient:
+            def __init__(self, host, port=None, app_vers=""):
+                pass
+
+            def search_filegroups(self, query):
+                assert query == ""
+                return False, [_filegroup(7, "Recent.Title", "alt.binaries.test")]
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", DiscoverClient)
         results, total = atimto.AtimtoIndexer("x").search("   ")
-        assert results == [] and total is None
+        assert total == 1
+        assert len(results) == 1
+        assert results[0].title == "Recent.Title"
+        assert results[0].kind == "atimto"
+
+    def test_empty_query_failure_has_no_fallback(self, monkeypatch):
+        # Discover has no binsearch equivalent: a failure raises, so the UI
+        # shows an error instead of an empty "successful" list
+        class BrokenClient:
+            def __init__(self, host, port=None, app_vers=""):
+                pass
+
+            def search_filegroups(self, query):
+                raise atimto.AtimtoError("down")
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(atimto, "AtimtoClient", BrokenClient)
+        with pytest.raises(atimto.AtimtoError):
+            atimto.AtimtoIndexer("x").search("")
 
 
 class TestAtimtoConfig:
@@ -653,3 +907,39 @@ class TestAtimtoConfig:
         )
         assert json.loads(response.body)["value"]["result"] is True
         assert tested == {"name": "at", "host": "search.usenext.de"}
+
+
+class TestSavedSearchesApi:
+    def test_saved_search_roundtrip(self):
+        # save -> seen -> delete, each answering with the full list
+        response = run_async(
+            api.api_handler(
+                QueryParams(
+                    {
+                        "mode": "nzbsearch",
+                        "name": "save",
+                        "title": "Linux",
+                        "query": "linux",
+                        "notify": "1",
+                        "output": "json",
+                    }
+                )
+            )
+        )
+        data = json.loads(response.body)["nzbsearch"]
+        assert len(data) == 1
+        assert data[0]["title"] == "Linux"
+        assert data[0]["query"] == "linux"
+        assert data[0]["notify"] is True
+
+        response = run_async(
+            api.api_handler(QueryParams({"mode": "nzbsearch", "name": "seen", "title": "Linux", "value": "1,2", "output": "json"}))
+        )
+        data = json.loads(response.body)["nzbsearch"]
+        assert data[0]["seen"] == ["1", "2"]
+        assert data[0]["last_check"] > 0
+
+        response = run_async(
+            api.api_handler(QueryParams({"mode": "nzbsearch", "name": "delete_saved", "title": "Linux", "output": "json"}))
+        )
+        assert json.loads(response.body)["nzbsearch"] == []

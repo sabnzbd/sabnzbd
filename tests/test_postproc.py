@@ -804,6 +804,7 @@ class TestProcessJobMissingArticles:
             pp_active=True,
         )
         nzo.check_availability_ratio = functools.partial(NzbObject.check_availability_ratio, nzo)
+        nzo.missing_parts = lambda limit=10: (bytes_missing, ["missing.part001.rar"])
         return nzo
 
     @staticmethod
@@ -865,6 +866,23 @@ class TestProcessJobMissingArticles:
         self._process_job(nzo)
         assert nzo.status == Status.FAILED
         assert nzo.fail_msg
+
+    def test_missing_parts_are_named_in_plain_language(self):
+        # Journey C "Teile-Realität": the failure message tells how many parts
+        # the servers no longer deliver and names a few of them
+        nzo = self._make_nzo(bytes_missing=1000, extrapars={})
+        self._process_job(nzo)
+        assert "1000 parts no longer delivered" in nzo.fail_msg
+        assert "retention/takedown" in nzo.fail_msg
+        assert "missing.part001.rar" in nzo.fail_msg
+
+    def test_completed_job_still_reports_what_retention_took(self):
+        # Par2 repaired the job, but the download stage record mentions it
+        nzo = self._make_nzo(bytes_missing=1000, extrapars={"test_job": []})
+        self._process_job(nzo)
+        assert nzo.status == Status.COMPLETED
+        reported = [call.args[1] for call in nzo.set_unpack_info.call_args_list if call.args[0] == "Download"]
+        assert any("parts no longer delivered" in msg for msg in reported)
 
     def test_single_missing_article_without_par2_is_failed(self):
         # MAX_BAD_ARTICLES does not apply, nothing else would detect the damage in a non-archive file

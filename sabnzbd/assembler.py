@@ -737,8 +737,10 @@ def check_encrypted_and_unwanted_files(nzo: NzbObject, filepath: str) -> tuple[b
                     and cfg.pause_on_pwrar()
                     and (zf.needs_password() or is_cloaked(nzo, filepath, zf.namelist()))
                 ):
-                    # Load all passwords
-                    passwords = get_all_passwords(nzo)
+                    # Load all passwords (without the learned ones: RAR3/4
+                    # accept anything at setpassword time, so the blind
+                    # check would "verify" a wrong keyring password)
+                    passwords = get_all_passwords(nzo, include_learned=False)
 
                     # Cloaked job?
                     if is_cloaked(nzo, filepath, zf.namelist()):

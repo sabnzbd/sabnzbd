@@ -37,6 +37,7 @@ from typing import Optional, Sequence, Any, Iterator
 import sabnzbd
 import sabnzbd.cfg
 from sabnzbd.constants import DB_HISTORY_NAME, STAGES, Status, PP_LOOKUP
+from sabnzbd.nzb.object import nzo_info_url_info
 from sabnzbd.bpsmeter import this_week, this_month
 from sabnzbd.decorators import synchronized
 from sabnzbd.encoding import ubtou, utob
@@ -802,7 +803,7 @@ def build_history_info(
         script_output = sqlite3.Binary(zlib.compress(utob(script_output)))
 
     download_time = nzo.nzo_info.get("download_time", 0)
-    url_info = nzo.nzo_info.get("details", "") or nzo.nzo_info.get("more_info", "")
+    url_info = nzo_info_url_info(nzo.nzo_info)
 
     # Get the dictionary containing the stages and their unpack process
     # Pack the dictionary up into a single string

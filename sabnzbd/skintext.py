@@ -305,11 +305,20 @@ SKIN_TEXT = {
         "Every enabled indexer is searched simultaneously and the results are combined. "
     ),
     "srch-enable": TT("Enable Indexer Search"),
+    "opt-search_check_rate": TT("Saved-Search Check Interval"),
+    "explain-search_check_rate": TT(
+        "Interval (in minutes, at least 15) at which saved searches with notifications are checked for new hits."
+    ),
     "srch-host": TT("Indexer URL"),
     "srch-apikey": TT("API Key"),
     "srch-kind": TT("Type"),
     "srch-kind-newznab": TT("Newznab"),
     "srch-kind-atimto": TT("Atimto (UseNeXT)"),
+    "srch-appvers": TT("Protocol version"),
+    "srch-appvers-explain": TT(
+        "Atimto only: the client protocol version sent to the server. "
+        "Leave empty for the default - change it when the server reports \"Client is too old\"."
+    ),
     "srch-testing": TT("Testing indexer..."),
     "srch-testFailed": TT("Test failed"),
     "button-test": TT("Test"),  #: Button to test an indexer connection
@@ -874,6 +883,74 @@ SKIN_TEXT = {
     "Glitter-nzbsearchResultsLimited": TT(
         "%s results available, only the 100 latest results for each indexer are shown."
     ),
+    # Glitter full-width search tab (File-First concept): search, chips, grab
+    "Glitter-searchTab": TT("Search"),
+    "Glitter-searchPlaceholder": TT("Search releases (e.g. ubuntu, S01E02)"),
+    "Glitter-searchTextFilter": TT("Text filter"),
+    "Glitter-searchTextFilterHint": TT("Words to require, -word to exclude"),
+    "Glitter-searchMoreFilters": TT("More filters"),
+    "Glitter-searchMinSize": TT("Min size (MB)"),
+    "Glitter-searchMaxAge": TT("Max age (days)"),
+    "Glitter-searchHideErotic": TT("Hide erotic"),
+    "Glitter-searchFilterStatus": TT("Showing %s of %s (filters active)"),
+    "Glitter-searchShowAll": TT("Show all"),
+    "Glitter-searchEroticHidden": TT("%s hidden"),
+    "Glitter-searchShow": TT("show"),
+    "Glitter-searchGrab": TT("Grab"),
+    "Glitter-searchGrabbing": TT("Preparing ..."),
+    "Glitter-searchInQueue": TT("In queue"),
+    "Glitter-searchUndo": TT("Undo"),
+    "Glitter-searchRetry": TT("Failed - try again"),
+    "Glitter-searchAlready": TT("Already grabbed"),
+    "Glitter-searchAlreadyHistory": TT("Grabbed before"),
+    "Glitter-searchCapped": TT("Only the first 400 results - please refine the search term."),
+    "Glitter-searchZeroHits": TT(
+        "No results. Reset the filters, use fewer words, or try again - and check the indexer status above."
+    ),
+    "Glitter-searchIndexerFailed": TT("%s failed: %s"),
+    "Glitter-searchFallbackActive": TT("Atimto unreachable - fallback search active (binsearch.info)."),
+    "Glitter-searchDetailFiles": TT("Files"),
+    "Glitter-searchDetailNfo": TT("NFO"),
+    "Glitter-searchDetailComments": TT("Comments"),
+    "Glitter-searchDetailSimilar": TT("Similar releases"),
+    "Glitter-searchDetailNoComments": TT("No comments available"),
+    "Glitter-searchDetailNoSimilar": TT("No similar releases found"),
+    "Glitter-searchDetailFilesCount": TT("%s files"),
+    "Glitter-searchFilesSelected": TT("%s of %s selected"),
+    "Glitter-searchNoRepair": TT("Single files selected - no PAR2 repair possible for this selection."),
+    "Glitter-searchGrabWithPassword": TT("Grab with password"),
+    "Glitter-searchSavedPasswords": TT("Saved passwords"),
+    "Glitter-searchNoSavedPasswords": TT(
+        "No saved passwords yet. Verified passwords end up here automatically after a successful unpack."
+    ),
+    "Glitter-searchDelete": TT("Delete"),
+    "Glitter-searchSpaceWarning": TT(
+        "This release (%s) is larger than the free space (%s) - free up space before grabbing."
+    ),
+    "Glitter-searchOpenDetail": TT("Show details"),
+    "Glitter-searchCloseDetail": TT("Close"),
+    "Glitter-media-video": TT("Video"),
+    "Glitter-media-audio": TT("Audio"),
+    "Glitter-media-books": TT("Books"),
+    "Glitter-media-images": TT("Images"),
+    "Glitter-media-games": TT("Games"),
+    "Glitter-media-software": TT("Software"),
+    "Glitter-media-other": TT("Other"),
+    # File-First concept v2.2: discover, German-first, saved searches (journey H)
+    "Glitter-searchCurrentlyPopular": TT("Currently popular"),
+    "Glitter-searchGermanFirst": TT("German first"),
+    "Glitter-searchSavedSearches": TT("Saved searches"),
+    "Glitter-searchSaveSearch": TT("Save search"),
+    "Glitter-searchSearchTitle": TT("Title"),
+    "Glitter-searchNotifyHits": TT("Notify on new hits"),
+    "Glitter-searchRename": TT("Rename"),
+    "Glitter-searchNotifyMe": TT("Notify me when something appears"),
+    "Glitter-searchProbe": TT("Load sample"),
+    "Glitter-searchAlternatives": TT("Search alternatives"),
+    "Glitter-searchCompleteIsIndexClaim": TT(
+        "\"Complete\" is what the index posted - real availability shows as health % after the download."
+    ),
+    "Glitter-searchFilterFiles": TT("Filter files"),
     "Glitter-multiOperations": TT("Multi-Operations"),
     "Glitter-multiSelect": TT("Hold shift key to select a range"),
     "Glitter-selectJob": TT("Select job"),

@@ -1930,11 +1930,21 @@ def config_nzbsearch_index(request: Request):
         indexer["baselink"] = get_base_url(indexer["host"])
     conf["indexers"] = indexers
     conf["enable_nzbsearch"] = cfg.enable_nzbsearch()
+    conf["search_check_rate"] = cfg.search_check_rate()
 
     return template_filtered_response(
         file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_nzbsearch.tmpl"),
         search_list=conf,
     )
+
+
+@secured_expose(route="/config/nzbsearch/save_search_rate", check_configlock=True, methods=["POST"])
+def config_nzbsearch_save_search_rate(request: Request):
+    """Save the saved-search check interval (journey H)"""
+    cfg.search_check_rate.set(request_params(request).get("search_check_rate"))
+    config.save_config()
+    sabnzbd.Scheduler.restart()
+    return base_redirect_response(_NZBSEARCH_ROOT)
 
 
 @secured_expose(route="/config/nzbsearch/add_indexer", check_configlock=True, methods=["POST"])
@@ -2083,6 +2093,7 @@ NOTIFY_OPTIONS = {
         "ncenter_prio_queue_done",
         "ncenter_prio_other",
         "ncenter_prio_new_login",
+        "ncenter_prio_newhits",
     ),
     "acenter": (
         "acenter_enable",
@@ -2100,6 +2111,7 @@ NOTIFY_OPTIONS = {
         "acenter_prio_queue_done",
         "acenter_prio_other",
         "acenter_prio_new_login",
+        "acenter_prio_newhits",
     ),
     "ntfosd": (
         "ntfosd_enable",
@@ -2117,6 +2129,7 @@ NOTIFY_OPTIONS = {
         "ntfosd_prio_queue_done",
         "ntfosd_prio_other",
         "ntfosd_prio_new_login",
+        "ntfosd_prio_newhits",
     ),
     "prowl": (
         "prowl_enable",
@@ -2135,6 +2148,7 @@ NOTIFY_OPTIONS = {
         "prowl_prio_queue_done",
         "prowl_prio_other",
         "prowl_prio_new_login",
+        "prowl_prio_newhits",
     ),
     "pushover": (
         "pushover_enable",
@@ -2155,6 +2169,7 @@ NOTIFY_OPTIONS = {
         "pushover_prio_queue_done",
         "pushover_prio_other",
         "pushover_prio_new_login",
+        "pushover_prio_newhits",
         "pushover_emergency_retry",
         "pushover_emergency_expire",
     ),
@@ -2176,6 +2191,7 @@ NOTIFY_OPTIONS = {
         "pushbullet_prio_queue_done",
         "pushbullet_prio_other",
         "pushbullet_prio_new_login",
+        "pushbullet_prio_newhits",
     ),
     "apprise": (
         "apprise_enable",
@@ -2207,6 +2223,8 @@ NOTIFY_OPTIONS = {
         "apprise_target_other_enable",
         "apprise_target_new_login",
         "apprise_target_new_login_enable",
+        "apprise_target_newhits",
+        "apprise_target_newhits_enable",
     ),
     "nscript": (
         "nscript_enable",
@@ -2226,6 +2244,7 @@ NOTIFY_OPTIONS = {
         "nscript_prio_queue_done",
         "nscript_prio_other",
         "nscript_prio_new_login",
+        "nscript_prio_newhits",
     ),
 }
 

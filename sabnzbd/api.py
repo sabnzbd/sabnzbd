@@ -26,6 +26,7 @@ import logging
 import re
 import gc
 import socket
+import tempfile
 import time
 import getpass
 import json
@@ -97,6 +98,7 @@ from sabnzbd.encoding import xml_name, utob
 from sabnzbd.getipaddress import local_ipv4, public_ipv4, public_ipv6, dnslookup, active_socks5_proxy
 from sabnzbd.lang import is_rtl
 from sabnzbd.nzb import NzbObject, TryList
+from sabnzbd.nzb.object import nzo_info_url_info
 from sabnzbd.newswrapper import NewsWrapper, NNTPPermanentError
 import sabnzbd.emailer
 import sabnzbd.sorting
@@ -960,7 +962,7 @@ async def _api_nzbsearch(name: str, kwargs: QueryParams) -> Response:
     Params: search, cat"""
     query = kwargs.get("search", "").strip()
     searcher = sabnzbd.nzbsearch.NzbIndexerSearch()
-    results, total_available = await searcher.search(
+    results, total_available, indexer_status = await searcher.search(
         query,
         category_ids=clean_comma_separated_list(kwargs.get("cat")),
     )
@@ -976,6 +978,7 @@ async def _api_nzbsearch(name: str, kwargs: QueryParams) -> Response:
         ],
         "total": len(results),
         "total_available": total_available,
+        "indexer_status": indexer_status,
     }
     return report(kwargs, keyword="nzbsearch", data=data)
 
@@ -988,6 +991,226 @@ async def _api_nzbsearch_caps(name: str, kwargs: QueryParams) -> Response:
         "indexers": config.get_ordered_indexers(),
     }
     return report(kwargs, keyword="nzbsearch", data=data)
+
+
+def _nzbsearch_atimto_indexer():
+    """The first enabled Atimto indexer, or None.
+
+    Grab, detail and similar all need one; the search itself already fans
+    out across every indexer, so only these targeted calls pick one.
+    """
+    for conf in config.get_indexers().values():
+        if conf.enable() and conf.kind() == "atimto":
+            return sabnzbd.nzbsearch.indexer_from_config(conf)
+    return None
+
+
+async def _api_nzbsearch_grab(name: str, kwargs: QueryParams) -> Response:
+    """API: grab a search result into the queue (concept B3).
+
+    Atimto rows (``filegroup``) get an NZB built server-side
+    (thread_files + msgid_batch) and are queued; Newznab rows (``url``)
+    go through the urlgrabber, exactly like mode=addurl - so the apikey
+    never reaches the browser. Extra params: query (the Atimto search
+    text, stored with the job) and password; the standard add parameters
+    (pp, script, cat, priority, nzbname) apply to both.
+    """
+    pp = kwargs.get("pp")
+    script = kwargs.get("script")
+    cat = kwargs.get("cat")
+    priority = kwargs.get("priority")
+    nzbname = kwargs.get("nzbname", "")
+    password = kwargs.get("password", "")
+
+    filegroup = int_conv(kwargs.get("filegroup"))
+    url = (kwargs.get("url") or "").strip()
+    raw_files = kwargs.get("files")
+    if raw_files is None:
+        selected_files = None
+    else:
+        selected_files = [int_conv(item) for item in clean_comma_separated_list(raw_files) if int_conv(item)]
+        if not selected_files:
+            # An explicit but empty selection is a client bug: grabbing
+            # "everything" instead would silently turn a probe into GBs.
+            return report(kwargs, error=T("The files parameter selected no known file."))
+
+    if filegroup:
+        indexer = _nzbsearch_atimto_indexer()
+        if indexer is None:
+            return report(kwargs, error=T("No Atimto indexer is enabled."))
+        try:
+            nzb_content, nzb_filename = await run_in_threadpool(indexer.build_nzb, filegroup, selected_files)
+        except Exception as error:
+            logging.warning("Atimto grab of filegroup %s failed: %s", filegroup, error)
+            return report(kwargs, error=str(error))
+        if not nzbname:
+            # The built NZB carries the release title in its header comment;
+            # use it instead of the random temp-file name.
+            title_match = re.search(r"<!-- Atimto thread \d+: (.*) -->", nzb_content[:500])
+            nzbname = title_match.group(1).strip() if title_match else ""
+        fd, nzb_path = tempfile.mkstemp(suffix=".nzb", prefix="sabnzbd-atimto-")
+        try:
+            with os.fdopen(fd, "wb") as nzb_file:
+                nzb_file.write(nzb_content)
+        except OSError:
+            os.remove(nzb_path)
+            return report(kwargs, error=T("Cannot create a temp file for the NZB."))
+        nzo_info = {"atimto_filegroup_id": filegroup, "atimto_query": kwargs.get("query", "")}
+        if password:
+            nzo_info["password"] = password
+        try:
+            res, nzo_ids = await run_in_threadpool(
+                sabnzbd.nzbparser.add_nzbfile,
+                nzb_path,
+                pp=pp,
+                script=script,
+                cat=cat,
+                priority=priority,
+                nzbname=nzbname or nzb_filename.removesuffix(".nzb"),
+                nzo_info=nzo_info,
+                url=url or None,
+                keep=False,
+                password=password or None,
+            )
+        except Exception as error:
+            logging.warning("add_nzbfile of the Atimto grab failed: %s", error)
+            res, nzo_ids = AddNzbFileResult.ERROR, []
+        if res is not AddNzbFileResult.OK and os.path.exists(nzb_path):
+            os.remove(nzb_path)  # keep=False only cleans up on success
+        return report(kwargs, keyword="", data={"status": res is AddNzbFileResult.OK, "nzo_ids": nzo_ids})
+
+    if url:
+        res, nzo_ids = sabnzbd.urlgrabber.add_url(url, pp, script, cat, priority, nzbname, password)
+        return report(kwargs, keyword="", data={"status": res is AddNzbFileResult.OK, "nzo_ids": nzo_ids})
+
+    return report(kwargs, _MSG_NO_VALUE)
+
+
+async def _api_nzbsearch_detail(name: str, kwargs: QueryParams) -> Response:
+    """API: release detail for the detail area (file list, NFO, comments).
+
+    Params: filegroup; hints=1 adds the password candidates found in the
+    release's NFO and comments (concept E3).
+    """
+    filegroup = int_conv(kwargs.get("filegroup") or name)
+    indexer = _nzbsearch_atimto_indexer()
+    if not filegroup:
+        return report(kwargs, _MSG_NO_VALUE)
+    if indexer is None:
+        return report(kwargs, error=T("No Atimto indexer is enabled."))
+    try:
+        data = await run_in_threadpool(indexer.detail, filegroup)
+        if kwargs.get("hints"):
+            # The NFO and comments are already in ``data`` - extracting the
+            # hints from them saves two RPC round trips per detail click.
+            data["password_hints"] = indexer.hints_from_detail(data)
+    except Exception as error:
+        logging.warning("Atimto detail of filegroup %s failed: %s", filegroup, error)
+        return report(kwargs, error=str(error))
+    return report(kwargs, keyword="nzbsearch", data=data)
+
+
+async def _api_nzbsearch_similar(name: str, kwargs: QueryParams) -> Response:
+    """API: similar releases (loaded lazily when the detail area opens)."""
+    filegroup = int_conv(kwargs.get("filegroup") or name)
+    indexer = _nzbsearch_atimto_indexer()
+    if not filegroup:
+        return report(kwargs, _MSG_NO_VALUE)
+    if indexer is None:
+        return report(kwargs, error=T("No Atimto indexer is enabled."))
+    try:
+        data = await run_in_threadpool(indexer.similar, filegroup)
+    except Exception as error:
+        logging.warning("Atimto similar of filegroup %s failed: %s", filegroup, error)
+        return report(kwargs, error=str(error))
+    return report(kwargs, keyword="nzbsearch", data=data)
+
+
+def _api_nzbsearch_grabbed(name: str, kwargs: QueryParams) -> Response:
+    """API: which Atimto releases are already grabbed ("Schon geladen am ...").
+
+    Queue and post-processing carry the filegroup id in nzo_info; history
+    carries it inside url_info as compact JSON (no DB migration).
+    """
+    queued = [filegroup_id for filegroup_id, _nzo in sabnzbd.NzbQueue.atimto_jobs()]
+    history = []
+    with sabnzbd.db_pool.connection() as history_db:
+        if history_db.execute("SELECT url_info FROM history WHERE url_info LIKE ? ORDER BY completed DESC", ("%atimto_gid%",)):
+            for row in history_db.cursor:
+                try:
+                    info = json.loads(row["url_info"])
+                except ValueError:
+                    continue
+                if isinstance(info, dict) and info.get("atimto_gid"):
+                    history.append(info["atimto_gid"])
+    return report(kwargs, keyword="nzbsearch", data={"queued": queued, "history": history})
+
+
+def _api_nzbsearch_passwords(name: str, kwargs: QueryParams) -> Response:
+    """API: the saved (verified) passwords, most recently used first.
+
+    ``delete=<password>`` removes one entry; the UI manages the single list
+    from keyring + legacy password file (concept E4).
+    """
+    from sabnzbd.keyring import KEYRING, saved_passwords
+
+    if delete := kwargs.get("delete"):
+        KEYRING.delete(delete)
+    return report(kwargs, keyword="nzbsearch", data=saved_passwords())
+
+
+def _nzbsearch_saved_response(kwargs: QueryParams) -> Response:
+    """Every saved-search call answers with the full list, so the UI never
+    has to refetch separately (journey H)."""
+    from sabnzbd.savedsearches import SAVED_SEARCHES
+
+    return report(kwargs, keyword="nzbsearch", data=SAVED_SEARCHES.entries())
+
+
+def _api_nzbsearch_saved_list(name: str, kwargs: QueryParams) -> Response:
+    """API: list the saved searches."""
+    return _nzbsearch_saved_response(kwargs)
+
+
+def _api_nzbsearch_save(name: str, kwargs: QueryParams) -> Response:
+    """API: save (or replace - titles are unique) one saved search."""
+    from sabnzbd.savedsearches import SAVED_SEARCHES
+
+    SAVED_SEARCHES.save(
+        kwargs.get("title", ""),
+        kwargs.get("query", ""),
+        media=kwargs.get("media", ""),
+        min_size=kwargs.get("min_size", ""),
+        max_age=kwargs.get("max_age", ""),
+        hide_erotic=kwargs.get("hide_erotic", "1") != "0",
+        notify=kwargs.get("notify", "0") == "1",
+    )
+    return _nzbsearch_saved_response(kwargs)
+
+
+def _api_nzbsearch_delete_saved(name: str, kwargs: QueryParams) -> Response:
+    """API: delete one saved search by title."""
+    from sabnzbd.savedsearches import SAVED_SEARCHES
+
+    SAVED_SEARCHES.delete(kwargs.get("title", ""))
+    return _nzbsearch_saved_response(kwargs)
+
+
+def _api_nzbsearch_rename_saved(name: str, kwargs: QueryParams) -> Response:
+    """API: rename one saved search (title + new_title)."""
+    from sabnzbd.savedsearches import SAVED_SEARCHES
+
+    SAVED_SEARCHES.rename(kwargs.get("title", ""), kwargs.get("new_title", ""))
+    return _nzbsearch_saved_response(kwargs)
+
+
+def _api_nzbsearch_seen(name: str, kwargs: QueryParams) -> Response:
+    """API: record the filegroup ids the user has seen; restarts the
+    new-hits counter from what the user actually saw (concept H)."""
+    from sabnzbd.savedsearches import SAVED_SEARCHES
+
+    SAVED_SEARCHES.mark_seen(kwargs.get("title", ""), clean_comma_separated_list(kwargs.get("value", "")))
+    return _nzbsearch_saved_response(kwargs)
 
 
 def _api_retry_all(name: str, kwargs: QueryParams) -> Response:
@@ -1157,10 +1380,13 @@ def _api_config_test_indexer(value: str, kwargs: QueryParams) -> Response:
     if "*" in api_key and not api_key.strip("*"):
         api_key = conf.api_key() if conf else ""
     api_path = conf.api_path() if conf else "/api"
+    app_vers = kwargs.get("app_vers")
+    if app_vers is None:
+        app_vers = conf.app_vers() if conf else ""
     if not host:
         return report(kwargs, data={"result": False, "message": T("Indexer URL is not set.")})
     try:
-        sabnzbd.nzbsearch.indexer_from_values(indexer_name, kind, host, api_path, api_key).test()
+        sabnzbd.nzbsearch.indexer_from_values(indexer_name, kind, host, api_path, api_key, app_vers).test()
         return report(kwargs, data={"result": True, "message": T("Connected")})
     except sabnzbd.nzbsearch.IndexerError as error:
         return report(kwargs, data={"result": False, "message": str(error)})
@@ -1258,6 +1484,16 @@ _api_table: ApiHandlerTable = {
     # mode=nzbsearch
     ("nzbsearch", ""): ApiEntry(_api_nzbsearch, 3),  # Level 3: results carry the indexer's apikey
     ("nzbsearch", "caps"): ApiEntry(_api_nzbsearch_caps, 2),
+    ("nzbsearch", "grab"): ApiEntry(_api_nzbsearch_grab, 2),
+    ("nzbsearch", "detail"): ApiEntry(_api_nzbsearch_detail, 2),
+    ("nzbsearch", "similar"): ApiEntry(_api_nzbsearch_similar, 2),
+    ("nzbsearch", "grabbed"): ApiEntry(_api_nzbsearch_grabbed, 2),
+    ("nzbsearch", "passwords"): ApiEntry(_api_nzbsearch_passwords, 3),  # passwords: protect
+    ("nzbsearch", "saved"): ApiEntry(_api_nzbsearch_saved_list, 2),
+    ("nzbsearch", "save"): ApiEntry(_api_nzbsearch_save, 2),
+    ("nzbsearch", "delete_saved"): ApiEntry(_api_nzbsearch_delete_saved, 2),
+    ("nzbsearch", "rename_saved"): ApiEntry(_api_nzbsearch_rename_saved, 2),
+    ("nzbsearch", "seen"): ApiEntry(_api_nzbsearch_seen, 2),
     ("browse", ""): ApiEntry(_api_browse, 3),
     ("retry_all", ""): ApiEntry(_api_retry_all, 2),
     ("reset_quota", ""): ApiEntry(_api_reset_quota, 3),
@@ -2219,7 +2455,7 @@ def add_active_history(postproc_queue: list[NzbObject], items: list[dict[str, An
             "stage_log": [],
             "downloaded": nzo.bytes_downloaded,
             "fail_message": nzo.fail_msg,
-            "url_info": nzo.nzo_info.get("details", "") or nzo.nzo_info.get("more_info", ""),
+            "url_info": nzo_info_url_info(nzo.nzo_info),
             "bytes": nzo.bytes_downloaded,
             "size": to_units(nzo.bytes_downloaded, "B"),
             "duplicate_key": nzo.duplicate_key,
