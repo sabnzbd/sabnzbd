@@ -220,19 +220,26 @@ class AtimtoStream:
         The server sends that envelope either plain or wrapped in a single
         gzip member (depending on the call's compression flag, and apparently
         also on the protocol version); detect it from the wire. Whatever
-        follows the member stays buffered for the next response.
+        follows the member stays buffered for the next response. The
+        decompressed output is capped at ``MAX_RESPONSE_SIZE``.
         """
         try:
             if self._peek(2) == b"\x1f\x8b":
                 decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
                 plain = bytearray()
                 while not decompressor.eof:
-                    if not self._in:
+                    pending = bytes(self._in) or decompressor.unconsumed_tail
+                    if not pending:
                         self._recv_into_in()
-                    plain += decompressor.decompress(bytes(self._in))
+                        pending = bytes(self._in)
                     self._in.clear()
+                    plain += decompressor.decompress(pending, MAX_RESPONSE_SIZE + 8)
                     if decompressor.unused_data:
                         self._in.extend(decompressor.unused_data)
+                    if len(plain) >= 6:
+                        declared = struct.unpack(">i", plain[2:6])[0]
+                        if declared > MAX_RESPONSE_SIZE or len(plain) > declared + 6:
+                            raise AtimtoError(f"Implausible Atimto response length {declared}")
                 head = bytes(plain[:6])
                 body = bytes(plain[6:])
             else:
@@ -242,6 +249,8 @@ class AtimtoStream:
                     raise AtimtoError(f"Implausible Atimto response length {length}")
                 body = self._take(length) if length > 0 else b""
             response_id, length = struct.unpack(">Hi", head)
+            if not 0 <= length <= MAX_RESPONSE_SIZE:
+                raise AtimtoError(f"Implausible Atimto response length {length}")
             if len(body) < length:
                 raise AtimtoError("Truncated Atimto response")
         except (zlib.error, struct.error) as error:
@@ -400,13 +409,15 @@ class AtimtoIndexer:
     # ------------------------------------------------------------------ #
     def test(self):
         """Verify that the Atimto RPC endpoint answers the protocol handshake."""
-        client = AtimtoClient(self.host, self.port)
+        client = None
         try:
+            client = AtimtoClient(self.host, self.port)
             public_key = client.get_public_key()
         except (OSError, AtimtoError) as error:
             raise IndexerError(f"Cannot reach Atimto server {self.host}: {error}") from error
         finally:
-            client.close()
+            if client is not None:
+                client.close()
         if not public_key.startswith("-----BEGIN"):
             raise IndexerError(f"Atimto server {self.host} returned no public key")
         return True
