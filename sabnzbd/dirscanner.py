@@ -270,7 +270,7 @@ class DirScanner(threading.Thread):
         loop = asyncio.get_event_loop()
 
         # Get all tasks except for this one
-        tasks = filter(lambda task: task is not asyncio.current_task(), asyncio.all_tasks())
+        tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
 
         # Cancel them all
         for task in tasks:
