@@ -19,22 +19,26 @@
 tests.test_misc - Testing functions in misc.py
 """
 
+import builtins
 import datetime
 import functools
+import logging
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import wave
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from functools import cached_property
 from random import randint, sample
+from typing import Optional
 from unittest import mock
 
 import pytest
 import rarfile
+import socks
 
-import sabnzbd
-import sabnzbd.cfg
 from sabnzbd import lang, misc, newsunpack, cfg
 from sabnzbd.config import ConfigCat, get_sorters, save_config
 from sabnzbd.constants import (
@@ -48,6 +52,19 @@ from sabnzbd.misc import SABRarFile
 from tests.testhelper import SAB_BASE_DIR
 
 
+@pytest.fixture
+def reset_language(compiled_language_files, monkeypatch):
+    """Provide a compiled-translations environment for a test and guarantee the global
+    translation state is restored on teardown"""
+    monkeypatch.setattr(lang, "_DOMAIN", lang._DOMAIN)
+    monkeypatch.setattr(lang, "_LOCALEDIR", lang._LOCALEDIR)
+    monkeypatch.setitem(builtins.__dict__, "T", builtins.__dict__.get("T"))
+    monkeypatch.setitem(builtins.__dict__, "TT", builtins.__dict__.get("TT"))
+    yield compiled_language_files
+    # Reset to the default (English) translators regardless of what the test selected
+    lang.set_language()
+
+
 class TestMisc:
     @staticmethod
     def assertTime(offset, age):
@@ -59,8 +76,8 @@ class TestMisc:
         assert "%H:%M" == misc.time_format("%H:%M")
 
     @pytest.mark.config({"ampm": True})
-    def test_timeformatampm(self):
-        misc.HAVE_AMPM = True
+    def test_timeformatampm(self, monkeypatch):
+        monkeypatch.setattr(misc, "HAVE_AMPM", True)
         assert "%I:%M:%S %p" == misc.time_format("%H:%M:%S")
         assert "%I:%M %p" == misc.time_format("%H:%M")
 
@@ -262,6 +279,17 @@ class TestMisc:
         assert ("[::1]", 1234) == misc.split_host("[::1]:1234")
         assert ("[2001:db8::8080]", None) == misc.split_host("[2001:db8::8080]")
 
+    def test_get_base_url(self):
+        assert "example.com" == misc.get_base_url("api.example.com")
+        assert "example.co.uk" == misc.get_base_url("https://api.example.co.uk")
+        assert "localhost" == misc.get_base_url("localhost")
+        # Malformed input never raises, just yields ""
+        assert "" == misc.get_base_url("[]")
+        assert "" == misc.get_base_url("[bad]")
+        assert "" == misc.get_base_url("a[b]c")
+        # A scheme with no netloc doesn't invent a hostname out of the scheme itself
+        assert "" == misc.get_base_url("http://")
+
     @pytest.mark.config({"cleanup_list": [".exe", ".nzb"]})
     def test_on_cleanup_list(self):
         assert misc.on_cleanup_list("test.exe")
@@ -337,12 +365,8 @@ class TestMisc:
         assert "1 day 59 seconds" == misc.format_time_string(86400 + 59)
         assert "2 days 2 hours 2 seconds" == misc.format_time_string(2 * 86400 + 2 * 60 * 60 + 2)
 
-    def test_format_time_string_locale(self):
-        # Have to set the languages, if it was compiled
-        locale_dir = os.path.join(SAB_BASE_DIR, "..", sabnzbd.constants.DEF_LANGUAGE)
-        if not os.path.exists(locale_dir):
-            pytest.mark.skip("No language files compiled")
-
+    def test_format_time_string_locale(self, reset_language):
+        locale_dir = reset_language
         lang.set_locale_info("SABnzbd", locale_dir)
         lang.set_language("de")
         assert "1 Sekunde" == misc.format_time_string(1)
@@ -351,8 +375,6 @@ class TestMisc:
         assert "1 Stunde 1 Minuten 1 Sekunde" == misc.format_time_string(60 * 60 + 60 + 1)
         assert "1 Tag 59 Sekunden" == misc.format_time_string(86400 + 59)
         assert "2 Tage 2 Stunden 2 Sekunden" == misc.format_time_string(2 * 86400 + 2 * 60 * 60 + 2)
-        # Reset language
-        lang.set_language()
 
     def test_format_time_left(self):
         assert "0:00:00" == misc.format_time_left(0)
@@ -544,6 +566,60 @@ class TestMisc:
         assert misc.is_sample(os.path.join(tmp_path, "regular-movie.mkv")) is False
 
     @pytest.mark.parametrize(
+        "name, ext",
+        [
+            ("Show.S01E01.proof", ".rar"),
+            ("Movie.2023.sample", ".zip"),
+            ("Release-sample", ".nzb"),
+            ("Release-proof", ".gz"),
+        ],
+    )
+    def test_is_sample_archive_or_nzb_skips_media_check(self, name, ext, tmp_path, monkeypatch):
+        """Archive and NZB files must be classified by name only; get_media_duration
+        must never be called for them (fixes AttributeError on proof rarsets, #3641).
+        We create the file on disk so that os.path.isfile() returns True, which would
+        otherwise trigger the media-duration path without the fix."""
+        path = os.path.join(tmp_path, name + ext)
+        with open(path, "wb") as fp:
+            fp.write(b"\x00" * 16)
+        called = []
+        monkeypatch.setattr(misc, "get_media_duration", lambda _: called.append(True) or None)
+        result = misc.is_sample(path)
+        assert result is True
+        assert not called, "get_media_duration should not be called for archive/NZB files"
+
+    def test_get_media_duration_metadata_none(self, tmp_path, monkeypatch):
+        """extractMetadata returning None must not raise AttributeError; the function
+        must return None gracefully and must NOT fall into the exception-handler path
+        (fixes #3641). Without the fix, None.get() raises AttributeError which is
+        caught by the broad except, leaving a 'Failed to read media duration' debug
+        log. With the fix the walrus short-circuits cleanly and no exception occurs."""
+        dummy = os.path.join(tmp_path, "proof.bin")
+        with open(dummy, "wb") as fp:
+            fp.write(b"\x00" * 16)
+
+        import hachoir.parser as _hp
+        import hachoir.metadata as _hm
+
+        fake_parser = mock.MagicMock()
+        fake_parser.__enter__ = lambda s: s
+        fake_parser.__exit__ = mock.MagicMock(return_value=False)
+        monkeypatch.setattr(_hp, "createParser", lambda _: fake_parser)
+        monkeypatch.setattr(_hm, "extractMetadata", lambda _: None)
+
+        # The function must return None without entering the except-handler path.
+        # Verify by ensuring the "Failed to read media duration" debug message is
+        # never emitted (it is only reached when an exception is caught).
+        with mock.patch.object(misc.logging, "debug") as mock_debug:
+            result = misc.get_media_duration(dummy)
+
+        assert result is None
+        failure_calls = [c for c in mock_debug.call_args_list if "Failed to read" in str(c)]
+        assert (
+            not failure_calls
+        ), "AttributeError was raised (extractMetadata returned None but .get() was called on it)"
+
+    @pytest.mark.parametrize(
         "test_input, expected_output",
         [
             (["cmd1", 9, "cmd3"], '"cmd1" "9" "cmd3"'),  # sending all commands as valid string
@@ -729,6 +805,17 @@ class TestMisc:
             ("::ffff:192.168.1.100", True),
             ("::ffff:1.1.1.1", False),
             ("::ffff:127.0.0.1", False),
+            ("100.64.0.1", False),  # Shared address space (CGNAT), not a local network
+            # ipaddress.is_private covers all of these, but none is a local network:
+            ("2002::1", False),  # 6to4, globally routable
+            ("2001::1", False),  # Teredo
+            ("203.0.113.5", False),  # TEST-NET-3
+            ("192.0.2.5", False),  # TEST-NET-1
+            ("198.51.100.5", False),  # TEST-NET-2
+            ("198.18.0.5", False),  # Benchmarking
+            ("240.0.0.1", False),  # Reserved
+            ("0.1.2.3", False),  # "This network"
+            ("2001:db8::1", False),  # Documentation
         ],
     )
     def test_is_lan_addr(self, value, result):
@@ -832,7 +919,8 @@ class TestMisc:
             ("108.1.2.3", "10", False),  # This used to be allowed with the bad setting!
             ("108.1.2.3", "10.", False),
             ("192.168.43.21", "192.168.0.0/16", True),
-            ("192.168.43.21", "192.168.0.0/255.255.255.0", True),
+            ("192.168.43.21", "192.168.43.0/255.255.255.0", True),  # Netmask form of /24
+            ("192.168.43.21", "192.168.0.0/255.255.255.0", False),  # Netmask form of a /24 that excludes it
             ("::ffff:192.168.43.21", "192.168.43.0/24", True),  # IPv4-mapped IPv6 ("dual-stack") notation
             ("::FFff:192.168.43.21", "192.168.43.0/24", True),
             ("::ffff:192.168.12.34", "192.168.43.0/24", False),
@@ -863,7 +951,74 @@ class TestMisc:
         ],
     )
     def test_ip_in_subnet(self, ip, subnet, result):
-        misc.ip_in_subnet(ip, subnet) is result
+        assert misc.ip_in_subnet(ip, subnet) is result
+
+    @pytest.mark.parametrize(
+        "ranges, result",
+        [
+            # Nothing configured means the whole private address space
+            ([], misc.LAN_RANGES),
+            (None, misc.LAN_RANGES),
+            # Narrower than a private range, so the narrower one is the overlap
+            (["192.168.1.0/24"], ["192.168.1.0/24"]),
+            (["192.168.1."], ["192.168.1.0/24"]),  # Old-style entry
+            (["fd00::/8"], ["fd00::/8"]),
+            # Wider than a private range, so the private range is the overlap
+            (["10.0.0.0/7"], ["10.0.0.0/8"]),
+            # Public ranges have no overlap at all
+            (["8.8.8.0/24"], []),
+            (["dead:beef::/32"], []),
+            (["not-a-network"], []),
+            # A mixture keeps only the part that is private
+            (["192.168.1.0/24", "8.8.8.0/24"], ["192.168.1.0/24"]),
+        ],
+    )
+    def test_lan_ranges_within(self, ranges, result):
+        assert misc.lan_ranges_within(ranges) == result
+
+    @pytest.mark.parametrize(
+        "ranges, expected_warning",
+        [
+            (["100.64.0.0/10"], "not a private network"),
+            (["8.8.8.0/24"], "not a private network"),
+            (["nonsense"], "Ignoring invalid entry"),
+            # Nothing to say about a range that is kept
+            (["192.168.1.0/24"], None),
+        ],
+    )
+    def test_lan_ranges_within_says_what_it_dropped(self, ranges, expected_warning, caplog):
+        """A dropped range silently stops conferring forwarded-header trust, so the proxy
+        living in it starts being refused with nothing at start-up to explain why."""
+        with caplog.at_level(logging.WARNING):
+            misc.lan_ranges_within(ranges)
+        messages = [record.getMessage() for record in caplog.records]
+        if expected_warning:
+            assert any(expected_warning in message and ranges[0] in message for message in messages)
+        else:
+            assert not messages
+
+    @pytest.mark.parametrize(
+        "subnet, result",
+        [
+            ("192.168.1.0/24", "192.168.1.0/24"),  # Already canonical
+            ("192.168.1.", "192.168.1.0/24"),  # Old local_ranges style
+            ("192.168.1", "192.168.1.0/24"),
+            ("10", "10.0.0.0/8"),
+            ("10.42.0.0/255.255.0.0", "10.42.0.0/16"),  # Netmask form
+            ("192.168.1.5", "192.168.1.5/32"),  # Bare address
+            ("::1", "::1/128"),
+            ("FC00::/7", "fc00::/7"),  # Canonicalised
+            ("2001:db8:", "2001:db8::/32"),
+            ("192.168.1.5/24", None),  # Host bits set, ip_in_subnet() never matched this
+            ("not-a-network", None),
+            ("654.3.2.1/24", None),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_parse_subnet(self, subnet, result):
+        network = misc.parse_subnet(subnet)
+        assert (str(network) if network else None) == result
 
     @pytest.mark.parametrize(
         "ip, result",
@@ -873,7 +1028,7 @@ class TestMisc:
             ("::ffff:192.168.1.255", "192.168.1.255"),
             ("::ffff:8.8.8.8", "8.8.8.8"),
             ("2007::2021", "2007::2021"),
-            ("::ffff:2007:2021", "::ffff:2007:2021"),
+            ("::ffff:2007:2021", "32.7.32.33"),  # Hex form of ::ffff:0:0/96 is still IPv4-mapped
             ("2007::ffff:2021", "2007::ffff:2021"),
             ("12.34.56.78", "12.34.56.78"),
             ("foobar", "foobar"),
@@ -883,7 +1038,7 @@ class TestMisc:
         ],
     )
     def test_strip_ipv4_mapped_notation(self, ip, result):
-        misc.strip_ipv4_mapped_notation(ip) == result
+        assert misc.strip_ipv4_mapped_notation(ip) == result
 
     def test_sort_to_opts(self):
         for result, sort_type in GUESSIT_SORT_TYPES.items():
@@ -949,23 +1104,16 @@ class TestMisc:
             # Delete any leftover/pre-defined new-style sorters
             if existing_sorters := get_sorters():
                 for config in list(existing_sorters.keys()):
-                    try:
-                        existing_sorters[config].delete()
-                    except NameError as error:
-                        if "CFG_OBJ" in str(error):
-                            # Ignore failure to save the config to file in this very barebones test environment
-                            pass
+                    existing_sorters[config].delete()
             assert not get_sorters()
 
             # Run conversion
             misc.convert_sorter_settings()
 
-            try:
-                save_config()
-            except NameError as error:
-                if "CFG_OBJ" in str(error):
-                    # Once again, ignore failure to save the config
-                    pass
+            # Persisting is a no-op here (no INI file backs the config in this barebones
+            # test); save_config() returns False rather than raising. The in-memory result
+            # is what's verified below.
+            save_config()
 
             # Verify the resulting config
             new_sorters = get_sorters()
@@ -1100,9 +1248,224 @@ class TestMisc:
         assert misc.subject_name_extractor(subject) == filename
 
 
+def ipv6_loopback_available() -> bool:
+    """Not every CI runner can bind ::1, so check instead of assuming"""
+    if not socket.has_ipv6:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+            sock.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+skip_without_ipv6 = pytest.mark.skipif(not ipv6_loopback_available(), reason="No usable IPv6 loopback")
+
+
+def low_ports_are_privileged() -> bool:
+    """Whether binding port 80 needs privileges for the user running the tests"""
+    if sys.platform.startswith("win") or not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return False
+    try:
+        # Linux allows the privileged range to be moved, including down to nothing
+        with open("/proc/sys/net/ipv4/ip_unprivileged_port_start") as sysctl:
+            return int(sysctl.read().strip()) > 80
+    except OSError:
+        return True
+
+
+skip_without_privileged_ports = pytest.mark.skipif(
+    not low_ports_are_privileged(), reason="Low ports are not privileged for this user"
+)
+
+
+class TestPortIsFree:
+    """Tests for misc.port_is_free() and misc.find_free_port()"""
+
+    @staticmethod
+    @contextmanager
+    def _listener(host: str = "127.0.0.1", family: int = socket.AF_INET):
+        """Listen on an OS-assigned port on host, yielding that port."""
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        # Match port_is_free, so a port left in TIME_WAIT by an earlier test
+        # cannot make this bind fail
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, 0))
+            sock.listen(1)
+            yield sock.getsockname()[1]
+        finally:
+            sock.close()
+
+    @staticmethod
+    @contextmanager
+    def _listener_in_scan_range():
+        """Listen on a port low enough for find_free_port() to scan onwards from.
+        OS-assigned ports land in the dynamic range, above its 49151 ceiling."""
+        for port in range(10000, 10500, 5):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                sock.listen(1)
+            except OSError:
+                sock.close()
+                continue
+            try:
+                yield port
+            finally:
+                sock.close()
+            return
+        pytest.skip("No free port available in the scan range")
+
+    @staticmethod
+    def _released_port(host: str = "127.0.0.1", family: int = socket.AF_INET) -> int:
+        """Return a port that was bindable a moment ago."""
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.bind((host, 0))
+            return sock.getsockname()[1]
+
+    def test_free_port_returns_true(self):
+        assert misc.port_is_free("127.0.0.1", self._released_port()) is True
+
+    def test_occupied_port_returns_false(self):
+        with self._listener() as port:
+            assert misc.port_is_free("127.0.0.1", port) is False
+
+    @pytest.mark.parametrize(
+        "host, family",
+        [
+            ("0.0.0.0", socket.AF_INET),
+            ("", socket.AF_INET),
+            ("127.0.0.1", socket.AF_INET),
+            ("::", socket.AF_INET6),
+            ("::1", socket.AF_INET6),
+        ],
+    )
+    def test_binds_the_host_it_was_given(self, host, family):
+        """The previous version remapped the bind-all addresses to 127.0.0.1, so
+        it probed the wrong address and, for ::, the wrong family as well.
+
+        Asserted against the bind call rather than by watching two sockets fight
+        over a port, because whether a wildcard and a specific address may share
+        one is decided by the kernel and differs on Linux, macOS and Windows."""
+        with mock.patch("sabnzbd.misc.socket.socket") as fake_socket:
+            misc.port_is_free(host, 8080)
+        assert fake_socket.call_args.args[0] == family
+        fake_socket.return_value.bind.assert_called_once_with((host, 8080))
+
+    def test_free_port_is_actually_bindable(self):
+        """The property that matters: True has to mean uvicorn can bind it."""
+        port = self._released_port()
+        assert misc.port_is_free("127.0.0.1", port) is True
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+
+    @skip_without_ipv6
+    def test_occupied_ipv6_port_returns_false(self):
+        with self._listener("::1", socket.AF_INET6) as port:
+            assert misc.port_is_free("::1", port) is False
+
+    @skip_without_ipv6
+    def test_ipv4_listener_does_not_block_ipv6(self):
+        """A port held on 127.0.0.1 says nothing about the same port on ::1."""
+        with self._listener("127.0.0.1") as port:
+            assert misc.port_is_free("::1", port) is True
+
+    def test_non_local_host_raises(self):
+        """An address that is not ours cannot be bound on any port, so it must not
+        look like an ordinary busy port (192.0.2.0/24 is TEST-NET-1)."""
+        with pytest.raises(misc.HostNotAvailableError):
+            misc.port_is_free("192.0.2.1", 8080)
+
+    def test_find_free_port_propagates_host_not_available(self):
+        with pytest.raises(misc.HostNotAvailableError):
+            misc.find_free_port("192.0.2.1", 8080)
+
+    def test_unresolvable_host_returns_false(self):
+        assert misc.port_is_free("no-such-host.invalid", 8080) is False
+
+    def test_bind_web_socket_reserves_the_port(self):
+        """The whole point of handing uvicorn a ready-made socket: from here on
+        nothing else can take the port. Binding alone is not enough for that, a
+        socket only reserves a port once it listens."""
+        sock = misc.bind_web_socket("127.0.0.1", 0)
+        try:
+            host, port = sock.getsockname()[:2]
+            assert host == "127.0.0.1"
+            assert port > 0
+            assert misc.port_is_free("127.0.0.1", port) is False
+        finally:
+            sock.close()
+
+    @pytest.mark.skipif(not socket.has_dualstack_ipv6(), reason="No dual-stack IPv6 support")
+    def test_bind_web_socket_all_ipv6_accepts_ipv4(self):
+        sock = misc.bind_web_socket("::", 0)
+        try:
+            port = sock.getsockname()[1]
+            assert sock.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 0
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        finally:
+            sock.close()
+
+    def test_bind_web_socket_closes_socket_on_failure(self):
+        """A failed bind must not leak the file descriptor."""
+        with self._listener() as port:
+            with pytest.raises(OSError):
+                misc.bind_web_socket("127.0.0.1", port)
+
+    @staticmethod
+    def _barred_socket():
+        """Patch the probe's socket so binding is refused for lack of privileges."""
+        sock = mock.MagicMock()
+        sock.bind.side_effect = PermissionError("Permission denied")
+        return mock.patch("sabnzbd.misc.socket.socket", return_value=sock)
+
+    def test_barred_port_raises(self):
+        """A port we may not use is a different problem from an occupied one, so
+        it must not come back as a plain False."""
+        with self._barred_socket(), pytest.raises(PermissionError):
+            misc.port_is_free("0.0.0.0", 80)
+
+    @skip_without_privileged_ports
+    def test_low_port_raises_permission_error(self):
+        """Guards the premise: the platform really does report this as EACCES."""
+        with pytest.raises(PermissionError):
+            misc.port_is_free("127.0.0.1", 80)
+
+    def test_find_free_port_propagates_permission_error(self):
+        """Scanning on past a barred port could only end in a misleading answer."""
+        with self._barred_socket(), pytest.raises(PermissionError):
+            misc.find_free_port("0.0.0.0", 80)
+
+    def test_find_free_port_returns_port_in_scan_range(self):
+        port = misc.find_free_port("127.0.0.1", 10000)
+        assert port is not None
+        assert 10000 <= port <= 10045
+
+    def test_find_free_port_skips_occupied(self):
+        with self._listener_in_scan_range() as port:
+            free = misc.find_free_port("127.0.0.1", port)
+            assert free is not None
+            assert free > port
+            assert misc.port_is_free("127.0.0.1", free) is True
+
+    def test_find_free_port_above_ceiling(self):
+        """49152 and up is the dynamic range, so it is never scanned."""
+        assert misc.find_free_port("127.0.0.1", 49200) is None
+
+    def test_find_free_port_rejects_port_zero(self):
+        """Binding port 0 always succeeds, which would return a misleading 0."""
+        assert misc.find_free_port("127.0.0.1", 0) is None
+
+
 class TestBuildAndRunCommand:
     # Path should exist
-    script_path = os.path.join(SAB_BASE_DIR, "test_misc.py")
+    @cached_property
+    def script_path(self):
+        return os.path.join(SAB_BASE_DIR, "test_misc.py")
 
     def test_none_check(self):
         with pytest.raises(IOError):
@@ -1144,7 +1507,10 @@ class TestBuildAndRunCommand:
     @pytest.mark.config({"nice": "--adjustment=-7", "ionice": "-t -n9 -c7"})
     @mock.patch("sabnzbd.misc.userxbit")
     @mock.patch("subprocess.Popen")
-    def test_linux_features(self, mock_subproc_popen, userxbit):
+    def test_linux_features(self, mock_subproc_popen, userxbit, monkeypatch):
+        monkeypatch.setattr(newsunpack, "NICE_COMMAND", None)
+        monkeypatch.setattr(newsunpack, "IONICE_COMMAND", None)
+
         # Should break on no-execute permissions
         userxbit.return_value = False
         with pytest.raises(IOError):
@@ -1168,8 +1534,8 @@ class TestBuildAndRunCommand:
         assert mock_subproc_popen.call_args[0][0] == test_cmd
 
         # Have to fake these for it to work
-        newsunpack.IONICE_COMMAND = "ionice"
-        newsunpack.NICE_COMMAND = "nice"
+        monkeypatch.setattr(newsunpack, "IONICE_COMMAND", "ionice")
+        monkeypatch.setattr(newsunpack, "NICE_COMMAND", "nice")
         userxbit.return_value = True
         misc.build_and_run_command([self.script_path, "input 1"])
         assert mock_subproc_popen.call_args[0][0] == [
@@ -1262,6 +1628,20 @@ class TestSABRarFile:
                 assert zf.namelist() == expected_files
 
 
+def patched_cgroup_open(files: dict[str, str]):
+    """Present exactly the given files below /sys/fs/cgroup, leaving other opens alone"""
+    real_open = open
+
+    def _open(path, *args, **kwargs):
+        if str(path).startswith("/sys/fs/cgroup"):
+            if str(path) in files:
+                return mock.mock_open(read_data=files[str(path)])()
+            raise FileNotFoundError(path)
+        return real_open(path, *args, **kwargs)
+
+    return mock.patch("builtins.open", _open)
+
+
 @pytest.mark.platform("linux")
 class TestCgroupMemoryLimit:
     """Container memory detection, see _cgroup_memory_limit()"""
@@ -1272,16 +1652,7 @@ class TestCgroupMemoryLimit:
     V1_MAX = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
 
     def patched_open(self, files: dict[str, str]):
-        real_open = open
-
-        def _open(path, *args, **kwargs):
-            if str(path).startswith("/sys/fs/cgroup"):
-                if str(path) in files:
-                    return mock.mock_open(read_data=files[str(path)])()
-                raise FileNotFoundError(path)
-            return real_open(path, *args, **kwargs)
-
-        return mock.patch("builtins.open", _open)
+        return patched_cgroup_open(files)
 
     def test_no_cgroup_files(self):
         with self.patched_open({}):
@@ -1337,3 +1708,142 @@ class TestCgroupMemoryLimit:
         with self.patched_open({}):
             with mock.patch("sabnzbd.misc._physical_memory", return_value=None):
                 assert misc.get_memory() == 0
+
+
+def patched_available_cpus(count: Optional[int]):
+    """Report count CPUs from whichever call get_cpus() makes, or fail every call when None"""
+    patches = ExitStack()
+    patches.enter_context(mock.patch("os.process_cpu_count", return_value=count, create=True))
+    if count:
+        patches.enter_context(mock.patch("os.sched_getaffinity", return_value=set(range(count)), create=True))
+    else:
+        patches.enter_context(mock.patch("os.sched_getaffinity", side_effect=OSError, create=True))
+    return patches
+
+
+@pytest.mark.platform("linux")
+class TestGetCpus:
+    """Container CPU detection in get_cpus()"""
+
+    HOST = 64
+    V2_MAX = "/sys/fs/cgroup/cpu.max"
+    V1_QUOTA = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"
+    V1_PERIOD = "/sys/fs/cgroup/cpu/cpu.cfs_period_us"
+
+    def cpus(self, files: dict[str, str], available: Optional[int] = HOST) -> int:
+        with patched_cgroup_open(files), patched_available_cpus(available):
+            return misc.get_cpus()
+
+    def test_no_cgroup_files(self):
+        assert self.cpus({}) == self.HOST
+
+    def test_v2_quota(self):
+        assert self.cpus({self.V2_MAX: "400000 100000"}) == 4
+
+    def test_v2_unlimited(self):
+        assert self.cpus({self.V2_MAX: "max 100000"}) == self.HOST
+
+    def test_v2_partial_cpu_rounds_up(self):
+        """1.5 CPUs is 2 threads: a pool sized to 1 wastes half the allowance"""
+        assert self.cpus({self.V2_MAX: "150000 100000"}) == 2
+
+    def test_v2_below_one_cpu_never_zero(self):
+        assert self.cpus({self.V2_MAX: "20000 100000"}) == 1
+
+    def test_v1_quota(self):
+        assert self.cpus({self.V1_QUOTA: "200000", self.V1_PERIOD: "100000"}) == 2
+
+    def test_v1_unlimited_sentinel(self):
+        """v1 spells unlimited as -1 rather than a keyword"""
+        assert self.cpus({self.V1_QUOTA: "-1", self.V1_PERIOD: "100000"}) == self.HOST
+
+    def test_garbage_is_ignored(self):
+        assert self.cpus({self.V2_MAX: "not-a-number 100000"}) == self.HOST
+
+    def test_unreadable_file_is_logged(self, caplog):
+        with caplog.at_level(logging.INFO):
+            self.cpus({self.V2_MAX: "not-a-number 100000"})
+        assert "cgroup v2 CPU quota" in caplog.text
+
+    def test_missing_files_are_not_logged(self, caplog):
+        with caplog.at_level(logging.INFO):
+            self.cpus({})
+        assert "cgroup" not in caplog.text
+
+    def test_keeps_available_when_lower(self):
+        """Affinity can be narrower than the quota, and it is the harder limit"""
+        assert self.cpus({self.V2_MAX: "3200000 100000"}, available=4) == 4
+
+    def test_uses_cgroup_when_available_unknown(self):
+        assert self.cpus({self.V2_MAX: "200000 100000"}, available=None) == 2
+
+    def test_zero_when_nothing_known(self):
+        assert self.cpus({}, available=None) == 0
+
+
+class TestAvailableCpus:
+    def test_returns_something_sane(self):
+        """Whatever route it takes, this machine has at least one CPU"""
+        assert misc.get_cpus() >= 1
+
+    def test_survives_a_broken_platform(self):
+        with mock.patch("os.cpu_count", side_effect=OSError):
+            with mock.patch("os.process_cpu_count", side_effect=OSError, create=True):
+                with mock.patch("os.sched_getaffinity", side_effect=OSError, create=True):
+                    with patched_cgroup_open({}):
+                        assert misc.get_cpus() == 0
+
+
+class TestSetSocks5Proxy:
+    """The proxy is applied by replacing socket.socket, which also affects the sockets
+    our own web server accepts. It must keep reporting who is connecting to us."""
+
+    @pytest.fixture(autouse=True)
+    def restore_socket(self):
+        self.original_socket = socket.socket
+        yield
+        socks.socksocket.default_proxy = None
+        socket.socket = self.original_socket
+
+    @pytest.mark.config({"socks5_proxy_url": "socks5://proxy.example:1080"})
+    def test_proxy_is_set(self):
+        misc.set_socks5_proxy()
+        assert socket.socket is misc.ProxiedSocket
+        assert socks.socksocket.default_proxy[:3] == (socks.SOCKS5, "proxy.example", 1080)
+
+    def test_no_proxy_leaves_the_socket_alone(self):
+        misc.set_socks5_proxy()
+        assert socket.socket is self.original_socket
+        assert not socks.socksocket.default_proxy
+
+    @pytest.mark.config({"socks5_proxy_url": "socks5://proxy.example:1080"})
+    def test_accepted_connection_still_has_a_peer(self):
+        """Without this, every request reaches the web server without a client
+        address and is refused by check_access()"""
+        with self.original_socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            misc.set_socks5_proxy()
+
+            # Connect without the proxy, only the accepted side is of interest here
+            with self.original_socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+                client.settimeout(10)
+                client.connect(listener.getsockname())
+                accepted, address = listener.accept()
+                with accepted:
+                    assert isinstance(accepted, misc.ProxiedSocket)
+                    assert accepted.getpeername() == client.getsockname() == address
+
+    @pytest.mark.config({"socks5_proxy_url": "socks5://proxy.example:1080"})
+    def test_timeout_is_applied_to_a_socket_without_a_peer(self):
+        """PySocks only applies a timeout to the real socket when getpeername() does not
+        raise, so a listening socket must not be left blocking by setblocking(False)"""
+        misc.set_socks5_proxy()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            assert isinstance(listener, misc.ProxiedSocket)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.setblocking(False)
+            assert self.original_socket.gettimeout(listener) == 0.0
+            with pytest.raises(BlockingIOError):
+                listener.accept()

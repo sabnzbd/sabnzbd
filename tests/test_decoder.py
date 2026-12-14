@@ -21,6 +21,7 @@ tests.test_decoder- Testing functions in decoder.py
 
 import binascii
 import os
+import threading
 import pytest
 from io import BytesIO
 
@@ -28,6 +29,7 @@ from random import randint
 from unittest import mock
 
 import sabctools
+import sabnzbd
 import sabnzbd.decoder as decoder
 from sabnzbd.nzb import Article
 
@@ -228,6 +230,7 @@ class TestUuDecoder:
         [
             VALID_UU_LINES[-1][:10] + bytes("ваше здоровье", encoding="utf8") + VALID_UU_LINES[-1][-10:],  # Non-ascii
         ],
+        ids=["non_ascii"],
     )
     def test_broken_uu(self, bad_data):
         mock_nzf = mock.Mock()
@@ -238,3 +241,196 @@ class TestUuDecoder:
             assert decoder.decode_uu(
                 article, self._response(bytearray(b"222 0 <foo@bar>\r\n" + filler + bad_data + b"\r\n.\r\n"))
             )
+
+
+class TestYencBlockCrcs:
+    @staticmethod
+    def _response(payload: bytes, begin: int, block_size: int) -> sabctools.NNTPResponse:
+        encoded, crc = sabctools.yenc_encode(payload)
+        raw_data = (
+            b"222 0 <foo@bar>\r\n"
+            + f"=ybegin part=1 line=128 size={begin + len(payload)} name=foo.bin\r\n".encode()
+            + f"=ypart begin={begin + 1} end={begin + len(payload)}\r\n".encode()
+            + encoded
+            + f"\r\n=yend size={len(payload)} part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
+        )
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None, block_size=block_size)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        return next(dec)
+
+    def test_the_pieces_are_kept_on_the_article(self):
+        payload = bytes(range(256)) * 4
+        article = Article("foo@bar", 1234, mock.Mock())
+        decoder.decode_yenc(article, self._response(payload, 100, 256))
+        assert article.block_size == 256
+        assert list(article.block_crcs) == [
+            binascii.crc32(payload[:156]),
+            binascii.crc32(payload[156:412]),
+            binascii.crc32(payload[412:668]),
+            binascii.crc32(payload[668:924]),
+            binascii.crc32(payload[924:]),
+        ]
+
+    def test_without_a_block_size_there_are_none(self):
+        article = Article("foo@bar", 1234, mock.Mock())
+        decoder.decode_yenc(article, self._response(b"\x01" * 100, 0, 0))
+        assert article.block_size == 0
+        assert article.block_crcs is None
+
+
+class TestYencKeptBytes:
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.parametrize("end", [8, 5])
+    def test_an_article_describes_only_the_bytes_kept(self, tmp_path, streamed, end):
+        """A body longer than its range is cut by the decoder. The article's size and data
+        are then the bytes that go to the file, on either write path, and it keeps no CRC,
+        as the one reported covers the whole body."""
+        payload = b"abcdefgh"
+        encoded, crc = sabctools.yenc_encode(payload)
+        raw_data = (
+            b"222 0 <foo@bar>\r\n"
+            + b"=ybegin part=1 line=128 size=1000 name=foo.bin\r\n"
+            + f"=ypart begin=1 end={end}\r\n".encode()
+            + encoded
+            + f"\r\n=yend size={len(payload)} part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
+        )
+        writer = sabctools.FileWriter(str(tmp_path / "foo.bin")) if streamed else None
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None, writer)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        response = next(dec)
+        if writer:
+            writer.close()
+        nzf = mock.Mock(file_size=1000, filename_checked=True, file_lock=threading.RLock())
+        article = Article("foo@bar", 1234, nzf)
+
+        data = decoder.decode_yenc(article, response)
+
+        kept = payload[:end]
+        assert response.crc == crc
+        assert article.decoded_size == article.data_size == end
+        assert article.crc32 == (crc if end == len(payload) else None)
+        if streamed:
+            assert data is None
+            assert open(tmp_path / "foo.bin", "rb").read() == kept
+        else:
+            assert data == kept
+
+
+class TestYencFileSize:
+    @staticmethod
+    def _response(payload: bytes, size: int, crc_ok: bool = True, begin: int = 0) -> sabctools.NNTPResponse:
+        encoded, crc = sabctools.yenc_encode(payload)
+        if not crc_ok:
+            crc ^= 0xFFFFFFFF
+        raw_data = (
+            b"222 0 <foo@bar>\r\n"
+            + f"=ybegin part=1 line=128 size={size} name=foo.bin\r\n".encode()
+            + f"=ypart begin={begin + 1} end={begin + len(payload)}\r\n".encode()
+            + encoded
+            + f"\r\n=yend size={len(payload)} part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
+        )
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        return next(dec)
+
+    @pytest.mark.parametrize("par2_size, expected", [(None, 1000), (600, 600)])
+    def test_size_from_a_crc_failure_is_not_kept(self, par2_size, expected):
+        payload = b"\x01" * 100
+        nzf = mock.Mock(
+            file_size=None, filename_checked=True, file_lock=threading.RLock(), import_finished=True, decodetable=[None]
+        )
+        nzf.nzo.par2_file_size.return_value = par2_size
+        with pytest.raises(decoder.BadData):
+            decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 5000, crc_ok=False))
+        assert nzf.file_size is None
+        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 1000))
+        assert nzf.file_size == expected
+
+    @pytest.mark.parametrize(
+        "size, import_finished, expected",
+        [
+            (1000, True, None),
+            (6500, True, None),
+            (6501, True, 6501),
+            (6600, False, None),
+        ],
+    )
+    def test_size_too_small_for_the_articles_is_not_kept(self, size, import_finished, expected):
+        payload = b"\x01" * 100
+        nzf = mock.Mock(
+            file_size=None,
+            filename_checked=True,
+            file_lock=threading.RLock(),
+            import_finished=import_finished,
+            decodetable=[None] * 66,
+        )
+        nzf.nzo.par2_file_size.return_value = None
+        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size))
+        assert nzf.file_size == expected
+
+    @pytest.mark.parametrize("size, expected", [(149, None), (150, 150)])
+    def test_size_must_hold_the_article_reporting_it(self, size, expected):
+        payload = b"\x01" * 50
+        nzf = mock.Mock(
+            file_size=None,
+            filename_checked=True,
+            file_lock=threading.RLock(),
+            import_finished=True,
+            decodetable=[None] * 2,
+        )
+        nzf.nzo.par2_file_size.return_value = None
+        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size, begin=100))
+        assert nzf.file_size == expected
+
+
+class TestDecodeOnDisk:
+    """Only an article that streamed to its file is on disk, a failed one is fetched again on a retry"""
+
+    @pytest.fixture
+    def decode_streamed(self, monkeypatch, tmp_path):
+        queue = mock.Mock()
+        monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
+        monkeypatch.setattr(sabnzbd, "ArticleCache", mock.Mock(), raising=False)
+        monkeypatch.setattr(decoder, "search_new_server", mock.Mock(return_value=False))
+
+        def stream_and_decode(crc_ok: bool = True, close_writer: bool = False) -> Article:
+            payload = b"\x01" * 100
+            encoded, crc = sabctools.yenc_encode(payload)
+            if not crc_ok:
+                crc ^= 0xFFFFFFFF
+            raw_data = (
+                b"222 0 <foo@bar>\r\n=ybegin part=1 line=128 size=100 name=foo.bin\r\n=ypart begin=1 end=100\r\n"
+                + encoded
+                + f"\r\n=yend size=100 part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
+            )
+            writer = sabctools.FileWriter(str(tmp_path / "foo.bin"))
+            if close_writer:
+                writer.close()
+            dec = sabctools.Decoder(len(raw_data))
+            dec.expect(None, writer, max_end=100)
+            BytesIO(raw_data).readinto(dec)
+            dec.process(len(raw_data))
+            writer.close()
+
+            article = Article("foo@bar", 1234, mock.Mock(file_size=100, filename_checked=True))
+            article.nzf.nzo.precheck = False
+            decoder.decode(article, next(dec))
+            queue.register_article.assert_called_once_with(article, crc_ok and not close_writer)
+            return article
+
+        return stream_and_decode
+
+    def test_streamed(self, decode_streamed):
+        assert decode_streamed().on_disk is True
+
+    def test_streamed_crc_error(self, decode_streamed):
+        assert decode_streamed(crc_ok=False).on_disk is False
+
+    def test_sink_failed(self, decode_streamed):
+        assert decode_streamed(close_writer=True).on_disk is False

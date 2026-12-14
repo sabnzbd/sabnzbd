@@ -24,6 +24,7 @@ import ipaddress
 import logging
 import os
 import os.path
+import select
 import socket
 import ssl
 import sys
@@ -32,21 +33,215 @@ import threading
 import time
 import warnings
 from enum import Enum
+from functools import cached_property
+from io import BytesIO
 from typing import Optional
 from unittest import mock
 
-import portend
 import pytest
+import sabctools
 from flaky import flaky
 
 import sabnzbd
-from sabnzbd import misc, newswrapper
+from sabnzbd import decoder, misc, newswrapper
 from sabnzbd.get_addrinfo import AddrInfo
 
 TEST_HOST = "127.0.0.1"
 TEST_HOST_IPV6 = "::1"
-TEST_PORT = portend.find_available_local_port()
+TEST_PORT = misc.find_free_port(TEST_HOST, 10000)
 TEST_DATA = b"connection_test"
+
+
+@pytest.fixture
+def precheck_connection(monkeypatch):
+    server = mock.Mock(active=False, ssl=False, timeout=10, have_stat=True, have_body=True)
+    # Blocking, so the mock socket is read with recv_into
+    nw = newswrapper.NewsWrapper(server, 0, block=True)
+    nw.ready = True
+    nw.decoder = sabctools.Decoder(4096)
+    nw.nntp = mock.Mock(write_buffer=b"")
+
+    article = mock.Mock(article="test@example.invalid", tries=0, decoded=False, on_disk=False)
+    article.nzf.nzo.precheck = True
+    article.nzf.nzo.removed_from_queue = False
+
+    downloader = mock.Mock()
+    downloader.decode.side_effect = decoder.decode
+    queue = mock.Mock()
+    cache = mock.Mock()
+    monkeypatch.setattr(sabnzbd, "Downloader", downloader, raising=False)
+    monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
+    monkeypatch.setattr(sabnzbd, "ArticleCache", cache, raising=False)
+    monkeypatch.setattr(decoder, "search_new_server", mock.Mock(return_value=False))
+
+    def receive(data):
+        stream = BytesIO(data)
+        nw.nntp.sock.recv_into.side_effect = lambda buffer, nbytes=0: stream.readinto(buffer)
+        nw.read()
+
+    return nw, article, downloader, queue, cache, receive
+
+
+class TestPrecheckResponses:
+    @pytest.mark.parametrize(
+        "article_id, headers, expected_success",
+        [
+            ("test@example.invalid", b"Message-ID: <test@example.invalid>\r\nSubject: Test\r\n", True),
+            ("test@example.invalid", b"Subject: Missing message ID\r\n", False),
+            ("test@example.invalid", b"Message-ID: <test@example.invalid>\r\nSubject: Removed by DMCA\r\n", False),
+            ("test@example.invalid", b"Subject: Removed by DMCA\r\nMessage-ID: <test@example.invalid>\r\n", False),
+            ("blocked@example.invalid", b"Message-ID: <blocked@example.invalid>\r\nSubject: Test\r\n", True),
+            ("removed@example.invalid", b"Message-ID: <removed@example.invalid>\r\nSubject: Test\r\n", True),
+            ("cancel@example.invalid", b"Message-ID: <cancel@example.invalid>\r\nSubject: Test\r\n", True),
+            ("dmca@example.invalid", b"Message-ID: <dmca@example.invalid>\r\nSubject: Test\r\n", True),
+            ("test@blocked.example.invalid", b"Message-ID: <test@blocked.example.invalid>\r\n", True),
+            ("dmca@example.invalid", b"mEsSaGe-Id:\t<dmca@example.invalid>\r\nSubject: Test\r\n", True),
+            ("dmca@example.invalid", b"Message-ID: <dmca@example.invalid>\r\nSubject: Removed by DMCA\r\n", False),
+            ("test@example.invalid", b"Message-ID: <test@example.invalid> (Removed by DMCA)\r\n", False),
+            ("blocked@example.invalid", b"Message-ID: <blocked@example.invalid> (Removed by DMCA)\r\n", False),
+            ("test@example.invalid", b"Message-ID: <test@example.invalid> (<removed>)\r\n", False),
+            ("test@example.invalid", b"Message-ID: (Removed by DMCA) <test@example.invalid>\r\n", False),
+            ("test@example.invalid", b"Message-ID: Removed by DMCA\r\n", False),
+            ("test@example.invalid", b"Message-ID: <test@example.invalid (Removed by DMCA)\r\n", False),
+            ("test@example.invalid", b"Message-ID: (<removed>) <test@example.invalid>\r\n", False),
+            ("dmca@example.invalid", b"Message-ID: <dmca@example.invalid> (metadata)\r\n", True),
+            ("dmca@example.invalid", b"Message-ID: <dmca@example.invalid>\r\n\t(Removed by DMCA)\r\n", False),
+            # RFC 3977 Appendix A.2 permits the header ID to differ from the protocol ID.
+            ("45223423@example.com", b"Message-ID: <1234@example.net>\r\nSubject: Test\r\n", True),
+        ],
+    )
+    def test_head_fallback(self, precheck_connection, article_id, headers, expected_success):
+        nw, article, downloader, queue, cache, receive = precheck_connection
+        article.article = article_id
+
+        nw.queue_article(article)
+        assert nw.next_request == (f"STAT <{article_id}>\r\n".encode(), article)
+        nw.next_request = None
+        nw.decoder.expect(article)
+        receive(b"500 Command not recognized\r\n")
+        assert nw.server.have_stat is False
+        article.allow_new_fetcher.assert_called_once_with()
+        downloader.decode.assert_not_called()
+
+        nw.queue_article(article)
+        assert nw.next_request == (f"HEAD <{article_id}>\r\n".encode(), article)
+        nw.next_request = None
+        nw.decoder.expect(article)
+        receive(f"221 0 <{article_id}> headers follow\r\n".encode() + headers)
+        queue.register_article.assert_not_called()
+        receive(b".\r\n")
+
+        downloader.reset_nw.assert_not_called()
+        downloader.decode.assert_called_once()
+        queue.register_article.assert_called_once_with(article, expected_success)
+        article.nzf.nzo.update_download_stats.assert_not_called()
+        cache.save_article.assert_not_called()
+        assert article.decoded is False
+        assert article.on_disk is False
+        assert nw.decoder.expected == 0
+
+    def test_stat_success(self, precheck_connection):
+        nw, article, downloader, queue, cache, receive = precheck_connection
+        nw.decoder.expect(article)
+        receive(b"223 0 <test@example.invalid> article exists\r\n")
+
+        downloader.reset_nw.assert_not_called()
+        queue.register_article.assert_called_once_with(article, True)
+        article.nzf.nzo.update_download_stats.assert_not_called()
+        cache.save_article.assert_not_called()
+
+    def test_head_response_during_download(self, precheck_connection):
+        nw, article, downloader, queue, _, receive = precheck_connection
+        article.nzf.nzo.precheck = False
+        nw.decoder.expect(article)
+        receive(b"221 0 <test@example.invalid> headers follow\r\nMessage-ID: <test@example.invalid>\r\n.\r\n")
+
+        downloader.reset_nw.assert_called_once()
+        downloader.decode.assert_not_called()
+        queue.register_article.assert_not_called()
+
+    def test_removal_scan_during_download(self, precheck_connection, monkeypatch):
+        _, article, _, queue, _, _ = precheck_connection
+        article.nzf.nzo.precheck = False
+        monkeypatch.setattr(decoder, "decode_yenc", mock.Mock(side_effect=decoder.BadYenc))
+        response = mock.Mock(status_code=222, lines=["Message-ID: <blocked@example.invalid>"])
+
+        decoder.decode(article, response)
+
+        queue.register_article.assert_called_once_with(article, False)
+
+
+class TestRequestBounds:
+    @pytest.mark.parametrize("file_size", [1000, None])
+    @pytest.mark.parametrize("block_size", [16384, 0])
+    def test_requests_carry_the_file_size_and_block_size(self, monkeypatch, file_size, block_size):
+        server = mock.Mock(pipelining_requests=1)
+        nw = newswrapper.NewsWrapper(server, 0)
+        nw.nntp = mock.Mock(write_buffer=b"")
+        nw.nntp.sock.send.side_effect = len
+        # A real Decoder underneath, so sabctools itself checks the arguments
+        real_decoder = sabctools.Decoder(4096)
+        nw.decoder = mock.Mock(wraps=real_decoder, expected=0)
+        article = mock.Mock()
+        article.nzf.nzo.removed_from_queue = False
+        article.nzf.nzo.par2_block_size.return_value = block_size
+        # None while the file's size is unknown, passed on as is
+        article.nzf.file_size = file_size
+        nw.next_request = (b"BODY <test@example.invalid>\r\n", article)
+        monkeypatch.setattr(newswrapper.NewsWrapper, "prepare_request", mock.Mock(return_value=True))
+        monkeypatch.setattr(newswrapper.NewsWrapper, "article_sink", mock.Mock(return_value=None))
+
+        nw.write()
+
+        nw.decoder.expect.assert_called_once_with(article, None, block_size=block_size, max_end=file_size)
+        assert real_decoder.pending == (article,)
+
+
+class TestReadPath:
+    @pytest.mark.skipif(not sabctools.openssl_linked, reason="Decoder.recv needs the linked OpenSSL")
+    def test_a_non_blocking_socket_is_read_by_the_decoder(self, precheck_connection):
+        nw, article, _, queue, _, _ = precheck_connection
+        nw.blocking = False
+
+        class NoRecvInto(socket.socket):
+            def recv_into(self, *args, **kwargs):
+                raise AssertionError("read with recv_into instead of Decoder.recv")
+
+        reader, writer = socket.socketpair()
+        sock = NoRecvInto(fileno=reader.detach())
+        sock.setblocking(False)
+        nw.nntp.sock = sock
+        try:
+            nw.decoder.expect(article)
+            writer.sendall(b"223 0 <test@example.invalid> article exists\r\n")
+            select.select([sock], [], [], 5)
+            nw.read()
+        finally:
+            sock.close()
+            writer.close()
+
+        queue.register_article.assert_called_once_with(article, True)
+
+    def test_the_fallback_reads_what_openssl_still_holds(self, precheck_connection):
+        """select() would not report decrypted bytes OpenSSL kept back, so the same read takes them"""
+        nw, article, _, queue, _, _ = precheck_connection
+        nw.server.ssl = True
+        response = b"223 0 <test@example.invalid> article exists\r\n"
+        chunks = [response[:-2], response[-2:]]
+
+        def recv_into(buffer, nbytes=0):
+            chunk = chunks.pop(0)
+            with memoryview(buffer) as view:
+                view[: len(chunk)] = chunk
+            return len(chunk)
+
+        nw.nntp.sock.recv_into.side_effect = recv_into
+        nw.nntp.sock.pending.side_effect = lambda: len(chunks[0]) if chunks else 0
+        nw.decoder.expect(article)
+        nw.read()
+
+        queue.register_article.assert_called_once_with(article, True)
+        assert nw.nntp.sock.recv_into.call_args.kwargs == {"nbytes": 2}
 
 
 class IPProtocolVersion(Enum):
@@ -113,20 +308,50 @@ def get_local_ip(protocol_version: IPProtocolVersion) -> Optional[str]:
 
 @flaky
 class TestNewsWrapper:
-    cert_file = os.path.join(tempfile.mkdtemp(), "test.cert")
-    key_file = os.path.join(tempfile.mkdtemp(), "test.key")
+    @cached_property
+    def cert_file(self):
+        return os.path.join(tempfile.mkdtemp(), "test.cert")
+
+    @cached_property
+    def key_file(self):
+        return os.path.join(tempfile.mkdtemp(), "test.key")
 
     @pytest.mark.parametrize(
         "server_tls, expected_client_tls, client_cipher, can_connect",
         [
             (None, "TLSv1.3", None, True),  # Default, highest
             (ssl.TLSVersion.TLSv1_2, "TLSv1.2", None, True),  # Server with just TLSv1.2
-            (ssl.TLSVersion.SSLv3, None, None, False),  # No connection for old TLS/SSL
+            pytest.param(
+                ssl.TLSVersion.SSLv3,
+                None,
+                None,
+                False,
+                marks=pytest.mark.skipif(not ssl.HAS_SSLv3, reason="No SSLv3 in OpenSSL 4.x"),
+            ),  # No connection for old TLS/SSL
             (ssl.TLSVersion.TLSv1, None, None, False),
             (ssl.TLSVersion.TLSv1_1, None, None, False),
             (None, None, "RC4-MD5", False),  # No connection for old cipher
             (None, "TLSv1.2", "AES256-SHA", True),  # Forced to TLSv1.2 if ciphers set
-            (None, None, "TLS_AES_128_CCM_SHA256", False),  # Cannot force use of TLSv1.3 cipher
+            pytest.param(
+                None,
+                None,
+                "TLS_AES_128_CCM_SHA256",
+                False,
+                marks=pytest.mark.skipif(
+                    hasattr(ssl.SSLContext, "set_ciphersuites"), reason="TLSv1.3 suites supported"
+                ),
+                id="tls13-suite-unsupported",
+            ),  # Cannot force use of TLSv1.3 cipher before Python 3.15
+            pytest.param(
+                None,
+                "TLSv1.3",
+                "TLS_AES_128_GCM_SHA256",
+                True,
+                marks=pytest.mark.skipif(
+                    not hasattr(ssl.SSLContext, "set_ciphersuites"), reason="Needs ssl.SSLContext.set_ciphersuites"
+                ),
+                id="tls13-suite",
+            ),
         ],
     )
     def test_newswrapper(
@@ -193,8 +418,18 @@ class TestNewsWrapper:
     @pytest.mark.parametrize(
         "test_host, local_ip, ip_protocol",
         [
-            (TEST_HOST, get_local_ip(protocol_version=IPProtocolVersion.IPV4), IPProtocolVersion.IPV4),
-            (TEST_HOST_IPV6, get_local_ip(protocol_version=IPProtocolVersion.IPV6), IPProtocolVersion.IPV6),
+            pytest.param(
+                TEST_HOST,
+                get_local_ip(protocol_version=IPProtocolVersion.IPV4),
+                IPProtocolVersion.IPV4,
+                id="ipv4",
+            ),
+            pytest.param(
+                TEST_HOST_IPV6,
+                get_local_ip(protocol_version=IPProtocolVersion.IPV6),
+                IPProtocolVersion.IPV6,
+                id="ipv6",
+            ),
             (TEST_HOST, "", None),
             (TEST_HOST_IPV6, "", None),
         ],
@@ -229,9 +464,9 @@ class TestNewsWrapper:
         def mock_connect(self):
             pass
 
-        monkeypatch.setattr("sabnzbd.newswrapper.NNTP.connect", mock_connect)
-        nntp = newswrapper.NNTP(nw, nw.server.info)
-        monkeypatch.undo()
+        with monkeypatch.context() as m:
+            m.setattr("sabnzbd.newswrapper.NNTP.connect", mock_connect)
+            nntp = newswrapper.NNTP(nw, nw.server.info)
 
         # The connection has crashed but the socket should have been bound to the provided ip in the configuration
         with pytest.raises(OSError) as excinfo:

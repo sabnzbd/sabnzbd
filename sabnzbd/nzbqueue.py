@@ -19,28 +19,37 @@
 sabnzbd.nzbqueue - nzb queue
 """
 
+import bisect
 import os
 import logging
 import time
 import uuid
-import cherrypy._cpreqbody
+from itertools import chain
+from operator import attrgetter
 from typing import Optional
+
+from starlette.datastructures import UploadFile
 
 import sabnzbd
 from sabnzbd.nzb import Article, NzbObject
 from sabnzbd.misc import exit_sab, cat_to_opts, int_conv, caller_name, safe_lower, duplicate_warning
-from sabnzbd.filesystem import get_admin_path, remove_all, globber_full, remove_file, is_valid_script, create_all_dirs
+from sabnzbd.filesystem import (
+    get_admin_path,
+    get_filename,
+    remove_all,
+    globber_full,
+    remove_file,
+    is_valid_script,
+    create_all_dirs,
+)
 from sabnzbd.nzbparser import process_single_nzb
 from sabnzbd.panic import panic_queue
 from sabnzbd.decorators import NzbQueueLocker
-from sabnzbd.database import HistoryDB
 from sabnzbd.constants import (
     QUEUE_FILE_NAME,
     QUEUE_VERSION,
     FUTURE_Q_FOLDER,
     JOB_ADMIN,
-    LOW_PRIORITY,
-    HIGH_PRIORITY,
     FORCE_PRIORITY,
     STOP_PRIORITY,
     VERIFIED_FILE,
@@ -48,6 +57,7 @@ from sabnzbd.constants import (
     IGNORED_FILES_AND_FOLDERS,
     DuplicateStatus,
     NZO_FILE,
+    AddNzbFileResult,
 )
 
 import sabnzbd.cfg as cfg
@@ -97,22 +107,23 @@ class NzbQueue:
         # First handle jobs in the queue file
         folders = []
         for nzo_id in nzo_ids:
-            folder, _id = os.path.split(nzo_id)
+            folder, id_file = os.path.split(nzo_id)
             normal_path = get_admin_path(folder, future=False)
             future_path = get_admin_path(folder, future=True)
 
             attempts = [
                 # Try as normal job
                 (normal_path, NZO_FILE, False),
-                (normal_path, _id, False),
+                (normal_path, id_file, False),
                 # Try as future job
-                (future_path, f"SABnzbd_nzo_{_id}", True),
-                (future_path, _id, True),
+                (future_path, f"SABnzbd_nzo_{id_file}", True),
+                (future_path, id_file, True),
             ]
 
             for path, filename, remove in attempts:
                 nzo = sabnzbd.filesystem.load_data(filename, path, remove=remove)
                 if nzo:
+                    nzo.reset_lost_articles()
                     self.add(nzo, save=False, quiet=True)
                     folders.append(folder)
                     break
@@ -150,34 +161,34 @@ class NzbQueue:
             registered = {nzo.work_name for nzo in self.__nzo_list}
 
         # Retryable folders from History
-        with HistoryDB() as history_db:
-            registered.update(os.path.basename(job["path"]) for job in history_db.get_retryable_jobs())
+        with sabnzbd.db_pool.connection() as history_db:
+            registered.update(get_filename(job["path"]) for job in history_db.get_retryable_jobs())
 
         # Anything waiting or active in post-processing is also a known item
-        registered.update(os.path.basename(nzo.download_path) for nzo in sabnzbd.PostProcessor.get_queue())
+        registered.update(get_filename(nzo.download_path) for nzo in sabnzbd.PostProcessor.get_queue())
 
         # Repair unregistered folders
         for folder in globber_full(cfg.download_dir.get_path()):
-            name = os.path.basename(folder)
+            name = get_filename(folder)
             if os.path.isdir(folder) and name not in registered and name not in IGNORED_FILES_AND_FOLDERS:
                 if action:
                     logging.info("Repairing job %s", folder)
                     self.repair_job(folder)
-                result.append(os.path.basename(folder))
+                result.append(get_filename(folder))
             else:
                 if action:
                     logging.info("Skipping repair for job %s", folder)
         return result
 
     def repair_job(
-        self, repair_folder: str, new_nzb: Optional[cherrypy._cpreqbody.Part] = None, password: Optional[str] = None
+        self, repair_folder: str, new_nzb: Optional[UploadFile] = None, password: Optional[str] = None
     ) -> Optional[str]:
         """Reconstruct admin for a single job folder, optionally with new NZB"""
         # Check if folder exists
         if not repair_folder or not os.path.exists(repair_folder):
             return None
 
-        name = os.path.basename(repair_folder)
+        name = get_filename(repair_folder)
         admin_path = os.path.join(repair_folder, JOB_ADMIN)
 
         # If Retry was used and a new NZB was uploaded
@@ -227,25 +238,35 @@ class NzbQueue:
         res, nzo_ids = process_single_nzb(
             old_nzo.filename, nzb_path, keep=True, reuse=old_nzo.download_path, nzo_id=old_nzo.nzo_id
         )
-        if res == 0 and nzo_ids:
+        if res == AddNzbFileResult.OK and nzo_ids:
             # Swap to old position
             new_nzo = self.get_nzo(nzo_ids[0])
+            # An accepted parse can send a rejected job directly to history
+            if new_nzo is None:
+                return
             self.__nzo_list.remove(new_nzo)
             self.__nzo_list.insert(old_position, new_nzo)
             # Reset reuse flag to make pause/abort on encryption possible
-            self.__nzo_table[nzo_ids[0]].reuse = None
+            new_nzo.reuse = None
 
     @NzbQueueLocker
-    def save(self, save_nzo: NzbObject | bool | None = None):
-        """Save queue, all nzo's or just the specified one"""
+    def save(self, save_nzo: NzbObject | list[NzbObject] | bool | None = None):
+        """Save queue, all nzo's, just the specified one or the ones in a list"""
         logging.info("Saving queue")
+
+        if isinstance(save_nzo, NzbObject):
+            save_nzo_ids = {save_nzo.nzo_id}
+        elif isinstance(save_nzo, list):
+            save_nzo_ids = {nzo.nzo_id for nzo in save_nzo}
+        else:
+            save_nzo_ids = set()
 
         nzo_ids = []
         # Aggregate nzo_ids and save each nzo
         for nzo in self.__nzo_list[:]:
             if not nzo.removed_from_queue:
                 nzo_ids.append(os.path.join(nzo.work_name, nzo.nzo_id))
-                if save_nzo is None or nzo is save_nzo:
+                if save_nzo is None or nzo.nzo_id in save_nzo_ids:
                     if not nzo.futuretype:
                         # Also includes save_data for NZO
                         nzo.save_to_disk()
@@ -340,32 +361,8 @@ class NzbQueue:
             nzo.status = Status.PAUSED
 
         self.__nzo_table[nzo.nzo_id] = nzo
-        if priority > HIGH_PRIORITY:
-            # Top and repair priority items are added to the top of the queue
-            self.__nzo_list.insert(0, nzo)
-        elif priority == LOW_PRIORITY:
-            self.__nzo_list.append(nzo)
-        else:
-            # for high priority we need to add the item at the bottom
-            # of any other high priority items above the normal priority
-            # for normal priority we need to add the item at the bottom
-            # of the normal priority items above the low priority
-            if self.__nzo_list:
-                pos = 0
-                added = False
-                for position in self.__nzo_list:
-                    if position.priority < priority:
-                        self.__nzo_list.insert(pos, nzo)
-                        added = True
-                        break
-                    pos += 1
-                if not added:
-                    # if there are no other items classed as a lower priority
-                    # then it will be added to the bottom of the queue
-                    self.__nzo_list.append(nzo)
-            else:
-                # if the queue is empty then simple append the item to the bottom
-                self.__nzo_list.append(nzo)
+        self.__insert_in_priority_order(nzo)
+
         if save:
             self.save(nzo)
 
@@ -381,7 +378,9 @@ class NzbQueue:
         return nzo.nzo_id
 
     @NzbQueueLocker
-    def remove(self, nzo_id: str, cleanup: bool = True, delete_all_data: bool = True) -> Optional[NzbObject]:
+    def remove(
+        self, nzo_id: str, cleanup: bool = True, delete_all_data: bool = True, save: bool = True
+    ) -> Optional[NzbObject]:
         """Remove NZO from queue.
         It can be added to history directly.
         Or, we do some clean-up, sometimes leaving some data.
@@ -396,7 +395,8 @@ class NzbQueue:
             if cleanup:
                 nzo.status = Status.DELETED
                 nzo.purge_data(delete_all_data=delete_all_data)
-            self.save(False)
+            if save:
+                self.save(False)
             return nzo
 
     @NzbQueueLocker
@@ -405,10 +405,13 @@ class NzbQueue:
         and downloader-disconnect, so intended for external use only!"""
         removed = []
         for nzo_id in nzo_ids:
-            if nzo := self.remove(nzo_id, delete_all_data=delete_all_data):
+            if nzo := self.remove(nzo_id, delete_all_data=delete_all_data, save=False):
                 removed.append(nzo_id)
                 # Start an alternative, if available
                 self.handle_duplicate_alternatives(nzo, success=False)
+
+        if removed:
+            self.save(False)
 
         # Any files left? Otherwise let's disconnect
         if not self.actives(grabs=False) and cfg.autodisconnect():
@@ -438,6 +441,7 @@ class NzbQueue:
                     removed.append(nzf_id)
                     nzo.abort_direct_unpacker()
                     post_done = nzo.remove_nzf(nzf)
+                    sabnzbd.Assembler.clear_ready_bytes(nzf)
                     if post_done:
                         if nzo.finished_files:
                             self.end_job(nzo)
@@ -581,11 +585,11 @@ class NzbQueue:
             sort_function = lambda nzo: nzo.final_name.lower()
         elif field == "size" or field == "bytes":
             logging.info("Sorting by size (reversed: %s)", reverse)
-            sort_function = lambda nzo: nzo.bytes
+            sort_function = attrgetter("bytes")
         elif field == "avg_age":
             reverse = not reverse
             logging.info("Sorting by average date... (reversed: %s)", reverse)
-            sort_function = lambda nzo: nzo.avg_date
+            sort_function = attrgetter("avg_date")
         elif field == "remaining":
             if self.__nzo_list:
                 logging.debug("Sorting by percentage downloaded...")
@@ -593,14 +597,14 @@ class NzbQueue:
         elif field == "remaining_bytes":
             if self.__nzo_list:
                 logging.debug("Sorting by remaining size...")
-            sort_function = lambda nzo: nzo.remaining
+            sort_function = attrgetter("remaining")
         else:
             logging.debug("Sort: %s not recognized", field)
             return
 
         # Apply sort by requested order, then restore priority ordering
         self.__nzo_list.sort(key=sort_function, reverse=reverse)
-        self.__nzo_list.sort(key=lambda nzo: nzo.priority, reverse=True)
+        self.__nzo_list.sort(key=attrgetter("priority"), reverse=True)
 
     def update_sort_order(self):
         """Resorts the queue if it is useful for the selected sort method"""
@@ -647,38 +651,7 @@ class NzbQueue:
 
             if nzo_id_pos1 != -1:
                 del self.__nzo_list[nzo_id_pos1]
-                if priority == FORCE_PRIORITY:
-                    # A top priority item (usually a completed download fetching pars)
-                    # is added to the top of the queue
-                    self.__nzo_list.insert(0, nzo)
-                    pos = 0
-                elif priority == LOW_PRIORITY:
-                    pos = len(self.__nzo_list)
-                    self.__nzo_list.append(nzo)
-                else:
-                    # for high priority we need to add the item at the bottom
-                    # of any other high priority items above the normal priority
-                    # for normal priority we need to add the item at the bottom
-                    # of the normal priority items above the low priority
-                    if self.__nzo_list:
-                        p = 0
-                        added = False
-                        for position in self.__nzo_list:
-                            if position.priority < priority:
-                                self.__nzo_list.insert(p, nzo)
-                                pos = p
-                                added = True
-                                break
-                            p += 1
-                        if not added:
-                            # if there are no other items classed as a lower priority
-                            # then it will be added to the bottom of the queue
-                            pos = len(self.__nzo_list)
-                            self.__nzo_list.append(nzo)
-                    else:
-                        # if the queue is empty then simple append the item to the bottom
-                        self.__nzo_list.append(nzo)
-                        pos = 0
+                pos = self.__insert_in_priority_order(nzo)
 
             logging.info(
                 "Set priority=%s for job %s => position=%s ", priority, self.__nzo_table[nzo_id].final_name, pos
@@ -697,6 +670,15 @@ class NzbQueue:
             return n
         except Exception:
             return -1
+
+    def __insert_in_priority_order(self, nzo: NzbObject) -> int:
+        """Insert a job into the priority-ordered queue and return its position.
+        Jobs join the back of their own priority group, so repair jobs outrank
+        forced ones and a group stays in the order its jobs arrived.
+        """
+        position = bisect.bisect_right(self.__nzo_list, -nzo.priority, key=lambda queued_nzo: -queued_nzo.priority)
+        self.__nzo_list.insert(position, nzo)
+        return position
 
     def has_forced_jobs(self) -> bool:
         """Check if the queue contains any Forced
@@ -796,7 +778,7 @@ class NzbQueue:
         if not nzo.nzo_id:
             self.add(nzo, quiet=True)
         self.remove(nzo.nzo_id, cleanup=False)
-        sabnzbd.Assembler.clear_ready_bytes(*nzo.files)
+        sabnzbd.Assembler.clear_ready_bytes(*nzo.files_table.values())
         sabnzbd.PostProcessor.process(nzo)
 
     def actives(self, grabs: bool = True) -> int:
@@ -981,7 +963,7 @@ class NzbQueue:
         """Check whether this name or md5sum is already
         in the queue or the post-processing queue"""
         lname = name.lower()
-        for nzo in self.__nzo_list + sabnzbd.PostProcessor.get_queue():
+        for nzo in chain(self.__nzo_list, sabnzbd.PostProcessor.get_queue()):
             # Skip any jobs already marked as duplicate, to prevent double-triggers
             # URL's do not have an MD5!
             if not nzo.duplicate and (
@@ -994,7 +976,7 @@ class NzbQueue:
     def have_duplicate_key(self, duplicate_key: str) -> bool:
         """Check whether this duplicate key is already
         in the queue or the post-processing queue"""
-        for nzo in self.__nzo_list + sabnzbd.PostProcessor.get_queue():
+        for nzo in chain(self.__nzo_list, sabnzbd.PostProcessor.get_queue()):
             # Skip any jobs already marked as duplicate, to prevent double-triggers
             if not nzo.duplicate and nzo.duplicate_key == duplicate_key:
                 return True
@@ -1023,7 +1005,9 @@ class NzbQueue:
                     if (nzo.duplicate == DuplicateStatus.DUPLICATE_ALTERNATIVE and cfg.no_dupes() != 4) or (
                         nzo.duplicate == DuplicateStatus.SMART_DUPLICATE_ALTERNATIVE and cfg.no_smart_dupes() != 4
                     ):
-                        logging.info("Resuming duplicate alternative %s for ", nzo.final_name, finished_nzo.final_name)
+                        logging.info(
+                            "Resuming duplicate alternative %s for %s", nzo.final_name, finished_nzo.final_name
+                        )
                         nzo.resume()
                     nzo.duplicate = None
                     return

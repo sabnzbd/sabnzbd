@@ -1,3 +1,13 @@
+// Falls back to the next element (e.g. a glyphicon) when the image fails to load,
+// without an inline onerror="" attribute in the template
+ko.bindingHandlers.faviconFallback = {
+    init: function(element) {
+        element.onerror = function() {
+            this.style.display = 'none';
+            this.nextElementSibling.style.display = 'inline-block';
+        };
+    }
+};
 ko.bindingHandlers.truncatedTextCenter = {
     update: function(element, valueAccessor, allBindingsAccessor) {
         var value = ko.utils.unwrapObservable(valueAccessor())
@@ -21,10 +31,8 @@ ko.bindingHandlers.longText = {
         // Input is an array
         var value = ko.utils.unwrapObservable(valueAccessor())
 
-        // Convert HTML entities for all but the Script (because of the (more)-link)
-        if(allBindingsAccessor.get('longTextType') != "Script") {
-            value = value.map(convertHTMLtoText)
-        }
+        // Escape HTML in the source lines (the markup below is added afterwards)
+        value = value.map(convertHTMLtoText)
 
         // Any <br>'s?
         var outputText = '';

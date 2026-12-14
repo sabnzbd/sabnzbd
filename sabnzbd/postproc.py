@@ -31,6 +31,7 @@ import rarfile
 from typing import Optional
 
 import sabnzbd
+import sabnzbd.par2repair
 from sabnzbd.newsunpack import (
     unpacker,
     par2_repair,
@@ -39,6 +40,7 @@ from sabnzbd.newsunpack import (
     build_filelists,
     rar_sort,
     is_sfv_file,
+    wait_for_direct_unpacker,
 )
 from threading import Thread, Event, RLock
 from sabnzbd.misc import (
@@ -51,11 +53,12 @@ from sabnzbd.misc import (
     SABRarFile,
 )
 from sabnzbd.filesystem import (
+    points_into_program_dir,
     real_path,
+    same_directory,
     get_unique_dir,
     move_to_path,
     make_script_path,
-    long_path,
     clip_path,
     renamer,
     remove_dir,
@@ -75,6 +78,8 @@ from sabnzbd.filesystem import (
     get_ext,
     get_filename,
     has_unwanted_extension,
+    RAR_RE,
+    RAR_FIRST_VOLUME_RE,
 )
 from sabnzbd.nzb import NzbObject
 from sabnzbd.sorting import Sorter
@@ -95,7 +100,6 @@ from sabnzbd.decorators import synchronized
 import sabnzbd.emailer as emailer
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
-import sabnzbd.database as database
 import sabnzbd.notifier as notifier
 import sabnzbd.utils.rarvolinfo as rarvolinfo
 import sabnzbd.utils.checkdir
@@ -241,6 +245,7 @@ class PostProcessor(Thread):
         for nzo in self.history_queue:
             if nzo.nzo_id in nzo_ids:
                 nzo.abort_direct_unpacker()
+                sabnzbd.par2repair.cancel(nzo)
                 if nzo.pp_active:
                     nzo.pp_active = False
                     try:
@@ -362,7 +367,7 @@ class PostProcessor(Thread):
             process_job(nzo)
 
             if nzo.to_be_removed:
-                with database.HistoryDB() as history_db:
+                with sabnzbd.db_pool.connection() as history_db:
                     history_db.remove(nzo.nzo_id)
                 nzo.purge_data()
 
@@ -385,6 +390,8 @@ def process_job(nzo: NzbObject) -> bool:
     all_ok = True
     # keep track of par problems
     par_error = False
+    # Signal the job went back to the queue for more par2 files
+    re_add = False
     # keep track of any unpacking errors
     unpack_error = False
     # Signal empty download
@@ -392,6 +399,7 @@ def process_job(nzo: NzbObject) -> bool:
     nzb_list = []
     one_folder = False
     newfiles = []
+    unwanted_failed = False
     # These need to be initialized in case of a crash
     workdir_complete = ""
     tmp_workdir_complete = None
@@ -452,6 +460,10 @@ def process_job(nzo: NzbObject) -> bool:
         # Send post-processing notification
         notifier.send_notification(T("Post-processing"), nzo.final_name, "pp", nzo.cat)
 
+        # Repair, unpack and the move to the complete folder all modify the files the
+        # DirectUnpacker is reading from the download folder, so it has to be done first
+        wait_for_direct_unpacker(nzo)
+
         # Par processing, if enabled
         if all_ok and flag_repair:
             par_error, re_add = parring(nzo)
@@ -470,6 +482,17 @@ def process_job(nzo: NzbObject) -> bool:
         # Check if user allows unsafe post-processing
         if flag_repair and cfg.safe_postproc():
             all_ok = all_ok and not par_error
+
+        # Without par2 there is nothing to repair missing articles with, except unrar using REV files
+        if all_ok and nzo.bytes_missing and not nzo.extrapars and cfg.safe_postproc():
+            _, rars, _, _, _ = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
+            if not (flag_unpack and cfg.enable_unrar() and rars):
+                emsg = T("Download failed - Not on your server(s)") + " - https://sabnzbd.org/not-complete"
+                nzo.fail_msg = emsg
+                nzo.set_unpack_info("Download", emsg)
+                nzo.status = Status.FAILED
+                all_ok = False
+                par_error = True
 
         if all_ok:
             # Fix encodings
@@ -501,8 +524,11 @@ def process_job(nzo: NzbObject) -> bool:
                 # Sanitize the resulting files
                 newfiles = sanitize_files(filelist=newfiles)
 
-                # Check unpacked files for unwanted extensions, the download-time check can miss files hidden inside archives
-                newfiles = remove_unwanted_files(nzo, newfiles, tmp_workdir_complete)
+                # Check unpacked files for unwanted extensions, the download-time check can miss files
+                # hidden inside archives
+                newfiles, unwanted_failed = remove_unwanted_files(nzo, newfiles, tmp_workdir_complete)
+                if unwanted_failed:
+                    all_ok = False
                 logging.info("Finished unpack_magic on %s", filename)
 
             if cfg.safe_postproc():
@@ -551,6 +577,29 @@ def process_job(nzo: NzbObject) -> bool:
         if not nzb_list:
             script_ret = 0
             script_error = False
+
+            # Run deobfuscation only on verified jobs, including jobs that only failed on unwanted files,
+            # so extensions revealed by deobfuscation are still removed from the failed result
+            if all_ok or (unwanted_failed and not unpack_error):
+                # Use par2 files to deobfuscate unpacked file names
+                # Only if we also run cleanup, so not to process the "regular" par2 files
+                if nzo.delete and cfg.process_unpacked_par2():
+                    newfiles = deobfuscate.recover_par2_names(newfiles)
+
+                if cfg.deobfuscate_final_filenames():
+                    # Deobfuscate the filenames
+                    logging.info("Running deobfuscate")
+                    newfiles = deobfuscate.deobfuscate(nzo, newfiles, nzo.final_name)
+                    # Deobfuscate the subtitles
+                    deobfuscate.deobfuscate_subtitles(nzo, newfiles)
+
+            # Check again for unwanted extensions, deobfuscation can reveal extensions the check after
+            # unpack could not see. Must run before the folder gets its final (or failed) name.
+            newfiles, deobfuscated_unwanted_failed = remove_unwanted_files(nzo, newfiles, tmp_workdir_complete)
+            if deobfuscated_unwanted_failed:
+                all_ok = False
+                unwanted_failed = True
+
             # Give destination its final name
             if cfg.folder_rename() and tmp_workdir_complete and not one_folder:
                 if not all_ok:
@@ -570,7 +619,7 @@ def process_job(nzo: NzbObject) -> bool:
                     # Better disable sorting because filenames are all off now
                     file_sorter.sorter_active = False
 
-            if empty:
+            if empty or unwanted_failed:
                 job_result = -1
             else:
                 job_result = int(par_error) + int(bool(unpack_error)) * 2
@@ -586,20 +635,6 @@ def process_job(nzo: NzbObject) -> bool:
                         nzo.set_unpack_info("Unpack", T("Failed to move files"))
                         nzo.fail_msg = T("Failed to move files")
                         all_ok = False
-
-            # Run deobfuscation only on verified jobs
-            if all_ok:
-                # Use par2 files to deobfuscate unpacked file names
-                # Only if we also run cleanup, so not to process the "regular" par2 files
-                if nzo.delete and cfg.process_unpacked_par2():
-                    newfiles = deobfuscate.recover_par2_names(newfiles)
-
-                if cfg.deobfuscate_final_filenames():
-                    # Deobfuscate the filenames
-                    logging.info("Running deobfuscate")
-                    newfiles = deobfuscate.deobfuscate(nzo, newfiles, nzo.final_name)
-                    # Deobfuscate the subtitles
-                    deobfuscate.deobfuscate_subtitles(nzo, newfiles)
 
             # Always run the user script, even for failed jobs (see #3336)
             # The script receives job_result indicating success/failure
@@ -629,7 +664,9 @@ def process_job(nzo: NzbObject) -> bool:
 
             # Email the results
             if cfg.email_endjob():
-                if cfg.email_endjob() == 1 or (cfg.email_endjob() == 2 and (unpack_error or par_error or script_error)):
+                if cfg.email_endjob() == 1 or (
+                    cfg.email_endjob() == 2 and (unpack_error or par_error or script_error or unwanted_failed)
+                ):
                     emailer.endjob(
                         nzo.final_name,
                         nzo.cat,
@@ -642,14 +679,6 @@ def process_job(nzo: NzbObject) -> bool:
                         script_log,
                         script_ret,
                     )
-
-            if script_log and len(script_log.rstrip().split("\n")) > 1:
-                # Can do this only now, otherwise it would show up in the email
-                nzo.set_unpack_info(
-                    "Script",
-                    '%s <a href="./scriptlog?name=%s">(%s)</a>' % (script_line, nzo.nzo_id, T("More")),
-                    unique=True,
-                )
 
         # Cleanup again, including NZB files
         if all_ok and os.path.isdir(workdir_complete):
@@ -684,6 +713,10 @@ def process_job(nzo: NzbObject) -> bool:
                 "",
                 0,
             )
+
+    finally:
+        if not re_add:
+            sabnzbd.par2repair.discard(nzo)
 
     workdir_notifcation_action = workdir_complete
     if all_ok:
@@ -726,7 +759,7 @@ def process_job(nzo: NzbObject) -> bool:
     # Log the overall time taken for postprocessing
     postproc_time = int(time.time() - start)
 
-    with database.HistoryDB() as history_db:
+    with sabnzbd.db_pool.connection() as history_db:
         # Add the nzo to the database. Only the path, script and time taken is passed
         # Other information is obtained from the nzo
         history_db.add_history_db(nzo, workdir_complete, postproc_time, script_log, script_line)
@@ -753,7 +786,7 @@ def get_complete_directory(nzo: NzbObject) -> tuple[str, Sorter, bool]:
         catdir = catdir[:-1]
         create_job_dir = False
 
-    complete_dir = long_path(real_path(cfg.complete_dir.get_path(), catdir))
+    complete_dir = real_path(cfg.complete_dir.get_path(), catdir)
 
     # Initialize the sorter and let it construct a path for the Complete directory
     file_sorter = Sorter(
@@ -779,6 +812,20 @@ def prepare_extraction_path(nzo: NzbObject) -> tuple[str, str, Sorter, bool, Opt
     """
     complete_dir, file_sorter, create_job_dir = get_complete_directory(nzo)
     marker_file = None
+
+    # Checked again here, as links could have changed or sorting could lead there
+    if points_into_program_dir(complete_dir, without_job_folder=not create_job_dir):
+        logging.error(T("Folder %s is inside the program folder, this is not allowed"), clip_path(complete_dir))
+        raise IOError
+
+    # Values from the job may never make sorting leave the folder it started in
+    if (
+        file_sorter.sorter_active
+        and not file_sorter.has_absolute_sort_string()
+        and not same_directory(file_sorter.original_path, complete_dir)
+    ):
+        logging.error(T("Folder %s is outside the Complete folder, this is not allowed"), clip_path(complete_dir))
+        raise IOError
 
     if not create_job_dir:
         workdir_complete = create_all_dirs(complete_dir, apply_permissions=True)
@@ -856,8 +903,8 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
         # This can happen even if par2 is present, it is always performed
         # so that in the next section the try_rar_check can be used if no
         # par2 check was performed in the previous part
-        _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False)
-        if not rars:
+        _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False, extra_dirs=nzo.sub_directories())
+        if not rars or rar_sets_missing_first_volume(rars):
             # Returns number of renamed RAR's
             rar_renamer(nzo)
 
@@ -876,7 +923,7 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
             # If no luck with SFV, do RAR-check
             if sfv_check_result is None and cfg.enable_unrar():
                 # Check for RAR's with a sensible extension
-                _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False)
+                _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False, extra_dirs=nzo.sub_directories())
                 if rars:
                     par_error = not try_rar_check(nzo, rars)
 
@@ -925,7 +972,7 @@ def try_sfv_check(nzo: NzbObject) -> Optional[bool]:
 
     result = sfv_check(sfvs, nzo)
     if not result:
-        print_sfv = [os.path.basename(sfv) for sfv in sfvs]
+        print_sfv = [get_filename(sfv) for sfv in sfvs]
         fail_msg = T('Some files failed to verify against "%s"') % "; ".join(print_sfv)
         nzo.set_unpack_info("Repair", fail_msg)
         nzo.status = Status.FAILED
@@ -978,6 +1025,24 @@ def try_rar_check(nzo: NzbObject, rars: list[str]) -> bool:
     else:
         # No rar-files, so just continue
         return True
+
+
+def rar_sets_missing_first_volume(rars: list[str]) -> bool:
+    """Check if any RAR set, grouped by name, lacks its first volume (.rar or .part01.rar).
+    This happens when every volume has a different name, so each looks like a set of its own.
+    """
+    all_sets = set()
+    sets_with_first_volume = set()
+    for rar in rars:
+        rar = rar.lower()
+        match = RAR_RE.search(rar)
+        if not match:
+            continue
+        setname = rar[: match.start()]
+        all_sets.add(setname)
+        if RAR_FIRST_VOLUME_RE.match(match.group(1)):
+            sets_with_first_volume.add(setname)
+    return all_sets != sets_with_first_volume
 
 
 def rename_rar_file(filename: str, setname: str, download_path: str, extension: str) -> None:
@@ -1177,17 +1242,20 @@ def cleanup_list(filelist: list[str], base_dir: str, skip_nzb: bool) -> list[str
     return remaining_files
 
 
-def remove_unwanted_files(nzo: NzbObject, filelist: list[str], base_dir: str) -> list[str]:
+def remove_unwanted_files(nzo: NzbObject, filelist: list[str], base_dir: str) -> tuple[list[str], bool]:
     """Remove all files of the job that match the unwanted extensions.
-    The download-time check can be bypassed, for example by files
-    hidden inside nested archives, or within PAR2 repair data,
-    so the files produced by unpacking are verified again.
-    Only the tracked files are considered, so files of other jobs
-    in a shared folder are left alone. Returns the remaining files.
+    The download-time check can be bypassed, for example by files hidden
+    inside nested archives or PAR2 repair data, or by obfuscated files that
+    only get their real extension during deobfuscation, so the final files
+    are verified again. Only the tracked files are considered, so files of
+    other jobs in a shared folder are left alone.
+    The job can no longer be paused at this point, so unwanted files are
+    always removed. If the configured action is to fail the job, the job is
+    marked as failed. Returns the remaining files and whether the job failed.
     """
     # Skip if not configured or after an explicit user override of the unwanted extension pause
     if not cfg.unwanted_extensions() or not cfg.action_on_unwanted_extensions() or nzo.unwanted_ext == 2:
-        return filelist
+        return filelist, False
 
     remaining_files = []
     removed_files = []
@@ -1203,12 +1271,17 @@ def remove_unwanted_files(nzo: NzbObject, filelist: list[str], base_dir: str) ->
                 logging.info("Traceback: ", exc_info=True)
         remaining_files.append(path)
 
+    job_failed = False
     if removed_files:
         nzo.set_unpack_info("Unpack", T("Removed %s files with unwanted extensions") % len(removed_files))
-
-    # Remove the directories the removed files left behind, if they are now empty
-    remove_empty_parent_directories(base_dir, removed_files)
-    return remaining_files
+        if cfg.action_on_unwanted_extensions() == 2:
+            logging.debug("Unwanted extension ... failing job")
+            job_failed = True
+            if not nzo.fail_msg:
+                nzo.fail_msg = T("Aborted, unwanted extension detected")
+        # Remove the directories the removed files left behind, if they are now empty
+        remove_empty_parent_directories(base_dir, removed_files)
+    return remaining_files, job_failed
 
 
 def prefix(path: str, pre: str) -> str:
@@ -1265,7 +1338,9 @@ def one_file_or_folder(folder: str) -> str:
     return folder
 
 
-TAG_RE = re.compile(r"<[^>]+>")
+# Also matches a tag missing its closing ">", so an unclosed "<img ..." can't
+# survive to be completed by markup added when rendering (XSS)
+TAG_RE = re.compile(r"<[^>\n]*>?")
 
 
 def get_last_line(txt: str) -> str:
@@ -1300,13 +1375,18 @@ def remove_samples(path: str):
 
     # Make sure we skip false-positives
     if len(files_to_delete) < nr_files:
-        for path in files_to_delete:
+        removed_files = []
+        for sample_path in files_to_delete:
             try:
-                logging.info("Removing unwanted sample file %s", path)
-                remove_file(path)
+                logging.info("Removing unwanted sample file %s", sample_path)
+                remove_file(sample_path)
+                removed_files.append(sample_path)
             except Exception:
-                logging.error(T("Removing %s failed"), clip_path(path))
+                logging.error(T("Removing %s failed"), clip_path(sample_path))
                 logging.info("Traceback: ", exc_info=True)
+
+        # Remove the folders the samples left behind, if they are now empty
+        remove_empty_parent_directories(path, removed_files)
     else:
         logging.info("Skipping sample-removal, false-positive")
 

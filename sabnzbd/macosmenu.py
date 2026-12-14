@@ -33,38 +33,38 @@ from Foundation import (
     NSTimer,
     NSRunLoop,
     NSDefaultRunLoopMode,
-    NSColor,
-    NSFont,
-    NSImage,
     NSAttributedString,
     NSUserNotification,
     NSUserNotificationCenter,
 )
 from AppKit import (
+    NSColor,
+    NSFont,
+    NSImage,
     NSStatusBar,
     NSMenu,
     NSMenuItem,
-    NSAlternateKeyMask,
+    NSEventModifierFlagOption,
     NSTerminateNow,
     NSEventTrackingRunLoopMode,
     NSVariableStatusItemLength,
     NSForegroundColorAttributeName,
     NSFontAttributeName,
-    NSOnState,
-    NSOffState,
+    NSControlStateValueOn,
+    NSControlStateValueOff,
     NSBaselineOffsetAttributeName,
     NSParagraphStyleAttributeName,
     NSMutableParagraphStyle,
     NSParagraphStyle,
-    NSCenterTextAlignment,
+    NSTextAlignmentCenter,
 )
 
 import sabnzbd
 import sabnzbd.cfg
 
-from sabnzbd.filesystem import diskspace
+from sabnzbd.filesystem import diskspace_all
 from sabnzbd.misc import to_units
-from sabnzbd.constants import VALID_ARCHIVES, VALID_NZB_FILES, MEBI, Status
+from sabnzbd.constants import VALID_ARCHIVES, VALID_NZB_FILES, MEBI, DEF_PORT, Status
 from sabnzbd.panic import launch_a_browser
 
 from sabnzbd.api import fast_queue
@@ -91,7 +91,8 @@ class SABnzbdDelegate(NSObject):
             time.sleep(0.5)
 
         # Set this thread as default handler for notification actions
-        DefaultUserNotificationCenter.setDelegate_(self)
+        if DefaultUserNotificationCenter:
+            DefaultUserNotificationCenter.setDelegate_(self)
 
         # Do we want the menu
         if sabnzbd.cfg.tray_icon():
@@ -157,7 +158,7 @@ class SABnzbdDelegate(NSObject):
         )
         self.purgequeue_menu_item.setRepresentedObject_("queue")
         self.purgequeue_menu_item.setAlternate_(YES)
-        self.purgequeue_menu_item.setKeyEquivalentModifierMask_(NSAlternateKeyMask)
+        self.purgequeue_menu_item.setKeyEquivalentModifierMask_(NSEventModifierFlagOption)
         self.menu.addItem_(self.purgequeue_menu_item)
 
         # History Item
@@ -173,7 +174,7 @@ class SABnzbdDelegate(NSObject):
         )
         self.purgehistory_menu_item.setRepresentedObject_("history")
         self.purgehistory_menu_item.setAlternate_(YES)
-        self.purgehistory_menu_item.setKeyEquivalentModifierMask_(NSAlternateKeyMask)
+        self.purgehistory_menu_item.setKeyEquivalentModifierMask_(NSEventModifierFlagOption)
         self.menu.addItem_(self.purgehistory_menu_item)
 
         self.menu.addItem_(NSMenuItem.separatorItem())
@@ -386,7 +387,7 @@ class SABnzbdDelegate(NSObject):
             if paused:
                 self.state = T("Paused")
                 if sabnzbd.Scheduler.pause_int() != "0":
-                    self.setMenuTitle_("\n%s\n%s\n" % (T("Paused"), sabnzbd.Scheduler.pause_int()))
+                    self.setMenuTitle_("%s\n%s" % (T("Paused"), sabnzbd.Scheduler.pause_int()))
                 else:
                     self.setMenuTitle_("")
             elif bytes_left > 0:
@@ -396,7 +397,7 @@ class SABnzbdDelegate(NSObject):
                 if "M" in speed and len(speed) > 5:
                     speed = speed.replace(" ", "")
                 time_left = (bpsnow > 10 and time_left) or "------"
-                self.setMenuTitle_("\n\n%s\n%sB/s\n" % (time_left, speed))
+                self.setMenuTitle_("%s\n%sB/s" % (time_left, speed))
             else:
                 self.state = T("Idle")
                 self.setMenuTitle_("")
@@ -434,15 +435,15 @@ class SABnzbdDelegate(NSObject):
                 for i in range(speedsValues):
                     menuitem = self.menu_speed.itemAtIndex_(i)
                     if sabnzbd.Downloader.bandwidth_perc == int(menuitem.representedObject()):
-                        menuitem.setState_(NSOnState)
+                        menuitem.setState_(NSControlStateValueOn)
                     else:
-                        menuitem.setState_(NSOffState)
+                        menuitem.setState_(NSControlStateValueOff)
         except Exception:
             logging.info("[macos] speedlimitUpdate Exception", exc_info=True)
 
     def diskspaceUpdate(self):
         try:
-            download_dir, complete_dir = diskspace()
+            download_dir, complete_dir = diskspace_all()
             self.completefolder_menu_item.setTitle_("%s (%.2f GB)" % (T("Complete Folder"), complete_dir.free))
             self.incompletefolder_menu_item.setTitle_("%s (%.2f GB)" % (T("Incomplete Folder"), download_dir.free))
         except Exception:
@@ -452,13 +453,12 @@ class SABnzbdDelegate(NSObject):
         try:
             style = NSMutableParagraphStyle.new()
             style.setParagraphStyle_(NSParagraphStyle.defaultParagraphStyle())
-            style.setAlignment_(NSCenterTextAlignment)
+            style.setAlignment_(NSTextAlignmentCenter)
             style.setLineSpacing_(0.0)
             style.setMaximumLineHeight_(9.0)
-            style.setParagraphSpacing_(-3.0)
 
             titleAttributes = {
-                NSBaselineOffsetAttributeName: -5.0,
+                NSBaselineOffsetAttributeName: 0.75 - 4.25 * text.count("\n"),
                 NSFontAttributeName: NSFont.menuFontOfSize_(9.0),
                 NSParagraphStyleAttributeName: style,
             }
@@ -510,27 +510,27 @@ class SABnzbdDelegate(NSObject):
         subprocess.run(["/usr/bin/open", folder2open])
 
     def restartAction_(self, sender):
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
         logging.info("Restart requested by tray")
         sabnzbd.trigger_restart()
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
 
     def restartSafeHost_(self, sender):
         sabnzbd.cfg.web_host.set("127.0.0.1")
-        sabnzbd.cfg.web_port.set("8080")
+        sabnzbd.cfg.web_port.set(DEF_PORT)
         sabnzbd.cfg.enable_https.set(False)
         sabnzbd.config.save_config()
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
         sabnzbd.trigger_restart()
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
 
     def restartNoLogin_(self, sender):
         sabnzbd.cfg.username.set("")
         sabnzbd.cfg.password.set("")
         sabnzbd.config.save_config()
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
         sabnzbd.trigger_restart()
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
 
     def application_openFiles_(self, nsapp, filenames):
         # logging.info('[macos] file open')
@@ -544,7 +544,7 @@ class SABnzbdDelegate(NSObject):
 
     def applicationShouldTerminate_(self, sender):
         logging.info("[macos] application terminating")
-        self.setMenuTitle_("\n\n%s\n" % (T("Stopping...")))
+        self.setMenuTitle_(T("Stopping..."))
         self.status_item.setHighlightMode_(NO)
         sabnzbd.shutdown_program()
         return NSTerminateNow
@@ -558,6 +558,9 @@ class SABnzbdDelegate(NSObject):
         button_action: Optional[str] = None,
     ):
         """Send a macOS notification, optionally with 1 action button"""
+        if not DefaultUserNotificationCenter:
+            return
+
         notification = NSUserNotification.alloc().init()
         notification.setTitle_(title)
         notification.setSubtitle_(subtitle)

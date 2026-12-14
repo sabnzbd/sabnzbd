@@ -19,7 +19,9 @@
 tests.test_filesystem - Testing functions in filesystem.py
 """
 
+import array
 import datetime
+import errno
 import io
 import pickle
 import stat
@@ -42,12 +44,42 @@ import sabnzbd
 import sabnzbd.cfg
 from sabnzbd import cfg
 import sabnzbd.filesystem as filesystem
-from sabnzbd.constants import DEF_FOLDER_MAX, DEF_FILE_MAX, JOB_ADMIN
+from sabnzbd.constants import (
+    DEF_FOLDER_MAX,
+    DEF_FILE_MAX,
+    JOB_ADMIN,
+    DEF_DOWNLOAD_DIR,
+    DEF_COMPLETE_DIR,
+    NORMAL_PRIORITY,
+    DuplicateStatus,
+    Status,
+)
+from sabnzbd.nzb import NzbObject
+from sabnzbd.nzb.article import Article, ArticleSaver
+from sabnzbd.nzb.file import NzbFile, NzbFileSaver
+from sabnzbd.nzb.object import NzbObjectSaver
+from sabnzbd.par2file import FilePar2Info
 
 # Set the global uid for fake filesystems to a non-root user;
 # by default this depends on the user running pytest.
 global_uid = 1000
 set_uid(global_uid)
+
+
+def _symlinks_available() -> bool:
+    """On Windows, creating a symlink needs an elevated shell or Developer Mode.
+    Probe it once, so tests that need real symlinks skip instead of erroring."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(tmp, os.path.join(tmp, "link"), target_is_directory=True)
+            return True
+        except (OSError, NotImplementedError, AttributeError):
+            return False
+
+
+needs_symlinks = pytest.mark.skipif(
+    not _symlinks_available(), reason="Creating symlinks requires elevation or Developer Mode"
+)
 
 
 class TestFileFolderNameSanitizer:
@@ -478,7 +510,9 @@ class TestSanitizeFiles:
 class TestSameDirectory:
     def test_nothing_in_common_win_paths(self):
         assert 0 == filesystem.same_directory("C:\\", "D:\\")
-        assert 0 == filesystem.same_directory("C:\\", "/home/test")
+        if not sys.platform.startswith("win"):
+            # On Windows this resolves to the current drive, so it can be a sub-folder of C:\
+            assert 0 == filesystem.same_directory("C:\\", "/home/test")
 
     def test_nothing_in_common_unix_paths(self):
         assert 0 == filesystem.same_directory("/home/", "/data/test")
@@ -490,8 +524,8 @@ class TestSameDirectory:
     @pytest.mark.platform("linux")
     def test_posix_fun(self):
         assert 1 == filesystem.same_directory("/test", "/test")
-        # IEEE 1003.1-2017 par. 4.13 for details
-        assert 0 == filesystem.same_directory("/test", "//test")
+        # IEEE 1003.1-2017 par. 4.13 allows // to be special, but realpath() treats it as /
+        assert 1 == filesystem.same_directory("/test", "//test")
         assert 1 == filesystem.same_directory("/test", "///test")
         assert 1 == filesystem.same_directory("/test", "/test/")
         assert 1 == filesystem.same_directory("/test", "/test//")
@@ -507,7 +541,8 @@ class TestSameDirectory:
     def test_subfolder(self):
         assert 2 == filesystem.same_directory("/home/test123", "/home/test123/sub")
         assert 2 == filesystem.same_directory("/test", "/test/./test")
-        assert 2 == filesystem.same_directory("/home/../test", "/test/./test")
+        # Not /home, on macOS that is a link and .. is resolved after following it
+        assert 2 == filesystem.same_directory("/sabnzbd_test/../test", "/test/./test")
 
     @pytest.mark.skipif(not sys.platform.startswith("win"), reason="Relies on os.sep so should only run on Windows")
     def test_windows(self):
@@ -528,6 +563,21 @@ class TestSameDirectory:
         assert 0 == filesystem.same_directory("tesT", "Test")
         assert 0 == filesystem.same_directory("/test/../Home", "/home")
 
+    @needs_symlinks
+    def test_links_are_resolved(self, tmp_path):
+        base = str(tmp_path)
+        incomplete = os.path.join(base, "incomplete")
+        os.makedirs(os.path.join(incomplete, "sub"))
+        link_to_sub = os.path.join(base, "link_to_sub")
+        os.symlink(os.path.join(incomplete, "sub"), link_to_sub)
+        link_to_incomplete = os.path.join(base, "link_to_incomplete")
+        os.symlink(incomplete, link_to_incomplete)
+
+        assert 2 == filesystem.same_directory(incomplete, link_to_sub)
+        assert 1 == filesystem.same_directory(incomplete, link_to_incomplete)
+        assert 2 == filesystem.same_directory(link_to_incomplete, os.path.join(incomplete, "sub"))
+        assert 0 == filesystem.same_directory(link_to_sub, incomplete)
+
 
 class TestPointsIntoAdminDir:
     def test_by_name(self, tmp_path):
@@ -543,6 +593,7 @@ class TestPointsIntoAdminDir:
         # Only a full part counts, not a name that merely starts with it
         assert not filesystem.points_into_admin_dir(os.path.join(base, JOB_ADMIN + "-data", "testfile.rar"), base)
 
+    @needs_symlinks
     def test_link_cannot_hide_it(self, tmp_path):
         """On Windows an NTFS 8.3 alias ("__ADMI~1") points at the admin folder under a
         different name, exactly like a link does here, so the name cannot be trusted"""
@@ -593,6 +644,7 @@ class TestPointsOutside:
         assert filesystem.points_outside(base, os.path.join(base, os.pardir, "file.bin"))
         assert filesystem.points_outside(base, os.path.join(base, "sub", os.pardir, os.pardir, "file.bin"))
 
+    @needs_symlinks
     def test_root_reached_through_a_link_is_fine(self, tmp_path):
         """The download and complete folder are allowed to be a link"""
         base = str(tmp_path)
@@ -606,6 +658,9 @@ class TestPointsOutside:
         assert not filesystem.points_outside(real, os.path.join(link, "file.bin"))
         assert filesystem.points_outside(link, os.path.join(link, os.pardir, "file.bin"))
 
+    @pytest.mark.skipif(
+        sys.platform.startswith("win"), reason="Windows collapses '..' before the filesystem resolves links"
+    )
     def test_link_inside_the_root_cannot_redirect(self, tmp_path):
         base = str(tmp_path)
         root = os.path.join(base, "root")
@@ -618,7 +673,153 @@ class TestPointsOutside:
         assert not filesystem.points_outside(root, os.path.join(root, "pivot", "file.bin"))
 
 
+class TestPointsIntoProgramDir:
+    @pytest.fixture
+    def prog_dir(self, tmp_path, monkeypatch):
+        prog_dir = os.path.join(str(tmp_path), "prog")
+        os.makedirs(os.path.join(prog_dir, "interfaces", "Glitter", "templates"))
+        monkeypatch.setattr(sabnzbd, "DIR_PROG", prog_dir)
+        return prog_dir
+
+    def test_program_dir(self, prog_dir):
+        assert filesystem.points_into_program_dir(prog_dir)
+        assert filesystem.points_into_program_dir(os.path.join(prog_dir, "interfaces", "Glitter", "templates"))
+        assert filesystem.points_into_program_dir(os.path.join(prog_dir, "Downloads"))
+        assert filesystem.points_into_program_dir(os.path.join(prog_dir, "Downloads", "other"))
+        assert filesystem.points_into_program_dir(os.path.join(prog_dir, "Downloads", "complete", os.pardir))
+
+    def test_default_download_dirs_allowed(self, prog_dir):
+        """Where they end up when the INI is stored in the program folder"""
+        assert not filesystem.points_into_program_dir(os.path.join(prog_dir, DEF_DOWNLOAD_DIR))
+        assert not filesystem.points_into_program_dir(os.path.join(prog_dir, DEF_COMPLETE_DIR))
+        assert not filesystem.points_into_program_dir(os.path.join(prog_dir, DEF_COMPLETE_DIR, "movies"))
+
+    def test_default_download_dirs_case_insensitive(self, prog_dir, monkeypatch):
+        """On macOS and Windows another casing is the same folder"""
+        monkeypatch.setattr(sabnzbd, "MACOS", True)
+        assert not filesystem.points_into_program_dir(os.path.join(prog_dir, DEF_COMPLETE_DIR.upper(), "movies"))
+        assert filesystem.points_into_program_dir(os.path.join(prog_dir, "INTERFACES"))
+
+    def test_long_path(self, prog_dir):
+        assert not filesystem.points_into_program_dir(
+            filesystem.long_path(os.path.join(prog_dir, DEF_COMPLETE_DIR, "movies"))
+        )
+        assert filesystem.points_into_program_dir(filesystem.long_path(os.path.join(prog_dir, "interfaces")))
+
+    def test_outside(self, prog_dir):
+        assert not filesystem.points_into_program_dir(prog_dir + "-data")
+        assert not filesystem.points_into_program_dir(os.path.join(os.path.dirname(prog_dir), "complete"))
+
+    def test_parent_of_program_dir(self, prog_dir):
+        """Jobs without a job folder could otherwise write into the program folder"""
+        parent_dir = os.path.dirname(prog_dir)
+        assert filesystem.points_into_program_dir(parent_dir, without_job_folder=True)
+        assert filesystem.points_into_program_dir(os.path.dirname(parent_dir), without_job_folder=True)
+        # Each job gets its own new folder, so it cannot end up in the program folder
+        assert not filesystem.points_into_program_dir(parent_dir)
+        # The program folder itself is never allowed
+        assert filesystem.points_into_program_dir(prog_dir)
+
+    @needs_symlinks
+    def test_link_into_program_dir(self, prog_dir):
+        link = os.path.join(os.path.dirname(prog_dir), "complete")
+        os.symlink(os.path.join(prog_dir, "interfaces"), link)
+        assert filesystem.points_into_program_dir(link)
+        assert filesystem.points_into_program_dir(os.path.join(link, "Glitter", "templates"))
+
+    @needs_symlinks
+    def test_link_inside_allowed_dir(self, prog_dir):
+        complete_dir = os.path.join(prog_dir, DEF_COMPLETE_DIR)
+        os.makedirs(complete_dir)
+        os.symlink(os.path.join(prog_dir, "interfaces"), os.path.join(complete_dir, "link"))
+        assert filesystem.points_into_program_dir(os.path.join(complete_dir, "link", "Glitter"))
+
+    @needs_symlinks
+    def test_allowed_dir_as_link(self, prog_dir):
+        """A linked default folder should not make its target allowed"""
+        os.makedirs(os.path.join(prog_dir, "Downloads"))
+        interfaces = os.path.join(prog_dir, "interfaces")
+        os.symlink(interfaces, os.path.join(prog_dir, DEF_COMPLETE_DIR), target_is_directory=True)
+        assert filesystem.points_into_program_dir(os.path.join(prog_dir, DEF_COMPLETE_DIR))
+        assert filesystem.points_into_program_dir(interfaces)
+
+    @needs_symlinks
+    def test_allowed_dir_linked_outside(self, prog_dir, tmp_path):
+        outside = os.path.join(str(tmp_path), "outside")
+        os.makedirs(outside)
+        os.makedirs(os.path.join(prog_dir, "Downloads"))
+        os.symlink(outside, os.path.join(prog_dir, DEF_COMPLETE_DIR), target_is_directory=True)
+        assert not filesystem.points_into_program_dir(os.path.join(prog_dir, DEF_COMPLETE_DIR, "movies"))
+
+
 class TestMoveToPath:
+    @pytest.mark.config({"overwrite_files": True})
+    @pytest.mark.parametrize(
+        "destination_kind",
+        ["outside", pytest.param("parent_link", marks=needs_symlinks), pytest.param("leaf_link", marks=needs_symlinks)],
+    )
+    def test_outside_destination_is_not_deleted(self, tmp_path, destination_kind):
+        root = tmp_path / "complete"
+        outside = tmp_path / "outside"
+        root.mkdir()
+        outside.mkdir()
+        source = tmp_path / "source.bin"
+        source.write_bytes(b"new data")
+        victim = outside / "victim.bin"
+        victim.write_bytes(b"keep me")
+
+        if destination_kind == "parent_link":
+            (root / "sub").symlink_to(outside, target_is_directory=True)
+            destination = root / "sub" / victim.name
+        elif destination_kind == "leaf_link":
+            destination = root / victim.name
+            destination.symlink_to(victim)
+        else:
+            destination = victim
+
+        assert filesystem.move_to_path(str(source), str(destination), root=str(root)) == (False, None)
+        assert victim.read_bytes() == b"keep me"
+        assert source.read_bytes() == b"new data"
+        if destination_kind == "leaf_link":
+            assert destination.is_symlink()
+
+    @pytest.mark.config({"overwrite_files": True})
+    @pytest.mark.parametrize("with_root", [True, False])
+    def test_existing_destination_inside_root_is_overwritten(self, tmp_path, with_root):
+        root = tmp_path / "complete"
+        root.mkdir()
+        source = tmp_path / "source.bin"
+        source.write_bytes(b"new data")
+        destination = root / "moved.bin"
+        destination.write_bytes(b"old data")
+
+        assert filesystem.move_to_path(str(source), str(destination), root=str(root) if with_root else None) == (
+            True,
+            str(destination),
+        )
+        assert destination.read_bytes() == b"new data"
+        assert not source.exists()
+
+    @needs_symlinks
+    @pytest.mark.config({"overwrite_files": False})
+    def test_outside_leaf_link_gets_unique_destination(self, tmp_path):
+        root = tmp_path / "complete"
+        root.mkdir()
+        source = tmp_path / "source.bin"
+        source.write_bytes(b"new data")
+        victim = tmp_path / "victim.bin"
+        victim.write_bytes(b"keep me")
+        destination = root / victim.name
+        destination.symlink_to(victim)
+        unique = root / "victim.1.bin"
+
+        assert filesystem.move_to_path(str(source), str(destination), root=str(root)) == (True, str(unique))
+        assert unique.read_bytes() == b"new data"
+        assert victim.read_bytes() == b"keep me"
+        assert destination.is_symlink()
+        assert not source.exists()
+
+    @needs_symlinks
     def test_link_in_a_parent_cannot_redirect(self, tmp_path):
         """A linked directory in the path redirects the move just like a linked leaf"""
         base = str(tmp_path)
@@ -1459,6 +1660,9 @@ class TestRenamer:
         # Cleanup working directory
         shutil.rmtree(dirname)
 
+    @pytest.mark.skipif(
+        sys.platform.startswith("win"), reason="Windows collapses '..' before the filesystem resolves links"
+    )
     def test_link_cannot_redirect_rename(self, tmp_path):
         """The filesystem resolves a link before it handles "..", so "pivot/.." lands one
         level higher than normalizing the path on its own suggests"""
@@ -1521,6 +1725,146 @@ class TestRestrictedUnpickler:
         assert isinstance(data, dict) and data
         feed_jobs = next(iter(data.values()))
         assert isinstance(feed_jobs, dict) and feed_jobs
+
+
+class TestQueuePickleTypes:
+    """Every attribute saved for a queued job, filled with the type it holds at runtime"""
+
+    @staticmethod
+    def queue_objects():
+        nzo = NzbObject.__new__(NzbObject)
+        nzf = NzbFile.__new__(NzbFile)
+        article = Article.__new__(Article)
+        nzf_id = "SABnzbd_nzf_test"
+
+        article_values = {
+            "article": "part1of2@example",
+            "art_id": "SABnzbd_article_test",
+            "bytes": 1000,
+            "lowest_partnum": True,
+            "decoded": True,
+            "data_begin": 0,
+            "data_size": 990,
+            "on_disk": True,
+            "failed": False,
+            "nzf": nzf,
+            "crc32": 0x1234ABCD,
+            "decoded_size": 990,
+            "block_size": 512,
+            "block_crcs": array.array("I", [1, 2, 3]),
+        }
+        nzf_values = {
+            "date": datetime.datetime(2024, 1, 1, 12, 0),
+            "filename": "test.part01.rar",
+            "filename_checked": True,
+            "filepath": "/downloads/incomplete/test/test.part01.rar",
+            "type": "yenc",
+            "is_par2": False,
+            "vol": 1,
+            "blocks": 2,
+            "setname": "test",
+            "articles": {article: article},
+            "decodetable": [article],
+            "bytes": 1000,
+            "bytes_left": 0,
+            "nzo": nzo,
+            "nzf_id": nzf_id,
+            "deleted": False,
+            "import_finished": True,
+            "crc32": 0x1234ABCD,
+            "assembled": True,
+            "direct_written": True,
+            "md5of16k": b"\x00" * 16,
+            "file_size": 5000,
+        }
+        nzo_values = {
+            "filename": "test.nzb",
+            "work_name": "test",
+            "final_name": "test",
+            "bytes": 1000,
+            "bytes_downloaded": 1000,
+            "bytes_tried": 1000,
+            "bytes_missing": 0,
+            "bytes_par2": 0,
+            "repair": True,
+            "unpack": True,
+            "delete": True,
+            "script": "script.py",
+            "cat": "tv",
+            "url": "https://example.com/test.nzb",
+            "groups": ["alt.binaries.test"],
+            "avg_date": datetime.datetime(2024, 1, 1, 12, 0),
+            "propagation_delay": 1.5,
+            "md5of16k": {b"\x00" * 16: "test.part01.rar"},
+            "extrapars": {"test": [nzf]},
+            "par2packs": {"test": {"00" * 16: FilePar2Info("test.part01.rar", b"\x00" * 16, 5000)}},
+            "files": [nzf],
+            "files_table": {nzf_id: nzf},
+            "finished_files": [nzf],
+            "status": Status.QUEUED,
+            "avg_bps_freq": 1,
+            "avg_bps_total": 1000,
+            "priority": NORMAL_PRIORITY,
+            "saved_articles": {article},
+            "nzo_id": "SABnzbd_nzo_test",
+            "futuretype": False,
+            "removed_from_queue": False,
+            "action_line": "Downloading",
+            "unpack_info": {"Unpack": ["Unpacked 1 files"]},
+            "fail_msg": "Failed",
+            "nzo_info": {"RSS": "feed"},
+            "custom_name": "test",
+            "password": "secret",
+            "correct_password": "secret",
+            "next_save": 1704110400.0,
+            "save_timeout": 120.0,
+            "encrypted": 0,
+            "bad_articles": 0,
+            "duplicate": DuplicateStatus.DUPLICATE,
+            "duplicate_key": "test",
+            "oversized": False,
+            "precheck": False,
+            "incomplete": False,
+            "reuse": "/downloads/incomplete/test",
+            "meta": {"password": ["secret"]},
+            "first_articles": [article],
+            "first_articles_count": 1,
+            "md5sum": "d41d8cd98f00b204e9800998ecf8427e",
+            "download_path": "/downloads/incomplete/test",
+            "servercount": {"server": 1000},
+            "unwanted_ext": 0,
+            "renames": {"old.rar": "test.part01.rar"},
+            "time_added": 1704110400,
+        }
+
+        objects = {
+            Article: (article, article_values, ArticleSaver),
+            NzbFile: (nzf, nzf_values, NzbFileSaver),
+            NzbObject: (nzo, nzo_values, NzbObjectSaver),
+        }
+        for obj, values, _ in objects.values():
+            obj.try_list = frozenset()
+            for name, value in values.items():
+                setattr(obj, name, value)
+        return objects
+
+    @pytest.mark.parametrize("cls", [Article, NzbFile, NzbObject], ids=lambda cls: cls.__name__)
+    def test_every_saved_attribute_unpickles(self, cls):
+        _, values, saver = self.queue_objects()[cls]
+        assert set(values) == set(saver), "Add a runtime-typed value for every attribute in the Saver"
+
+        nzo = self.queue_objects()[NzbObject][0]
+        restored_nzo = filesystem.RestrictedUnpickler(
+            io.BytesIO(pickle.dumps(nzo, protocol=pickle.HIGHEST_PROTOCOL))
+        ).load()
+        restored = {
+            NzbObject: restored_nzo,
+            NzbFile: restored_nzo.files[0],
+            Article: restored_nzo.files[0].decodetable[0],
+        }[cls]
+
+        for name, value in values.items():
+            assert type(getattr(restored, name)) is type(value), name
 
 
 class TestUnwantedExtensions:
@@ -1650,10 +1994,54 @@ class TestOtherFileSystemFunctions:
             ("with.extension.and.period.par2.", "with.extension.and.period"),
             ("nothing.in.here", "nothing.in.here"),
             ("  just.space  ", "just.space"),
-            ("http://test.par2  ", "http://test.par2"),
+            ("http://test.par2  ", "http___test"),
+            ("http://../../tmp", "http___.._.._tmp"),
         ],
     )
     def test_create_work_name(self, file_name, clean_file_name):
         # Only test stuff specific for create_work_name
         # The sanitizing is already tested in tests for sanitize_foldername
         assert filesystem.create_work_name(file_name) == clean_file_name
+
+
+class TestOutOfSpace:
+    """A full filesystem and an exhausted quota are the same thing to a user, and both
+    are fixed by freeing space rather than by retrying the write."""
+
+    @staticmethod
+    def error(code, winerror=None):
+        err = OSError(code, "test")
+        if winerror is not None:
+            err.winerror = winerror
+        return err
+
+    def test_a_full_filesystem(self):
+        assert sabnzbd.filesystem.out_of_space(self.error(errno.ENOSPC)) is True
+
+    def test_an_exhausted_quota(self):
+        assert sabnzbd.filesystem.out_of_space(self.error(errno.EDQUOT)) is True
+
+    @pytest.mark.parametrize("code", [errno.EACCES, errno.ENOENT, errno.EIO, errno.EROFS])
+    def test_other_errors_are_not_out_of_space(self, code):
+        """These need a person, not more free space, so they must not be reported as a
+        full disk"""
+        assert sabnzbd.filesystem.out_of_space(self.error(code)) is False
+
+    @pytest.mark.parametrize("winerror", [39, 112, 1295])
+    def test_the_windows_codes(self, winerror):
+        """Windows says it several ways and only some map onto an errno"""
+        original = sabnzbd.WINDOWS
+        sabnzbd.WINDOWS = True
+        try:
+            assert sabnzbd.filesystem.out_of_space(self.error(errno.EINVAL, winerror)) is True
+        finally:
+            sabnzbd.WINDOWS = original
+
+    def test_an_unrelated_windows_code(self):
+        original = sabnzbd.WINDOWS
+        sabnzbd.WINDOWS = True
+        try:
+            # 5 is ERROR_ACCESS_DENIED
+            assert sabnzbd.filesystem.out_of_space(self.error(errno.EINVAL, 5)) is False
+        finally:
+            sabnzbd.WINDOWS = original

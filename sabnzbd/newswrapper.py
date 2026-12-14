@@ -22,7 +22,6 @@ sabnzbd.newswrapper
 import errno
 import socket
 import threading
-from collections import deque
 from contextlib import suppress
 from selectors import EVENT_READ, EVENT_WRITE
 from threading import Thread
@@ -71,8 +70,6 @@ class NewsWrapper:
         "pass_ok",
         "force_login",
         "next_request",
-        "concurrent_requests",
-        "_response_queue",
         "selector_events",
         "lock",
         "generation",
@@ -104,10 +101,6 @@ class NewsWrapper:
 
         # Command queue and concurrency
         self.next_request: Optional[tuple[bytes, Optional[sabnzbd.nzb.Article]]] = None
-        self.concurrent_requests: threading.BoundedSemaphore = threading.BoundedSemaphore(
-            self.server.pipelining_requests()
-        )
-        self._response_queue: deque[Optional[sabnzbd.nzb.Article]] = deque()
         self.selector_events = 0
         self.tls_wants_write: bool = False
 
@@ -115,8 +108,8 @@ class NewsWrapper:
     def article(self) -> Optional["sabnzbd.nzb.Article"]:
         """The article currently being downloaded"""
         with self.lock:
-            if self._response_queue:
-                return self._response_queue[0]
+            if self.decoder is not None and (pending := self.decoder.pending):
+                return pending[0]
             return None
 
     def init_connect(self):
@@ -131,8 +124,7 @@ class NewsWrapper:
         self.timeout = time.time() + self.server.timeout
 
         # On connect the first "response" will be 200 Welcome
-        self._response_queue.append(None)
-        self.concurrent_requests.acquire()
+        self.decoder.expect(None)
 
     def finish_connect(self, code: int, message: str) -> None:
         """Perform login options"""
@@ -180,6 +172,51 @@ class NewsWrapper:
 
         self.timeout = time.time() + self.server.timeout
 
+    def article_sink(self, article: Optional["sabnzbd.nzb.Article"]) -> Optional[sabctools.FileWriter]:
+        """Where this article's data should be written, or None to decode into memory.
+
+        Decided before the request goes out, which is possible because the file an
+        article belongs to is known then; only the offset within it is not, and the
+        decoder reads that from the yEnc headers itself.
+
+        Streaming is refused whenever the bytes are still needed in memory. The first
+        article of a file is the clearest case: until the filename has been checked,
+        decode_yenc uses the data to derive md5of16k and to rename the file, and the
+        file has no path to write to yet. Those articles take the cache path exactly as
+        before, so the in-memory route stays live in every configuration.
+
+        It is also refused while the download directory is not keeping up with writes
+        placed where they belong.
+        """
+        if not article or not sabnzbd.cfg.direct_decode() or not sabnzbd.cfg.direct_write():
+            return None
+
+        if not sabnzbd.WriteMonitor.allow_direct_decode:
+            return None
+
+        nzf = article.nzf
+        # type is only known once the first article of the file has decoded, and uu
+        # carries no offsets to write at
+        if nzf.type != "yenc":
+            return None
+        # The first article is the one decode_yenc derives md5of16k from, so its bytes
+        # have to be in memory. Every other article only feeds verify_nzf_filename,
+        # which gives up as soon as there is a filepath - and there is one below.
+        if article.lowest_partnum:
+            return None
+        if not nzf.prepare_filepath():
+            return None
+
+        try:
+            writer = sabnzbd.Assembler.get_writer(nzf, stream=True)
+            # Size the file before anything lands in it, so it can still be made sparse
+            if writer and (nzf.preallocated or sabnzbd.Assembler.preallocate(nzf, writer)):
+                return writer
+        except OSError:
+            # Cannot open the file: fall back to memory rather than failing the article
+            logging.debug("Could not open %s for streaming", nzf.filepath, exc_info=True)
+        return None
+
     def queue_command(
         self,
         command: bytes,
@@ -208,7 +245,6 @@ class NewsWrapper:
 
     def on_response(self, response: sabctools.NNTPResponse, article: Optional["sabnzbd.nzb.Article"]) -> None:
         """A response to a NNTP request is received"""
-        self.concurrent_requests.release()
         server = self.server
         article_done = response.status_code in (220, 222) and article
 
@@ -228,7 +264,8 @@ class NewsWrapper:
                 if self.ready:
                     logging.info("Connecting %s@%s finished", self.thrdnum, server.host)
 
-            elif response.status_code == 223:
+            elif response.status_code == 223 or (response.status_code == 221 and article.nzf.nzo.precheck):
+                # STAT replies with 223; its HEAD fallback returns headers with 221.
                 article_done = True
                 logging.debug("Article <%s> is present on %s", article.article, server.host)
 
@@ -266,7 +303,12 @@ class NewsWrapper:
 
                 # Ditch this thread, we don't know what data we got now so the buffer can be bad
                 sabnzbd.Downloader.reset_nw(
-                    self, f"Server error or unknown status code: {response.status_code}", wait=False, article=article
+                    self,
+                    f"Server error or unknown status code: {response.message}",
+                    wait=False,
+                    count_article_try=False,
+                    article=article,
+                    bad_connection=True,
                 )
                 return
 
@@ -283,29 +325,40 @@ class NewsWrapper:
 
     def read(
         self,
-        nbytes: int = 0,
         on_response: Optional[Callable[[int, str], None]] = None,
         generation: Optional[int] = None,
-    ) -> tuple[int, Optional[int]]:
-        """Receive data, return #bytes, #pendingbytes
-        :param nbytes: maximum number of bytes to read
+    ) -> int:
+        """Receive data, return #bytes
         :param on_response: callback for each complete response received
         :param generation: expected reset generation
-        :return: #bytes, #pendingbytes
+        :return: #bytes
         """
         if generation is None:
             generation = self.generation
 
         # NewsWrapper is being reset
         if self.decoder is None:
-            return 0, None
+            return 0
 
         # Receive data into the decoder pre-allocated buffer
-        if not nbytes and self.nntp.nw.server.ssl and not self.nntp.nw.blocking and sabctools.openssl_linked:
-            # Use patched version when downloading
-            bytes_recv = sabctools.unlocked_ssl_recv_into(self.nntp.sock, self.decoder)
+        if self.decoder.expected and not self.blocking and sabctools.openssl_linked:
+            # Reads and decodes up to the free buffer space, including what OpenSSL holds
+            bytes_recv = self.decoder.recv(self.nntp.sock)
         else:
-            bytes_recv = self.nntp.sock.recv_into(self.decoder, nbytes=nbytes)
+            # Server test, or OpenSSL not linked
+            bytes_recv = self.nntp.sock.recv_into(self.decoder)
+            if bytes_recv:
+                # Data without a request, such as an idle timeout notice
+                if not self.decoder.expected:
+                    raise ConnectionError("Unsolicited data from server")
+                self.decoder.process(bytes_recv)
+
+                # The SSL-layer might still contain data even though the socket does not. Another Downloader-loop
+                # would not identify this socket anymore as it is not returned by select(). See #2752.
+                if self.server.ssl and (pending := self.nntp.sock.pending()):
+                    if pending_recv := self.nntp.sock.recv_into(self.decoder, nbytes=pending):
+                        self.decoder.process(pending_recv)
+                        bytes_recv += pending_recv
 
         # No data received
         if bytes_recv == 0:
@@ -314,21 +367,20 @@ class NewsWrapper:
         # Success, move timeout
         self.timeout = time.time() + self.server.timeout
 
-        self.decoder.process(bytes_recv)
         if self.decoder:
             for response in self.decoder:
                 with self.lock:
                     # Check generation under lock to avoid racing with hard_reset
-                    if self.generation != generation or not self._response_queue:
-                        return bytes_recv, None
-                    article = self._response_queue.popleft()
+                    if self.generation != generation:
+                        return bytes_recv
+                article = response.context
                 if on_response:
                     on_response(response.status_code, response.message)
                 self.on_response(response, article)
 
             # on_response may have reset the connection
             if self.generation != generation:
-                return bytes_recv, None
+                return bytes_recv
 
             # After each response this socket may need to be made available to write the next request,
             # or removed from socket monitoring to prevent hot looping.
@@ -336,21 +388,13 @@ class NewsWrapper:
                 # There is either a next_request, partial send, or an inflight request.
                 self.modify_for_write()
             else:
-                # Only remove the socket if it's not SSL or has no pending data, otherwise the recursive call may
-                # call prepare_request again and find a request, but the socket would have already been removed.
-                if not self.server.ssl or not self.nntp or not self.nntp.sock.pending():
-                    # No further work for this socket
-                    sabnzbd.Downloader.remove_socket(self)
+                # No further work for this socket
+                sabnzbd.Downloader.remove_socket(self)
         elif self.nntp and self.nntp.write_buffer:
             # No complete responses, but may be able to send partial writes.
             self.modify_for_write()
 
-        # The SSL-layer might still contain data even though the socket does not. Another Downloader-loop would
-        # not identify this socket anymore as it is not returned by select(). So, we have to forcefully trigger
-        # another recv_chunk so the buffer is increased and the data from the SSL-layer is read. See #2752.
-        if self.server.ssl and self.nntp and (pending := self.nntp.sock.pending()):
-            return bytes_recv, pending
-        return bytes_recv, None
+        return bytes_recv
 
     def modify_for_write(self):
         """
@@ -371,7 +415,7 @@ class NewsWrapper:
         server = self.server
 
         # Do not pipeline requests until authentication is completed (connected)
-        if not self.blocking and (self.ready or not self._response_queue):
+        if not self.blocking and (self.ready or not (self.decoder is not None and self.decoder.expected)):
             server_ready = (
                 server.active
                 and not server.restart
@@ -397,7 +441,7 @@ class NewsWrapper:
                         self.next_request = None
 
         # Return True if there is work queued or in flight
-        return bool(self.next_request or self._response_queue)
+        return bool(self.next_request or (self.decoder is not None and self.decoder.expected))
 
     def write(self):
         """Send data to server"""
@@ -419,7 +463,7 @@ class NewsWrapper:
                     sabnzbd.Downloader.modify_socket(self, EVENT_READ)
                     return
 
-                if self.concurrent_requests.acquire(blocking=False):
+                if self.decoder.expected < server.pipelining_requests:
                     command, article = self.next_request
                     if article:
                         nzo = article.nzf.nzo
@@ -427,7 +471,6 @@ class NewsWrapper:
                             nzo.status is Status.PAUSED and nzo.priority is not FORCE_PRIORITY
                         ):
                             self.discard(article, count_article_try=False, retry_article=True)
-                            self.concurrent_requests.release()
                             self.next_request = None
                             return
 
@@ -440,7 +483,13 @@ class NewsWrapper:
                         logging.debug("%s@%s: Partial send", self.thrdnum, server.host)
                         self.nntp.write_buffer = command[sent:]
 
-                    self._response_queue.append(article)
+                    block_size = max_end = None
+                    if article:
+                        # The par2 block size to split the article's CRC at, 0 while no par2 set describes its file
+                        block_size = article.nzf.nzo.par2_block_size(article.nzf.filename)
+                        # Bounds a streamed body to the file: one whose range ends past it is discarded
+                        max_end = article.nzf.file_size
+                    self.decoder.expect(article, self.article_sink(article), block_size=block_size, max_end=max_end)
                     self.next_request = None
                 else:
                     # Concurrency limit reached; wait until a response is read to prevent hot looping on EVENT_WRITE
@@ -474,10 +523,12 @@ class NewsWrapper:
                 _, article = self.next_request
                 self.discard(article, count_article_try=False, retry_article=True)
                 self.next_request = None
-            # Drain responses
-            while self._response_queue:
-                if article := self._response_queue.popleft():
-                    self.discard(article, count_article_try=False, retry_article=True)
+            # Drain responses. The decoder is replaced by __init__ below, so its own
+            # queue goes with it; only the articles need handing back.
+            if self.decoder is not None:
+                for article in self.decoder.pending:
+                    if article:
+                        self.discard(article, count_article_try=False, retry_article=True)
 
             if self.nntp:
                 sabnzbd.Downloader.remove_socket(self)
@@ -577,9 +628,16 @@ class NNTP:
             # Did the user set a custom cipher-string?
             if self.nw.server.ssl_ciphers:
                 # At their own risk, socket will error out in case it was invalid
-                self.nw.server.ssl_context.set_ciphers(self.nw.server.ssl_ciphers)
-                # Python does not allow setting ciphers on TLSv1.3, so have to force TLSv1.2 as the maximum
-                self.nw.server.ssl_context.maximum_version = ssl.TLSVersion.TLSv1_2
+                ciphers = self.nw.server.ssl_ciphers
+                if "TLS_" in ciphers and hasattr(self.nw.server.ssl_context, "set_ciphersuites"):
+                    # Python 3.15+: TLSv1.3 suites given, so we assume user knows that the server supports TLSv1.3
+                    self.nw.server.ssl_context.set_ciphersuites(ciphers)
+                    # Same TLSv1.2 fallback as without custom ciphers, in case the server is TLSv1.2 only
+                    self.nw.server.ssl_context.set_ciphers("HIGH")
+                else:
+                    self.nw.server.ssl_context.set_ciphers(ciphers)
+                    # No TLSv1.3 suites, so force TLSv1.2 as the maximum so custom ciphers are actually applied
+                    self.nw.server.ssl_context.maximum_version = ssl.TLSVersion.TLSv1_2
             else:
                 # Support at least TLSv1.2+ ciphers, as some essential ones are removed by default in Python 3.10
                 self.nw.server.ssl_context.set_ciphers("HIGH")
@@ -705,7 +763,7 @@ class NNTP:
                 logging.warning(msg)
             self.nw.server.warning = msg
             # No reset-warning needed, above logging is sufficient
-            sabnzbd.Downloader.reset_nw(self.nw)
+            sabnzbd.Downloader.reset_nw(self.nw, bad_connection=True)
 
     @synchronized(DOWNLOADER_LOCK)
     def close(self, send_quit: bool):

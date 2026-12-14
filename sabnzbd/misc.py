@@ -19,6 +19,7 @@
 sabnzbd.misc - misc classes
 """
 
+import errno
 import os
 import platform
 import ssl
@@ -32,7 +33,6 @@ import socket
 import time
 import datetime
 import inspect
-import queue
 import html
 import ipaddress
 import sabctools
@@ -42,15 +42,8 @@ import rarfile
 import hashlib
 from threading import Thread, RLock
 from collections.abc import Iterable
-from typing import Any, AnyStr, Optional, Collection
+from typing import Any, AnyStr, Optional
 from functools import lru_cache
-
-from hachoir.parser import createParser as hachoir_create_parser
-from hachoir.metadata import extractMetadata as hachoir_extract_metadata
-from hachoir.core.log import log as hachoir_log
-
-# Keep hachoir from printing parser warnings straight to the console
-hachoir_log.use_print = False
 
 import sabnzbd
 import sabnzbd.getipaddress
@@ -60,14 +53,25 @@ from sabnzbd.constants import (
     DEF_ARTICLE_CACHE_DEFAULT,
     DEF_ARTICLE_CACHE_MAX,
     REPAIR_REQUEST,
+    OPEN_FILE_LIMIT_TARGET,
     GUESSIT_SORT_TYPES,
     PP_LOOKUP,
+    VALID_ARCHIVES,
+    VALID_NZB_FILES,
 )
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
 from sabnzbd.decorators import conditional_cache, synchronized
 from sabnzbd.encoding import ubtou, platform_btou
-from sabnzbd.filesystem import userxbit, make_script_path, remove_file, strip_extensions, safe_fnmatch
+from sabnzbd.filesystem import (
+    userxbit,
+    make_script_path,
+    remove_file,
+    strip_extensions,
+    safe_fnmatch,
+    get_ext,
+    get_filename,
+)
 
 if sabnzbd.WINDOWS:
     try:
@@ -88,6 +92,9 @@ if sabnzbd.WINDOWS:
 
 if sabnzbd.MACOS:
     from sabnzbd.utils import sleepless
+
+if not sabnzbd.WINDOWS:
+    import resource
 
 
 TAB_UNITS = ("", "K", "M", "G", "T", "P")
@@ -228,17 +235,6 @@ def cmp(x: Any, y: Any) -> int:
     """
 
     return (x > y) - (x < y)
-
-
-class MultiAddQueue(queue.Queue):
-    def put_multiple(self, multiple_items: Collection):
-        """Take advantage of the dequeue used by Queue that has a very
-        fast extend method to add multiple items at once.
-        See: https://github.com/sabnzbd/sabnzbd/discussions/2704"""
-        with self.not_full:
-            self.queue.extend(multiple_items)
-            self.unfinished_tasks += len(multiple_items)
-            self.not_empty.notify()
 
 
 def cat_pp_script_sanitizer(
@@ -749,6 +745,93 @@ def split_host(srv: Optional[str]) -> tuple[Optional[str], Optional[int]]:
     return out[0], port
 
 
+class HostNotAvailableError(OSError):
+    """The address is not one of ours, so no port on it can ever be bound"""
+
+
+# "Cannot assign requested address" is errno 99 on Linux but 49 on macOS/BSD,
+# and Winsock reports its own value, so collect whichever names exist here
+ADDRESS_NOT_AVAILABLE = {getattr(errno, name) for name in ("EADDRNOTAVAIL", "WSAEADDRNOTAVAIL") if hasattr(errno, name)}
+
+
+def bind_web_socket(host: str, port: int) -> socket.socket:
+    """Return a listening socket on host:port, ready to be served on.
+
+    Built the way uvicorn would (see uvicorn.Config.bind_socket) so it can be
+    handed straight to the server. Doing that removes the window between finding
+    a port free and actually claiming it.
+
+    Raises PermissionError if the port may not be used and HostNotAvailableError
+    if the address is not ours. Neither is solved by trying a different port.
+    """
+    # uvicorn derives the family from the shape of the host string, so match it
+    family = socket.AF_INET6 if host and ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        # uvicorn sets this before binding, so a port held in TIME_WAIT is free
+        # to us too. Skipped on Windows, where SO_REUSEADDR instead permits
+        # taking over a port another process is actively listening on, which
+        # would make every bind succeed.
+        if not sabnzbd.WINDOWS:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Listening on all IPv6 addresses also accepts IPv4
+        if host == "::" and socket.has_dualstack_ipv6():
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        sock.bind((host, port))
+        # Binding alone does not reserve the port: another SO_REUSEADDR socket
+        # can still bind it until someone listens. asyncio calls listen() again
+        # with its own backlog when it takes the socket over, which is harmless.
+        sock.listen(socket.SOMAXCONN)
+    except PermissionError:
+        # Where the privileged range starts is configurable on Linux and does
+        # not exist on Windows, so react to the error rather than comparing
+        # the port against 1024
+        sock.close()
+        logging.debug("Not allowed to bind %s:%s", host, port)
+        raise
+    except OSError as err:
+        sock.close()
+        if err.errno in ADDRESS_NOT_AVAILABLE:
+            logging.debug("Address %s is not available", host)
+            raise HostNotAvailableError(err.errno, "Host address not available: %s" % host) from err
+        raise
+    return sock
+
+
+def port_is_free(host: str, port: int) -> bool:
+    """Return True if host:port can be bound.
+
+    Binds and immediately releases, so the answer predicts whether the web
+    server will actually come up rather than merely whether something answers
+    there. Propagates the errors that no other port would avoid.
+    """
+    try:
+        bind_web_socket(host, port).close()
+        return True
+    except (PermissionError, HostNotAvailableError):
+        raise
+    except OSError as err:
+        logging.debug("Cannot bind %s:%s (%s)", host, port, err)
+        return False
+
+
+def find_free_port(host: str, currentport: int) -> Optional[int]:
+    """Return the first bindable port at or above currentport, None if there is none.
+
+    Propagates PermissionError and HostNotAvailableError from port_is_free, so a
+    caller can report those instead of a fruitless search for a free port.
+    """
+    for _ in range(10):
+        # Port 0 would have the OS hand out an arbitrary port, and 49152 and up
+        # is the dynamic range that outgoing connections draw from
+        if currentport < 1 or currentport > 49151:
+            break
+        if port_is_free(host, currentport):
+            return currentport
+        currentport += 5
+    return None
+
+
 def get_cache_limit() -> str:
     """Depending on OS, calculate cache limits.
     In ArticleCache it will make sure we stay
@@ -777,6 +860,21 @@ def get_cache_limit() -> str:
 
     # If failed, leave empty for Linux so user needs to decide
     return ""
+
+
+def raise_open_file_limit() -> None:
+    """Raise the soft limit on open files to OPEN_FILE_LIMIT_TARGET, within the hard limit"""
+    if sabnzbd.WINDOWS:
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = OPEN_FILE_LIMIT_TARGET if hard == resource.RLIM_INFINITY else min(hard, OPEN_FILE_LIMIT_TARGET)
+    if soft == resource.RLIM_INFINITY or target <= soft:
+        return
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        logging.info("Raised the open file limit from %d to %d", soft, target)
+    except (ValueError, OSError):
+        logging.debug("Could not raise the open file limit from %d to %d", soft, target)
 
 
 def get_memory() -> int:
@@ -853,6 +951,57 @@ def _read_cgroup_limit(path: str) -> Optional[int]:
         return value
     except (OSError, ValueError):
         return None
+
+
+def get_cpus() -> int:
+    """CPU threads this process may run on, clamped by any cgroup quota.
+    Returns 0 when neither could be determined."""
+    available = None
+    try:
+        # Python 3.13+
+        if hasattr(os, "process_cpu_count"):
+            available = os.process_cpu_count()
+        if not available and hasattr(os, "sched_getaffinity"):
+            available = len(os.sched_getaffinity(0))
+        if not available:
+            available = os.cpu_count()
+    except Exception:
+        pass
+
+    quota = period = None
+    if not sabnzbd.WINDOWS and not sabnzbd.MACOS:
+        try:
+            # cgroup v2: "<quota> <period>", or "max <period>" when unlimited
+            with open("/sys/fs/cgroup/cpu.max") as f:
+                values = f.read().split()
+            if values[0] != "max":
+                quota, period = int(values[0]), int(values[1])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, IndexError) as e:
+            logging.info("Could not read the cgroup v2 CPU quota: %s", e)
+
+        if quota is None:
+            # cgroup v1 keeps the two apart, and spells unlimited as -1
+            try:
+                with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") as f:
+                    value = int(f.read().strip())
+                if value > 0:
+                    with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us") as f:
+                        quota, period = value, int(f.read().strip())
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as e:
+                logging.info("Could not read the cgroup v1 CPU quota: %s", e)
+
+    # Whole CPUs the container may use, rounded up
+    limit = None
+    if quota and period and period > 0:
+        limit = max(1, -(-quota // period))
+
+    if available and limit:
+        return min(available, limit)
+    return available or limit or 0
 
 
 @conditional_cache(cache_time=3600)
@@ -1067,6 +1216,15 @@ def str_conv(value: Any, default: str = "") -> str:
         return default
 
 
+def safe_strip(txt: Any, chars: Optional[str] = None, default: str = "") -> str:
+    """Return stripped string, can handle None and non-strings
+    Strips whitespace or the given chars, returns empty string or requested default value"""
+    try:
+        return txt.strip(chars)
+    except Exception:
+        return default
+
+
 def int_conv(value: Any, default: int = 0) -> int:
     """Safe conversion to int (can handle None)
     Returns 0 or requested default value"""
@@ -1161,8 +1319,12 @@ def is_sample(filename_or_filepath: str) -> bool:
     When given a path to an actual file on disk, the media duration is used
     to rule out false-positives on titles that merely contain "sample" or
     "proof" (e.g. "The.Moment.of.Proof.S01E01")."""
-    if not re.search(RE_SAMPLE, os.path.basename(filename_or_filepath)):
+    if not re.search(RE_SAMPLE, get_filename(filename_or_filepath)):
         return False
+
+    # Archives and NZB files are never media; skip the duration check entirely
+    if get_ext(filename_or_filepath) in VALID_ARCHIVES + VALID_NZB_FILES:
+        return True
 
     # Long media files are never a sample, no matter what its name suggests
     if os.path.isfile(filename_or_filepath):
@@ -1183,11 +1345,20 @@ def get_media_duration(filepath: str) -> Optional[float]:
     if not os.path.isfile(filepath):
         return None
     try:
-        parser = hachoir_create_parser(filepath)
+        # hachoir is a large dependency (5-10MB of memory) only needed for this check
+        from hachoir.parser import createParser
+        from hachoir.metadata import extractMetadata
+        from hachoir.core.log import log as hachoir_log
+
+        # Keep hachoir from printing parser warnings straight to the console
+        hachoir_log.use_print = False
+
+        parser = createParser(filepath)
         if not parser:
             return None
         with parser:
-            if duration := hachoir_extract_metadata(parser).get("duration", 0):
+            metadata = extractMetadata(parser)
+            if metadata and (duration := metadata.get("duration", 0)):
                 return duration.total_seconds()
     except Exception:
         logging.debug("Failed to read media duration of %s", filepath, exc_info=True)
@@ -1227,13 +1398,15 @@ def strip_ipv4_mapped_notation(ip: str) -> str:
     return str(ip)
 
 
-def ip_in_subnet(ip: str, subnet: str) -> bool:
-    """Determine whether ip is part of subnet. For the latter, the standard form with a prefix or
-    netmask (e.g. "192.168.1.0/24" or "10.42.0.0/255.255.0.0") is expected. Input in SABnzbd's old
-    cfg.local_ranges() settings style (e.g. "192.168.1."), intended for use with str.startswith(),
-    is also accepted and internally converted to address/prefix form."""
-    if not ip or not subnet:
-        return False
+def parse_subnet(subnet: str) -> Optional[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Return subnet as a network. The standard form with a prefix or netmask (e.g.
+    "192.168.1.0/24" or "10.42.0.0/255.255.0.0") is expected. A bare address and input in
+    SABnzbd's old cfg.local_ranges() settings style (e.g. "192.168.1."), intended for use
+    with str.startswith(), are also accepted.
+
+    Anything ip_in_subnet() could never match returns None."""
+    if not subnet:
+        return None
 
     try:
         if subnet.find("/") < 0 and subnet.find("::") < 0:
@@ -1243,17 +1416,26 @@ def ip_in_subnet(ip: str, subnet: str) -> bool:
             # Take the IP version of the subnet into account
             IP_LEN, IP_BITS, IP_SEP = (8, 16, ":") if subnet.find(":") >= 0 else (4, 8, ".")
 
-            subnet = subnet.rstrip(IP_SEP).split(IP_SEP)
-            prefix = IP_BITS * len(subnet)
+            parts = subnet.rstrip(IP_SEP).split(IP_SEP)
+            prefix = IP_BITS * len(parts)
             # Append as many zeros as needed
-            subnet.extend(["0"] * (IP_LEN - len(subnet)))
+            parts.extend(["0"] * (IP_LEN - len(parts)))
             # Store in address/prefix form
-            subnet = "%s/%s" % (IP_SEP.join(subnet), prefix)
+            subnet = "%s/%s" % (IP_SEP.join(parts), prefix)
 
-        ip = strip_ipv4_mapped_notation(ip)
-        return ipaddress.ip_address(ip) in ipaddress.ip_network(subnet, strict=True)
+        return ipaddress.ip_network(subnet, strict=True)
     except Exception:
         # Probably an invalid range
+        return None
+
+
+def ip_in_subnet(ip: str, subnet: str) -> bool:
+    """Determine whether ip is part of subnet; see parse_subnet() for the accepted forms."""
+    if not ip or not (network := parse_subnet(subnet)):
+        return False
+    try:
+        return ipaddress.ip_address(strip_ipv4_mapped_notation(ip)) in network
+    except ValueError:
         return False
 
 
@@ -1289,19 +1471,19 @@ def is_localhost(value: str) -> bool:
     return (value == "localhost") or is_loopback_addr(value)
 
 
+# Private address space reserved for local area networks
+LAN_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"]
+LAN_NETWORKS = [ipaddress.ip_network(lan_range) for lan_range in LAN_RANGES]
+
+
 def is_lan_addr(ip: str) -> bool:
-    """Determine if the ip is a local area network address"""
+    """Determine if the ip is a local area network address. Not ipaddress.is_private, which
+    is wider and covers globally routable ranges such as 6to4 and Teredo."""
     try:
-        ip = strip_ipv4_mapped_notation(ip)
-        return (
-            # The ipaddress module considers these private, see https://bugs.python.org/issue38655
-            ip not in ("0.0.0.0", "255.255.255.255")
-            and not ip_in_subnet(ip, "::/128")  # Also catch (partially) exploded forms of "::"
-            and ipaddress.ip_address(ip).is_private
-            and not is_loopback_addr(ip)
-        )
+        address = ipaddress.ip_address(strip_ipv4_mapped_notation(ip))
     except ValueError:
         return False
+    return any(address in lan_network for lan_network in LAN_NETWORKS)
 
 
 def is_local_addr(ip: str) -> bool:
@@ -1311,6 +1493,54 @@ def is_local_addr(ip: str) -> bool:
         return any(ip_in_subnet(ip, local_range) for local_range in local_ranges)
     else:
         return is_lan_addr(ip)
+
+
+def lan_ranges_within(ranges: list[str]) -> list[str]:
+    """The part of ranges that falls inside the private address space, or all of it when no
+    ranges are given. Two CIDR blocks are either disjoint or nested, so an overlap is the
+    narrower of the pair."""
+    if not ranges:
+        # A copy: the caller gets a list of its own rather than the shared constant
+        return list(LAN_RANGES)
+
+    overlap = []
+    for entry in ranges:
+        if not (net := parse_subnet(entry)):
+            logging.warning(T("Ignoring invalid entry in local_ranges: %s"), entry)
+            continue
+        within = []
+        for lan_network in LAN_NETWORKS:
+            if net.version != lan_network.version:
+                continue
+            if net.subnet_of(lan_network):
+                within.append(str(net))
+            elif lan_network.subnet_of(net):
+                within.append(str(lan_network))
+        if not within:
+            # Only a private network can be trusted by default, so say what to do instead
+            logging.warning(
+                T("%s in local_ranges is not a private network, list it in xff_trusted_hosts to trust it"), entry
+            )
+        overlap.extend(within)
+    return overlap
+
+
+def xff_trusted_networks() -> list[str]:
+    """Networks whose forwarded headers may be trusted"""
+    if trusted_hosts := cfg.xff_trusted_hosts():
+        trusted_hosts = ["127.0.0.0/8", "::1", *trusted_hosts]
+    else:
+        trusted_hosts = ["127.0.0.0/8", "::1", *lan_ranges_within(cfg.local_ranges())]
+
+    trusted_networks = []
+    for entry in trusted_hosts:
+        if not (net := parse_subnet(entry)):
+            logging.warning(T("Ignoring invalid network in the forwarded-header trust list: %s"), entry)
+            continue
+        trusted_networks.append(str(net))
+        if net.version == 4:
+            trusted_networks.append("::ffff:%s/%d" % (net.network_address, net.prefixlen + 96))
+    return trusted_networks
 
 
 def ip_extract() -> list[str]:
@@ -1344,10 +1574,17 @@ def ip_extract() -> list[str]:
 
 
 def get_base_url(url: str) -> str:
-    """Return only the true root domain for the favicon, so api.oznzb.com -> oznzb.com
-    But also api.althub.co.za -> althub.co.za
+    """Return the true root domain for a URL or bare hostname, e.g.
+    api.example.com -> example.com and api.example.co.uk -> example.co.uk.
+    Never raises: unparseable input simply yields "".
     """
-    url_host = urllib.parse.urlparse(url).hostname
+    try:
+        url_host = urllib.parse.urlparse(url).hostname
+        if not url_host and "://" not in url and not url.startswith("//"):
+            # Bare hostname, e.g. "api.example.com" - retry with a scheme so urlparse finds a netloc
+            url_host = urllib.parse.urlparse("//" + url).hostname
+    except ValueError:
+        return ""
     if url_host:
         url_split = url_host.split(".")
         # Exception for localhost and IPv6 addresses
@@ -1489,6 +1726,23 @@ def run_script(script: str):
             logging.info("Failed script %s, Traceback: ", script, exc_info=True)
 
 
+class ProxiedSocket(socks.socksocket):
+    """Socket that connects through the proxy, but still reports the peer of incoming connections.
+
+    PySocks only knows the peer of connections it made itself and returns None otherwise,
+    which would hide the client address of connections accepted by our own web server."""
+
+    def getpeername(self):
+        if self.proxy_peername:
+            return self.proxy_peername
+        try:
+            # Skip the PySocks override to get the real peer
+            return super(socks.socksocket, self).getpeername()
+        except OSError:
+            # Must not raise for unconnected sockets, PySocks calls this from settimeout()
+            return None
+
+
 def set_socks5_proxy():
     if cfg.socks5_proxy_url():
         proxy = urllib.parse.urlparse(cfg.socks5_proxy_url())
@@ -1501,7 +1755,7 @@ def set_socks5_proxy():
             proxy.username,
             proxy.password,
         )
-        socket.socket = socks.socksocket
+        socket.socket = ProxiedSocket
 
 
 def set_https_verification(value: bool) -> bool:

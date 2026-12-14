@@ -72,13 +72,13 @@
 </div>
 
 <!-- Modals -->
-<div id="modal-options" class="modal fade" tabindex="-1">
+<div id="modal-options" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-options-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
                 <a href="#" data-bind="click: loadStatusInfo, css: { 'rotate-refresh': !hasStatusInfo() }" title="$T('Glitter-interfaceRefresh')"><span class="glyphicon glyphicon-repeat"></span></a>
-                <h4 class="modal-title">$T('Glitter-statusInterfaceOptions')</h4>
+                <h4 class="modal-title" id="modal-options-title">$T('Glitter-statusInterfaceOptions')</h4>
             </div>
             <div class="modal-body">
                 <ul class="nav nav-tabs">
@@ -197,9 +197,12 @@
                         </div>
                         <div class="row options-function-box">
                             <div class="col-sm-6">
-                                <a href="./api?mode=showlog&apikey=$apikey" target="_blank" class="btn btn-default" data-tooltip="true" data-placement="top" title="$T('Glitter-logText')">
-                                    <span class="glyphicon glyphicon-file"></span> $T('link-showLog')
-                                </a>
+                                <form method="post" action="$url('log')" target="_blank">
+                                    <input type="hidden" name="csrf_token" value="$csrf_token" />
+                                    <button type="submit" class="btn btn-default" data-tooltip="true" data-placement="top" title="$T('Glitter-logText')">
+                                        <span class="glyphicon glyphicon-file"></span> $T('link-showLog')
+                                    </button>
+                                </form>
                             </div>
                             <div class="col-sm-6">
                                 <div class="input-group" data-tooltip="true" data-placement="top" title="$T('logging')">
@@ -316,7 +319,7 @@
                             <tbody data-bind="foreach: statusInfo.folders">
                                 <tr>
                                     <td><span class="glyphicon glyphicon-folder-open"></span></td>
-                                    <td class="row-wrap-text"><strong data-bind="html: \$data"></strong></td>
+                                    <td class="row-wrap-text"><strong data-bind="text: \$data"></strong></td>
                                     <td><a href="#" data-bind="click: \$root.folderProcess" data-action="add_orphan" class="hover-button" data-tooltip="true" data-placement="left" title="$T('Glitter-backToQueue')"><span class="glyphicon glyphicon-plus-sign"></span></a></td>
                                     <td><a href="#" data-bind="click: \$root.folderProcess" data-action="delete_orphan" class="hover-button" data-tooltip="true" data-placement="left" title="$T('Glitter-deleteJobAndFolders')"><span class="glyphicon glyphicon-trash"></span></a></td>
                                 </tr>
@@ -485,43 +488,30 @@
     </div>
 </div>
 
-<div id="modal-add-nzb" class="modal fade" tabindex="-1">
+<div id="modal-add-nzb" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-add-nzb-title">
     <div class="modal-dialog">
         <form class="modal-content" data-bind="submit: addNZB">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title">$T('Glitter-addNZB')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="modal-add-nzb-title">$T('Glitter-addNZB')</h4>
             </div>
             <div class="modal-body form-horizontal">
-                <div class="row">
-                    <div class="col-sm-6">
-                        <fieldset>
-                            <legend class="row-wrap-text">$T('Glitter-addFromURL')</legend>
-                            <div class="input-group" data-tooltip="true" data-placement="bottom" title="$file_exts">
-                                <input type="text" name="nzbURL" class="form-control" placeholder="$T('enterURL')" />
-                                <span class="input-group-btn">
-                                    <input type="submit" name="Add" value="$T('add')" class="btn btn-default" />
-                                </span>
-                            </div>
-                        </fieldset>
+                <fieldset class="nzb-file-fieldset">
+                    <label class="btn btn-default btn-file nzb-dropzone" data-tooltip="true" data-placement="bottom" title="$file_exts">
+                        <span class="glyphicon glyphicon-plus-sign"></span>
+                        <em>$T('Glitter-dropFiles')</em>
+                        <input type="file" multiple name="nzbFile" class="form-control" accept="$file_exts" data-bind="event : { change: addNZBFromBrowse }" />
+                    </label>
+                </fieldset>
+                <fieldset>
+                    <legend class="row-wrap-text">$T('Glitter-addFromURL')</legend>
+                    <div class="input-group">
+                        <input type="text" name="nzbURL" class="form-control" placeholder="$T('enterURL')" />
+                        <span class="input-group-btn">
+                            <input type="submit" name="Add" value="$T('add')" class="btn btn-default" />
+                        </span>
                     </div>
-                    <div class="col-sm-6">
-                        <fieldset>
-                            <legend class="row-wrap-text">$T('Glitter-addFromFile')</legend>
-                            <div class="input-group" data-tooltip="true" data-placement="bottom" title="$file_exts">
-                                <label class="btn btn-default btn-file">
-                                    <span class="glyphicon glyphicon-file"></span> <em>$T('Glitter-chooseFile')&hellip;</em>
-                                    <input type="file" multiple name="nzbFile" class="form-control" accept="$file_exts" data-bind="event : { change: updateBrowseLabel }" />
-                                </label>
-
-                                <span class="input-group-btn">
-                                     <input type="submit" name="Add" value="$T('add')" class="btn btn-default" />
-                                </span>
-                            </div>
-                        </fieldset>
-                    </div>
-                </div>
-                <div class="clearfix"></div>
+                </fieldset>
                 <hr />
                 <div class="form-group">
                     <label class="col-sm-4 control-label" for="nzbname">$T('name')</label>
@@ -577,12 +567,103 @@
     </div>
 </div>
 
-<div id="modal-item-files" class="modal fade" tabindex="-1">
+<div id="modal-nzbsearch" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-nzbsearch-title">
+    <div class="modal-dialog nzbsearch-dialog">
+        <div class="modal-content">
+            <div class="modal-header nzbsearch-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <a href="./config/nzbsearch/" class="nzbsearch-settings-link" data-tooltip="true" data-placement="bottom"
+                   title="$T('Glitter-nzbsearchManageIndexers')" aria-label="$T('Glitter-nzbsearchManageIndexers')">
+                    <span class="glyphicon glyphicon-cog"></span>
+                </a>
+                <h4 class="modal-title" id="modal-nzbsearch-title">$T('Glitter-nzbsearchTitle')</h4>
+            </div>
+            <div class="modal-body">
+                <!-- ko if: nzbsearch.noIndexers -->
+                <div class="alert alert-info">
+                    $T('Glitter-nzbsearchNoIndexers').replace('. ', '.<br/>')
+                </div>
+                <!-- /ko -->
+
+                <form class="nzbsearch-form" data-bind="submit: nzbsearch.submit">
+                    <input type="text" class="form-control nzbsearch-query" placeholder="$T('Glitter-nzbsearchTitle')"
+                           data-bind="textInput: nzbsearch.searchTerm" autocomplete="off" />
+                    <select class="form-control nzbsearch-category" data-bind="options: nzbsearch.categoryOptions, optionsValue: 'value',
+                            optionsText: 'label', value: nzbsearch.category"></select>
+                    <button type="submit" class="btn btn-default" data-bind="disable: !nzbsearch.canSearch()">
+                        <!-- ko if: nzbsearch.isSearching -->
+                        <span class="rotate-refresh"><span class="glyphicon glyphicon-refresh"></span></span> $T('Glitter-nzbsearchSearching')
+                        <!-- /ko -->
+                        <!-- ko ifnot: nzbsearch.isSearching -->
+                        <span class="glyphicon glyphicon-search"></span> $T('Glitter-search')
+                        <!-- /ko -->
+                    </button>
+                </form>
+
+                <div class="nzbsearch-results">
+                    <table class="table table-hover nzbsearch-table" data-bind="visible: nzbsearch.hasResults">
+                        <thead>
+                            <tr>
+                                <th class="nzbsearch-col-favicon"></th>
+                                <th>$T('name')</th>
+                                <th class="nzbsearch-col-size">$T('size')</th>
+                                <th class="nzbsearch-col-age">$T('nzo-age')</th>
+                                <th class="nzbsearch-col-cat">$T('category')</th>
+                                <th class="nzbsearch-col-add"></th>
+                            </tr>
+                        </thead>
+                        <tbody data-bind="foreach: nzbsearch.results">
+                            <tr>
+                                <td class="nzbsearch-col-favicon">
+                                    <!-- ko if: detailsUrl -->
+                                    <a data-bind="attr: { href: detailsUrl, title: baselink }" target="_blank" rel="noopener">
+                                        <img class="nzbsearch-favicon" referrerpolicy="no-referrer" data-bind="attr: { src: faviconUrl }, faviconFallback: true" />
+                                        <span class="glyphicon glyphicon-list nzbsearch-favicon-fallback" style="display:none"></span>
+                                    </a>
+                                    <!-- /ko -->
+                                    <!-- ko ifnot: detailsUrl -->
+                                    <img class="nzbsearch-favicon" referrerpolicy="no-referrer" data-bind="attr: { src: faviconUrl, title: baselink }, faviconFallback: true" />
+                                    <span class="glyphicon glyphicon-list nzbsearch-favicon-fallback" style="display:none"></span>
+                                    <!-- /ko -->
+                                </td>
+                                <td class="nzbsearch-title">
+                                    <!-- ko if: detailsUrl -->
+                                    <a data-bind="text: title, attr: { href: detailsUrl, title: title }" target="_blank" rel="noopener"></a>
+                                    <!-- /ko -->
+                                    <!-- ko ifnot: detailsUrl -->
+                                    <span data-bind="text: title, attr: { title: title }"></span>
+                                    <!-- /ko -->
+                                    <span class="glyphicon glyphicon-lock" data-bind="visible: hasPassword" title="$T('Glitter-nzbsearchPassword')"></span>
+                                </td>
+                                <td class="nzbsearch-col-size" data-bind="text: sizeText"></td>
+                                <td class="nzbsearch-col-age" data-bind="text: ageText"></td>
+                                <td class="nzbsearch-col-cat" data-bind="text: categoryText"></td>
+                                <td class="nzbsearch-col-add">
+                                    <button class="btn btn-default" data-bind="click: openAddModal">
+                                        <span class="glyphicon glyphicon-plus"></span> $T('button-add')
+                                    </button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <div class="nzbsearch-empty" data-bind="visible: nzbsearch.hasSearched() && !nzbsearch.isSearching() && !nzbsearch.hasResults()">
+                        $T('empty')
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer nzbsearch-footer" data-bind="visible: nzbsearch.hasResults">
+                <span class="nzbsearch-result-count" data-bind="text: nzbsearch.resultCountText"></span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="modal-item-files" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-item-files-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title row-wrap-text" data-bind="text: filelist.filelist_name">$T('Glitter-loading')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title row-wrap-text" id="modal-item-files-title" data-bind="text: filelist.filelist_name">$T('Glitter-loading')</h4>
             </div>
             <div class="modal-body">
                 <div id="modal-item-filelist">
@@ -645,12 +726,12 @@
     </div>
 </div>
 
-<div id="modal-delete-queue-job" class="modal modal-delete-job fade" tabindex="-1">
+<div id="modal-delete-queue-job" class="modal modal-delete-job fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-delete-queue-job-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title row-wrap-text">$T('removeNZB-Files')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title row-wrap-text" id="modal-delete-queue-job-title">$T('removeNZB-Files')</h4>
             </div>
             <form data-bind="submit: queue.removeDownloads">
                 <div class="modal-body">
@@ -669,12 +750,12 @@
     </div>
 </div>
 
-<div id="modal-delete-history-job" class="modal modal-delete-job fade" tabindex="-1">
+<div id="modal-delete-history-job" class="modal modal-delete-job fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-delete-history-job-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title row-wrap-text">$T('nzo-delete')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title row-wrap-text" id="modal-delete-history-job-title">$T('nzo-delete')</h4>
             </div>
             <form data-bind="submit: history.removeDownloads">
                 <div class="modal-body">
@@ -698,12 +779,12 @@
     </div>
 </div>
 
-<div id="modal-retry-job" class="modal modal-small fade" tabindex="-1">
+<div id="modal-retry-job" class="modal modal-small fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-retry-job-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title">$T('Glitter-retryJob')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="modal-retry-job-title">$T('Glitter-retryJob')</h4>
             </div>
             <form id="retry-job-form" data-bind="submit: history.retryJob">
                 <div class="modal-body">
@@ -740,24 +821,24 @@
     </div>
 </div>
 
-<div id="history-script-log" class="modal fade" tabindex="-1">
+<div id="history-script-log" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="history-script-log-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title">$T('Glitter-scriptLog')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="history-script-log-title">$T('Glitter-scriptLog')</h4>
             </div>
-            <div class="modal-body"></div>
+            <div class="modal-body"><pre></pre></div>
         </div>
     </div>
 </div>
 
-<div id="modal-help" class="modal fade">
+<div id="modal-help" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-help-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title">$T('menu-help')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="modal-help-title">$T('menu-help')</h4>
             </div>
             <div class="modal-body">
                 #include $webdir + "/../../Config/templates/staticcfg/images/logo-full.svg"#
@@ -790,12 +871,12 @@
     </div>
 </div>
 
-<div id="modal-purge-history" class="modal modal-small fade" tabindex="-1">
+<div id="modal-purge-history" class="modal modal-small fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-purge-history-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title">$T('Glitter-clearHistory')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="modal-purge-history-title">$T('Glitter-clearHistory')</h4>
             </div>
             <div class="modal-body">
                 <button type="button" class="btn btn-danger" data-bind="click: history.emptyHistory" data-action="history-purge-failed"><span class="glyphicon glyphicon-floppy-remove"></span> $T('purgeFailed')</button>
@@ -814,12 +895,12 @@
     </div>
 </div>
 
-<div id="modal-custom-pause" class="modal modal-small fade" tabindex="-1">
+<div id="modal-custom-pause" class="modal modal-small fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-custom-pause-title">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="close" data-dismiss="modal">&times;</button>
-                <h4 class="modal-title">$T('Glitter-pauseFor')</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="modal-custom-pause-title">$T('Glitter-pauseFor')</h4>
             </div>
             <div class="modal-body">
                 <form data-bind="submit: saveCustomPause">
@@ -833,6 +914,53 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-danger" data-dismiss="modal"><span class="glyphicon glyphicon-remove"></span> $T('cancel')</button>
                 <button type="button" class="btn btn-default disabled" data-bind="click: saveCustomPause"><span class="glyphicon glyphicon-ok"></span> $T('rss-accept')</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="modal-sessions" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-sessions-title">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
+                <a href="#" data-bind="click: loadSessions, css: { 'rotate-refresh': !hasSessionInfo() }" title="$T('Glitter-interfaceRefresh')"><span class="glyphicon glyphicon-repeat"></span></a>
+                <h4 class="modal-title" id="modal-sessions-title">$T('Glitter-activeSessions')</h4>
+            </div>
+            <div class="modal-body">
+                <div class="col-loading" data-bind="visible: !hasSessionInfo()">$T('Glitter-loading')<span class="loader-dot-one">.</span><span class="loader-dot-two">.</span><span class="loader-dot-three">.</span></div>
+                <div data-bind="visible: hasSessionInfo">
+                    <!-- ko if: sessions().length == 0 -->
+                    <h4>$T('none')</h4>
+                    <!-- /ko -->
+                    <!-- ko if: sessions().length > 0 -->
+                    <table class="table table-hover table-striped table-sessions" aria-label="$T('Glitter-activeSessions')">
+                        <thead>
+                            <tr>
+                                <th>$T('Glitter-sessionDevice')</th>
+                                <th>$T('Glitter-sessionIP')</th>
+                                <th>$T('Glitter-sessionSignedIn')</th>
+                                <th>$T('Glitter-sessionLastSeen')</th>
+                                <th>$T('Glitter-sessionExpires')</th>
+                                <th style="width: 30px;"></th>
+                            </tr>
+                        </thead>
+                        <tbody data-bind="foreach: sessions">
+                            <tr>
+                                <td class="session-device" data-bind="text: user_agent || glitterTranslate.notAvailable, attr: { title: user_agent }"></td>
+                                <td data-bind="text: ip || glitterTranslate.notAvailable"></td>
+                                <td data-bind="text: displayDateTime(created, \$root.dateFormat(), 'X')"></td>
+                                <td data-bind="text: displayDateTime(last_seen, \$root.dateFormat(), 'X')"></td>
+                                <td data-bind="text: displayDateTime(expires, \$root.dateFormat(), 'X')"></td>
+                                <td><a href="#" data-bind="click: \$root.revokeSession" class="hover-button" aria-label="$T('Glitter-sessionRevoke')"><span class="glyphicon glyphicon-trash"></span></a></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <!-- /ko -->
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-danger" data-bind="click: revokeAllSessions, visible: hasSessionInfo() && sessions().length > 0"><span class="glyphicon glyphicon-log-out"></span> $T('Glitter-sessionRevokeAll')</button>
             </div>
         </div>
     </div>

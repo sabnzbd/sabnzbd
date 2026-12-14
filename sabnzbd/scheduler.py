@@ -29,7 +29,7 @@ import sabnzbd.downloader
 import sabnzbd.misc
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
-from sabnzbd.filesystem import diskspace_base
+from sabnzbd.filesystem import diskspace_single
 from sabnzbd.constants import LOW_PRIORITY, NORMAL_PRIORITY, HIGH_PRIORITY
 
 DAILY_RANGE = list(range(1, 8))
@@ -353,7 +353,7 @@ class Scheduler:
                 value = servers[serv]
                 if bool(item.enable()) != bool(value):
                     item.enable.set(value)
-                    sabnzbd.Downloader.init_server(serv, serv)
+                    sabnzbd.Downloader.update_server(serv)
             except Exception:
                 pass
         config.save_config()
@@ -395,7 +395,7 @@ class Scheduler:
             self.cancel_resume_task()
             return
 
-        disk_free = diskspace_base(full_dir).free
+        disk_free = diskspace_single(full_dir).free
         if disk_free > required_space:
             logging.info("Resuming, %s has %d GB free, needed %d GB", full_dir, disk_free, required_space)
             sabnzbd.Downloader.resume()
@@ -530,7 +530,7 @@ def enable_server(server):
         logging.warning(T("Trying to set status of non-existing server %s"), server)
         return
     config.save_config()
-    sabnzbd.Downloader.update_server(server, server)
+    sabnzbd.Downloader.update_server(server)
 
 
 def disable_server(server):
@@ -541,7 +541,7 @@ def disable_server(server):
         logging.warning(T("Trying to set status of non-existing server %s"), server)
         return
     config.save_config()
-    sabnzbd.Downloader.update_server(server, server)
+    sabnzbd.Downloader.update_server(server)
 
 
 def restart_program():

@@ -23,7 +23,7 @@
 <div class="colmask">
     <div class="padding alt section">
         <button type="button" class="btn btn-default" id="addServerButton"><span class="glyphicon glyphicon-plus"></span> $T('button-addServer')</button>
-        <label for="advanced-settings-button" class="form-control advanced-button ">
+        <label for="advanced-settings-button" class="form-control bar-button advanced-button">
             <input type="checkbox" id="advanced-settings-button" name="advanced-settings-button"> $T('button-advanced')
         </label>
 
@@ -40,8 +40,7 @@
             <h3>$T('addServer') <a href="$help_uri" target="_blank"><span class="glyphicon glyphicon-question-sign"></span></a></h3>
         </div>
         <div class="col1">
-            <form action="addServer" method="post" autocomplete="off" onsubmit="removeObfuscation();">
-                <input type="hidden" name="apikey" value="$apikey" />
+            <form data-form="add-server" action="$url('config/server/add_server')" method="post" autocomplete="off">
                 <input type="hidden" name="output" value="json" />
                 <fieldset>
                     <div class="field-pair">
@@ -138,8 +137,8 @@
                     </div>
                     <div class="field-pair no-field-pair-bg">
                         <button class="btn btn-default addNewServer" disabled data-toggle="tooltip" data-placement="top" title="$T('wizard-test-server-required')"><span class="glyphicon glyphicon-plus"></span> $T('button-addServer')</button>
-                        <button class="btn btn-default testServer" type="button"><span class="glyphicon glyphicon-sort"></span> $T('button-testServer')</button>
-                        <div class="result-box">
+                        <button class="btn btn-default testServer" type="button" aria-busy="false"><span class="glyphicon glyphicon-sort" aria-hidden="true"></span> $T('button-testServer')</button>
+                        <div class="result-box" role="status" aria-live="polite" aria-atomic="true">
                             <div class="alert"></div>
                         </div>
                     </div>
@@ -153,14 +152,12 @@
     <!--#set $cur_prio_color = -1 #-->
     <!--#set $last_prio = -1 #-->
     <!--#for $cur, $server in enumerate($servers) #-->
-        <form action="saveServer" method="post" class="fullform" autocomplete="off">
-            <input type="hidden" name="apikey" value="$apikey" />
+        <form action="$url('config/server/save_server')" method="post" class="fullform" autocomplete="off">
             <input type="hidden" name="output" value="json" />
             <input type="hidden" name="server" value="$server['name']" />
-            <input type="hidden" name="ajax" value=1 />
 
-            <div class="section <!--#if int($server['enable']) == 0 then 'server-disabled' else ""#-->">
-                <div class="col2 <!--#if int($server['enable']) == 0 then 'server-disabled' else ""#-->">
+            <div class="section <!--#if int($server['enable']) == 0 then 'item-disabled' else ""#-->">
+                <div class="col2 <!--#if int($server['enable']) == 0 then 'item-disabled' else ""#-->">
                     <h3 title="$server['displayname']">$server['displayname'] <a href="$help_uri" target="_blank"><span class="glyphicon glyphicon-question-sign"></span></a></h3>
                     <!--#if int($server['enable']) != 0 #-->
                         <!--#if $last_prio != $server['priority'] and $cur_prio_color+1 < len($prio_colors) #-->
@@ -276,10 +273,10 @@
                         </div>
                         <div class="field-pair no-field-pair-bg">
                             <button class="btn btn-default saveButton"><span class="glyphicon glyphicon-ok"></span> $T('button-saveChanges')</button>
-                            <button class="btn btn-default testServer" type="button"><span class="glyphicon glyphicon-sort"></span> $T('button-testServer')</button>
+                            <button class="btn btn-default testServer" type="button" aria-busy="false"><span class="glyphicon glyphicon-sort" aria-hidden="true"></span> $T('button-testServer')</button>
                             <button class="btn btn-default delServer"><span class="glyphicon glyphicon-trash"></span> $T('button-delServer')</button>
 
-                            <div class="result-box">
+                            <div class="result-box" role="status" aria-live="polite" aria-atomic="true">
                                 <div class="alert"></div>
                             </div>
                         </div>
@@ -328,8 +325,8 @@
     <!--#end for#-->
 </div>
 
-<script type="text/javascript" src="${root}staticcfg/js/chartist.min.js"></script>
-<script type="text/javascript" src="${root}staticcfg/js/filesize.min.js"></script>
+<script type="text/javascript" src="$url('staticcfg/js/chartist.min.js', v=$cache_buster)"></script>
+<script type="text/javascript" src="$url('staticcfg/js/filesize.min.js', v=$cache_buster)"></script>
 <script type="text/javascript">
     // Standardize chart options
     var chartOptions = {
@@ -384,11 +381,11 @@
             for(var i = 0; i < nrDays+1; i++) {
                 // Update the date
                 const checkDate = new Date(startDate)
-                checkDate.setDate(checkDate.getDate() + i);
+                checkDate.setUTCDate(checkDate.getUTCDate() + i);
 
                 // Add X-label
                 if(i % labelStep === 0) {
-                    data['labels'].push(checkDate.getDate())
+                    data['labels'].push(checkDate.getUTCDate())
                 } else {
                     data['labels'].push(NaN)
                 }
@@ -466,11 +463,9 @@
         jQuery('#chart-end').attr("min", jQuery('#chart-start').val())
     }
 
-    // Need to mitigate timezone effects!
+    // Dates are parsed as UTC midnight, so format them as UTC as well
     function toFormattedDate(date) {
-        var local = new Date(date);
-        local.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-        return local.toJSON().slice(0, 10);
+        return date.toISOString().slice(0, 10);
     }
 
     /**
@@ -480,11 +475,9 @@
         // Initialize tooltips
         jQuery('[data-toggle="tooltip"]').tooltip()
         
-        // Reload form in case we change items that make the servers appear different
+        // Reload the page after saving in case we change items that make the servers appear different
         jQuery('input[name="priority"], input[name="displayname"], textarea[name="notes"]').on('change', function(event) {
-            var parentForm = jQuery(event.target).parents("form")
-            parentForm.unbind("submit")
-            parentForm.find('input[name="ajax"]').val('')
+            jQuery(event.target).parents("form").attr("data-reload-on-save", "")
         })
 
         /**
@@ -506,8 +499,8 @@
             Click events
         **/
         jQuery('.showserver').click(function () {
-            if(jQuery(this).parent().hasClass('server-disabled')) {
-                jQuery(this).parent().parent().toggleClass('server-disabled')
+            if(jQuery(this).parent().hasClass('item-disabled')) {
+                jQuery(this).parent().parent().toggleClass('item-disabled')
             }
             jQuery(this).parent().next().toggle();
             jQuery(this).parent().next().next().toggle();
@@ -549,28 +542,33 @@
             var theButton = jQuery(this)
             var resultBox = theButton.parents('.col1').find('.result-box .alert');
             theButton.attr("disabled", "disabled")
+            theButton.attr("aria-busy", "true")
             theButton.find('span').toggleClass('glyphicon-sort glyphicon-refresh spin-glyphicon')
+            resultBox.removeClass('alert-success alert-danger').addClass('alert-info').html("$T('srv-testing')").show()
             jQuery.ajax({
                 type: "POST",
-                url: "../../api",
+                url: "$url('api')",
                 data: "mode=config&name=test_server&" + jQuery(this).parents('form:first').serialize()
             }).then(function(data) {
+                // Escape the server-supplied message before inserting it as HTML
+                msg = jQuery('<div>').text(data.value.message).html()
                 // Let's replace the link
-                msg = data.value.message.replace('https://sabnzbd.org/certificate-errors', '<a href="https://sabnzbd.org/certificate-errors" class="alert-link" target="_blank">https://sabnzbd.org/certificate-errors</a>')
+                msg = msg.replace('https://sabnzbd.org/certificate-errors', '<a href="https://sabnzbd.org/certificate-errors" class="alert-link" target="_blank">https://sabnzbd.org/certificate-errors</a>')
                 msg = msg.replace('-', '<br>')
                 // Fill the box and enable the button
-                resultBox.removeClass('alert-success alert-danger').show()
+                resultBox.removeClass('alert-info alert-success alert-danger').show()
                 resultBox.html(msg)
                 theButton.removeAttr("disabled")
+                theButton.attr("aria-busy", "false")
                 theButton.find('span').toggleClass('glyphicon-sort glyphicon-refresh spin-glyphicon')
 
                 // Success or not?
                 if(data.value.result) {
                     resultBox.addClass('alert-success')
-                    resultBox.prepend('<span class="glyphicon glyphicon-ok-sign"></span> ')
+                    resultBox.prepend('<span class="glyphicon glyphicon-ok-sign" aria-hidden="true"></span> ')
 
                     // Allow adding the new server if we are in the new-server section
-                    if(theButton.parents("form[action='addServer']").length) {
+                    if(theButton.parents("form[data-form='add-server']").length) {
                         jQuery(".addNewServer").removeAttr("disabled")
                         jQuery(".addNewServer").removeAttr("data-toggle")
                         jQuery(".addNewServer").removeAttr("title")
@@ -578,10 +576,10 @@
                     }
                 } else {
                     resultBox.addClass('alert-danger')
-                    resultBox.prepend('<span class="glyphicon glyphicon-exclamation-sign"></span> ')
+                    resultBox.prepend('<span class="glyphicon glyphicon-exclamation-sign" aria-hidden="true"></span> ')
 
                     // Disable the adding of new server, just to be sure
-                    if(theButton.parents("form[action='addServer']").length) {
+                    if(theButton.parents("form[data-form='add-server']").length) {
                         jQuery(".addNewServer").attr("disabled", "disabled")
                         jQuery(".addNewServer").attr("data-toggle", "tooltip")
                         jQuery(".addNewServer").attr("data-placement", "top")
@@ -592,9 +590,35 @@
             });
         });
 
+        jQuery('.addNewServer').click(function(event){
+            event.preventDefault()
+            removeObfuscation()
+            var theButton = jQuery(this)
+            var resultBox = theButton.parents('.col1').find('.result-box .alert')
+            theButton.attr("disabled", "disabled")
+            jQuery.ajax({
+                type: "POST",
+                url: "$url('config/server/add_server')",
+                data: theButton.parents('form:first').serialize()
+            }).then(function(data) {
+                if(data.status) {
+                    // Success — reload to show the new server
+                    formWasSubmitted = true
+                    formHasChanged = false
+                    location.reload()
+                } else {
+                    // Show error in the result box
+                    resultBox.removeClass('alert-success').addClass('alert-danger').show()
+                    resultBox.text(data.error)
+                    resultBox.prepend('<span class="glyphicon glyphicon-exclamation-sign"></span> ')
+                    theButton.removeAttr("disabled")
+                }
+            })
+        })
+
         jQuery('.delServer').click(function(){
             if( confirm("$T('confirm')") ) {
-                jQuery(this).parents('form:first').attr('action','delServer').submit();
+                jQuery(this).parents('form:first').attr('action',"$url('config/server/delete_server')").submit();
                 // Let us leave!
                 formWasSubmitted = true;
                 formHasChanged = false;
@@ -605,7 +629,7 @@
 
         jQuery('.clrServer').click(function(){
             if( confirm("$T('confirm')") ) {
-                jQuery(this).parents('form:first').attr('action','clrServer').submit();
+                jQuery(this).parents('form:first').attr('action',"$url('config/server/clear_server')").submit();
                 // Let us leave!
                 formWasSubmitted = true;
                 formHasChanged = false;
@@ -618,8 +642,8 @@
             var whichServer = jQuery(this).attr("name");
             jQuery.ajax({
                 type: "POST",
-                url: "toggleServer",
-                data: {server: whichServer, apikey: "$apikey" }
+                url: "$url('config/server/toggle_server')",
+                data: {server: whichServer }
             }).done(function() {
                 // Let us leave!
                 formWasSubmitted = true;
@@ -629,9 +653,11 @@
         });
 
         // Show text-ad if there is space
+        // Only invalidate the ad on minor releases (5.1.x -> 5.2.0), not on every release
+        var serverFrameKey = "server-frame-hide-" + "$version".split(".").slice(0, 2).join(".")
         if((jQuery("body").width() - jQuery("#content").width())/2 > (jQuery('.Servers .server-frame').width() + 40)) {
             // Do not show if dismissed previously
-            if(localStorage.getItem("server-frame-hide-$version") === null) {
+            if(localStorage.getItem(serverFrameKey) === null) {
                 // Let the page on the server tell us if we need to show
                 function receiveMessage(event) {
                     // Check origin of message for security reasons
@@ -639,14 +665,14 @@
                         if(event.data === 'show_server') {
                             jQuery('.Servers .server-frame').show()
                             jQuery('.Servers .server-frame a').click(function () {
-                                localStorage.setItem("server-frame-hide-$version", "hide")
+                                localStorage.setItem(serverFrameKey, "hide")
                                 jQuery('.Servers .server-frame').hide()
                             })
                         }
                         if(event.data === 'hide_server') {
-                            // Hide and don't load anymore until the next release
+                            // Hide and don't load anymore until the next minor release
                             jQuery('.Servers .server-frame').hide()
-                            localStorage.setItem("server-frame-hide-$version", "hide")
+                            localStorage.setItem(serverFrameKey, "hide")
                         }
                     }
                 }

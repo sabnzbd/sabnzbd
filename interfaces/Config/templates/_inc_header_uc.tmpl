@@ -1,10 +1,5 @@
-#if $pane == "Config"#
-    #set global $root = '../'#
-#else#
-    #set global $root = '../../'#
-#end if#
 <!DOCTYPE HTML>
-<html lang="$active_lang" #if $rtl#dir="rtl"#end if#>
+<html lang="$active_lang" #if $rtl#dir="rtl"#end if# data-color-scheme="$color_scheme">
 <head>
     <title>
         SABnzbd $T('menu-config')
@@ -19,26 +14,25 @@
         #if $pane == "Sorting" then $T('cmenu-sorting') else ""#
         #if $pane == "Special" then $T('cmenu-special') else ""#
         #if $pane == "RSS" then $T('cmenu-rss') else ""#
+        #if $pane == "NzbSearch" then $T('cmenu-nzbsearch') else ""#
     </title>
 
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, maximum-scale=1" />
     <meta name="apple-mobile-web-app-title" content="SABnzbd" />
 
-    <link rel="apple-touch-icon" sizes="76x76" href="${root}staticcfg/ico/apple-touch-icon-76x76-precomposed.png" />
-    <link rel="apple-touch-icon" sizes="120x120" href="${root}staticcfg/ico/apple-touch-icon-120x120-precomposed.png" />
-    <link rel="apple-touch-icon" sizes="152x152" href="${root}staticcfg/ico/apple-touch-icon-152x152-precomposed.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="${root}staticcfg/ico/apple-touch-icon-180x180-precomposed.png" />
-    <link rel="apple-touch-icon" sizes="192x192" href="${root}staticcfg/ico/android-192x192.png" />
+    <link rel="apple-touch-icon" sizes="76x76" href="$url('staticcfg/ico/apple-touch-icon-76x76-precomposed.png', v=$cache_buster)" />
+    <link rel="apple-touch-icon" sizes="120x120" href="$url('staticcfg/ico/apple-touch-icon-120x120-precomposed.png', v=$cache_buster)" />
+    <link rel="apple-touch-icon" sizes="152x152" href="$url('staticcfg/ico/apple-touch-icon-152x152-precomposed.png', v=$cache_buster)" />
+    <link rel="apple-touch-icon" sizes="180x180" href="$url('staticcfg/ico/apple-touch-icon-180x180-precomposed.png', v=$cache_buster)" />
+    <link rel="apple-touch-icon" sizes="192x192" href="$url('staticcfg/ico/android-192x192.png', v=$cache_buster)" />
 
-    <link rel="stylesheet" type="text/css" href="${root}staticcfg/bootstrap/css/bootstrap.min.css?v=$cache_buster" />
-    <link rel="stylesheet" type="text/css" href="${root}staticcfg/css/chartist.min.css?v=$cache_buster" />
-    <link rel="stylesheet" type="text/css" href="${root}staticcfg/css/style.css?v=$cache_buster" />
-    <!--#if $color_scheme not in ('Light', '') #-->
-    <link rel="stylesheet" type="text/css" href="${root}staticcfg/css/${color_scheme}.css?v=$cache_buster"/>
-    <!--#end if#-->
+    <link rel="stylesheet" type="text/css" href="$url('staticcfg/bootstrap/css/bootstrap.min.css', v=$cache_buster)" />
+    <link rel="stylesheet" type="text/css" href="$url('staticcfg/css/chartist.min.css', v=$cache_buster)" />
+    <link rel="stylesheet" type="text/css" href="$url('staticcfg/css/style.css', v=$cache_buster)" />
 
-    <link rel="shortcut icon" href="${root}staticcfg/ico/favicon.ico?v=$cache_buster" />
+    <link rel="icon" href="$url('staticcfg/ico/favicon.ico', v=$cache_buster)" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="$url('staticcfg/ico/favicon.svg', v=$cache_buster)" />
 
     <script type="text/javascript">
         // Keeping track of the form state
@@ -46,10 +40,10 @@
         var formWasSubmitted = false;
 
         // Information we need
-        var sabSession = '$apikey';
-        var rootURL = '${root}'
+        var csrfToken = '$csrf_token';
+        var rootURL = '$url()'
         var urlBase = '${url_base}'
-        var folderBrowseUrl = '${root}api?mode=browse&output=json&apikey=$apikey';
+        var folderBrowseUrl = "$url('api', mode='browse', output='json')";
         var folderSeperator = '#if $os.sep == '\\' then '\\\\' else '/'#'
 
         // Translations
@@ -60,14 +54,14 @@
         configTranslate.failed = "$T('button-failed')";
         configTranslate.explainRestart = "$T('explain-Restart')";
         configTranslate.wizzardRestart = "$T('restarting-sab')";
-        configTranslate.needRestart = "$T('restartRequired') $T('explain-needNewLogin')".replace(/\<br(\s*\/|)\>/g, '\n');
+        configTranslate.needRestart = "$T('restartRequired')".replace(/\<br(\s*\/|)\>/g, '\n');
         configTranslate.buttonRestart = "$T('button-restart')";
         configTranslate.confirmLeave = "$T('confirmWithoutSavingPrompt')";
         configTranslate.searchPages = ['$T('cmenu-general')', '$T('cmenu-folders')', '$T('cmenu-switches')', '$T('cmenu-sorting')', '$T('cmenu-notif')', '$T('cmenu-special')']
     </script>
-    <script type="text/javascript" src="${root}staticcfg/js/jquery-3.5.1.min.js?v=$cache_buster"></script>
-    <script type="text/javascript" src="${root}staticcfg/bootstrap/js/bootstrap.min.js?v=$cache_buster"></script>
-    <script type="text/javascript" src="${root}staticcfg/js/script.js?v=$cache_buster"></script>
+    <script type="text/javascript" src="$url('staticcfg/js/jquery-3.7.1.min.js', v=$cache_buster)"></script>
+    <script type="text/javascript" src="$url('staticcfg/bootstrap/js/bootstrap.min.js', v=$cache_buster)"></script>
+    <script type="text/javascript" src="$url('staticcfg/js/script.js', v=$cache_buster)"></script>
     <script type="text/javascript">
         // Set default functions for the autocomplete everywhere
 
@@ -92,62 +86,62 @@
                 <span class="icon-bar"></span>
             </button>
 
-            <a class="navbar-logo navbar-logo-small" href="${root}" title="$T('Home')" data-placement="bottom">
+            <a class="navbar-logo navbar-logo-small" href="$url()" title="$T('Home')" data-placement="bottom">
                 #include $webdir + "/staticcfg/images/logo-small.svg"#
             </a>
         </div>
         <div id="navbar" class="navbar-collapse collapse">
             <ul class="nav navbar-nav">
                 <li>
-                    <a href="${root}config/general/" #if $pane == "General" then 'class="active"' else ""#>
+                    <a href="$url('config/general')" #if $pane == "General" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-cog"></span>
                         <strong>$T('cmenu-general')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/folders/" #if $pane == "Folders" then 'class="active"' else ""#>
+                    <a href="$url('config/folders')" #if $pane == "Folders" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-folder-open"></span>
                         <strong>$T('cmenu-folders')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/server/" #if $pane == "Servers" then 'class="active"' else ""#>
+                    <a href="$url('config/server')" #if $pane == "Servers" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-sort"></span>
                         <strong>$T('cmenu-servers')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/categories/" #if $pane == "Categories" then 'class="active"' else ""#>
+                    <a href="$url('config/categories')" #if $pane == "Categories" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-tag"></span>
                         <strong>$T('cmenu-cat')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/switches/" #if $pane == "Switches" then 'class="active"' else ""#>
+                    <a href="$url('config/switches')" #if $pane == "Switches" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-check"></span>
                         <strong>$T('cmenu-switches')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/sorting/" #if $pane == "Sorting" then 'class="active"' else ""#>
+                    <a href="$url('config/sorting')" #if $pane == "Sorting" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-sort-by-alphabet"></span>
                         <strong>$T('cmenu-sorting')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/notify/" #if $pane == "Notify" then 'class="active"' else ""#>
+                    <a href="$url('config/notify')" #if $pane == "Notify" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-comment"></span>
                         <strong>$T('cmenu-notif')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/scheduling/" #if $pane == "Scheduling" then 'class="active"' else ""#>
+                    <a href="$url('config/scheduling')" #if $pane == "Scheduling" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-time"></span>
                         <strong>$T('cmenu-scheduling')</strong>
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/rss/" #if $pane == "RSS" then 'class="active"' else ""#>
+                    <a href="$url('config/rss')" #if $pane == "RSS" then 'class="active"' else ""#>
                         <svg class="rss-icon-svg" viewBox="0 0 8 8">
                             <rect class="rss-button" width="8" height="8" />
                             <circle class="rss-symbol" cx="2" cy="6" r="1" />
@@ -158,7 +152,19 @@
                     </a>
                 </li>
                 <li>
-                    <a href="${root}config/special/" #if $pane == "Special" then 'class="active"' else ""#>
+                    <a href="$url('config/nzbsearch')" #if $pane == "NzbSearch" then 'class="active"' else ""#>
+                        <svg class="nzbsearch-icon-svg" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                            <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="6.75" cy="6.75" r="4.75" />
+                                <line x1="10.4" y1="10.4" x2="14.5" y2="14.5" />
+                                <path d="M6.75 4.25 V8.25 M4.55 6.25 L6.75 8.55 L8.95 6.25" />
+                            </g>
+                        </svg>
+                        <strong>$T('cmenu-nzbsearch')</strong>
+                    </a>
+                </li>
+                <li>
+                    <a href="$url('config/special')" #if $pane == "Special" then 'class="active"' else ""#>
                         <span class="glyphicon glyphicon-education"></span>
                         <strong>$T('cmenu-special')</strong>
                     </a>

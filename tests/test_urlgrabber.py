@@ -19,19 +19,144 @@
 tests.test_urlgrabber - Testing functions in urlgrabber.py
 """
 
+import base64
+
+import binascii
 import json
+import datetime
+import ipaddress
+import re
+import ssl
 import urllib.error
 import urllib.parse
+import urllib.request
 
 import pytest
-import pytest_httpbin
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from pytest_httpserver import HTTPServer
+from werkzeug import Request, Response
 
 import sabnzbd
 import sabnzbd.urlgrabber as urlgrabber
-from sabnzbd.cfg import selftest_host
 
 
-@pytest_httpbin.use_class_based_httpbin
+def _json_response(payload, status: int = 200) -> Response:
+    return Response(json.dumps(payload), status=status, content_type="application/json")
+
+
+def _basic_auth_credentials(request: Request):
+    """Return the (username, password) of the Basic auth header, or None"""
+    scheme, _, payload = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "basic":
+        return None
+    try:
+        # Credentials are sent as utf-8, so they may contain non-ascii characters
+        username, _, password = base64.b64decode(payload).decode("utf-8").partition(":")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return None
+    return username, password
+
+
+def _request_handler(request: Request) -> Response:
+    """Handle the (subset of the) httpbin endpoints used by the tests below"""
+    if request.path.startswith("/status/"):
+        return Response(status=int(request.path[len("/status/") :]))
+
+    if request.path == "/user-agent":
+        return _json_response({"user-agent": request.headers.get("User-Agent")})
+
+    if request.path.startswith("/basic-auth/"):
+        username, _, password = request.path[len("/basic-auth/") :].partition("/")
+        if _basic_auth_credentials(request) != (username, password):
+            return Response(status=401, headers={"WWW-Authenticate": 'Basic realm="Test"'})
+        return _json_response({"authenticated": True, "user": username})
+
+    if request.path in ("/", "/headers") or request.path.startswith("/anything"):
+        return _json_response({"headers": dict(request.headers), "url": request.url})
+
+    return Response(status=404)
+
+
+@pytest.fixture(scope="class")
+def local_server(request):
+    """Local webserver serving a minimal, httpbin-like API on a random port"""
+    server = HTTPServer(host="127.0.0.1")
+    server.expect_request(re.compile(r".*")).respond_with_handler(_request_handler)
+    server.start()
+    request.cls.server = server
+    yield
+    server.stop()
+
+
+_NO_KEY_USAGE = dict.fromkeys(
+    (
+        "digital_signature",
+        "content_commitment",
+        "key_encipherment",
+        "data_encipherment",
+        "key_agreement",
+        "key_cert_sign",
+        "crl_sign",
+        "encipher_only",
+        "decipher_only",
+    ),
+    False,
+)
+
+
+@pytest.fixture(scope="class")
+def local_https_server(request, tmp_path_factory):
+    """Same as local_server, but with TLS using a self-signed certificate for 127.0.0.1"""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(**{**_NO_KEY_USAGE, "key_cert_sign": True, "digital_signature": True}), critical=True
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    cert_dir = tmp_path_factory.mktemp("https")
+    cert_file = cert_dir / "cert.pem"
+    key_file = cert_dir / "key.pem"
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(cert_file, key_file)
+    server = HTTPServer(host="127.0.0.1", ssl_context=server_context)
+    server.expect_request(re.compile(r".*")).respond_with_handler(_request_handler)
+    server.start()
+    request.cls.https_server = server
+
+    # urlopen() caches an opener with the default context, so replace both while the server runs
+    client_context = ssl.create_default_context(cafile=str(cert_file))
+    original_factory = ssl._create_default_https_context
+    ssl._create_default_https_context = lambda: client_context
+    urllib.request._opener = None
+    yield
+    ssl._create_default_https_context = original_factory
+    urllib.request._opener = None
+    server.stop()
+
+
+@pytest.mark.usefixtures("local_server", "local_https_server")
 class TestBuildRequest:
     def test_empty(self):
         with pytest.raises(ValueError):
@@ -81,29 +206,24 @@ class TestBuildRequest:
         assert "authorization" not in json_headers["headers"].keys()
 
     def test_http_basic(self):
-        # Use selftest_host for the most basic URL
-        self._runner("http://" + selftest_host(), 200)
-        # Repeat with httpbin, which runs on a random non-standard port
-        self._runner(self.httpbin.url, 200)
+        # The local server runs on a random non-standard port
+        self._runner(self.server.url_for("/"), 200)
 
     def test_https_basic(self):
-        # Use a real HTTPS server; httpbin_secure uses a self-signed cert
-        self._runner("https://" + selftest_host(), 200)
-        # Repeat with the port explicitly specified
-        self._runner("https://" + selftest_host() + ":443/", 200)
+        self._runner(self.https_server.url_for("/"), 200)
 
     def test_http_code(self):
         # Make the server reply with a non-standard status code
-        self._runner(self.httpbin.url + "/status/242", 242)
+        self._runner(self.server.url_for("/status/242"), 242)
 
     def test_user_agent(self):
         # Verify the User-Agent string
-        assert ("SABnzbd/%s" % sabnzbd.__version__) in self._runner(self.httpbin.url + "/user-agent", 200, True)
+        assert ("SABnzbd/%s" % sabnzbd.__version__) in self._runner(self.server.url_for("/user-agent"), 200, True)
 
     def test_http_userpass(self):
         usr = "abcdefghijklm01234"
         pwd = "56789nopqrstuvwxyz"
-        common = "@" + self.httpbin.host + ":" + str(self.httpbin.port) + "/basic-auth/" + usr + "/" + pwd
+        common = "@" + self.server.host + ":" + str(self.server.port) + "/basic-auth/" + usr + "/" + pwd
         self._runner("http://" + usr + ":" + pwd + common, 200)
         with pytest.raises(urllib.error.HTTPError):
             # Authorisation should fail
@@ -111,34 +231,34 @@ class TestBuildRequest:
 
     def test_http_userpass_email(self):
         for usr, pwd in [("nobody@example.org", "secret!"), ("USER", "P@SS"), ("a@B.cd", "e@F.gh")]:
-            host = "http://" + usr + ":" + pwd + "@" + self.httpbin.host + ":" + str(self.httpbin.port)
+            host = "http://" + usr + ":" + pwd + "@" + self.server.host + ":" + str(self.server.port)
             self._runner(host + "/basic-auth/" + usr + "/" + pwd, 200)
 
     def test_http_userpass_non_ascii(self):
         usr = "유즈넷"
         pwd = "َอักษรไทย"
-        host = "http://" + usr + ":" + pwd + "@" + self.httpbin.host + ":" + str(self.httpbin.port)
+        host = "http://" + usr + ":" + pwd + "@" + self.server.host + ":" + str(self.server.port)
         path = "/basic-auth/" + urllib.parse.quote(usr) + "/" + urllib.parse.quote(pwd)
         self._runner(host + path, 200)
 
     def test_http_user_only(self):
-        h = self._runner("http://root@" + self.httpbin.host + ":" + str(self.httpbin.port) + "/headers", 200, True)
+        h = self._runner("http://root@" + self.server.host + ":" + str(self.server.port) + "/headers", 200, True)
         self._check_auth(h)
 
     def test_http_pass_only(self):
-        h = self._runner("http://:pass@" + self.httpbin.host + ":" + str(self.httpbin.port) + "/headers", 200, True)
+        h = self._runner("http://:pass@" + self.server.host + ":" + str(self.server.port) + "/headers", 200, True)
         self._check_auth(h)
 
     def test_http_userpass_empty(self):
         # Add colon and at-sign but no username or password
-        host = "http://:@" + self.httpbin.host + ":" + str(self.httpbin.port)
+        host = "http://:@" + self.server.host + ":" + str(self.server.port)
         h = self._runner(host + "/headers", 200, True)
         self._check_auth(h)
 
     def test_http_params_etc(self):
-        self._runner(self.httpbin.url + "/anything/test/this.html?urlgrabber=test#says_hi", 200)
+        self._runner(self.server.url_for("/anything/test/this.html?urlgrabber=test#says_hi"), 200)
         # Add all possible elements, even unnecessary authorisation parameters
-        host = "http://abcdefghijklm:nopqrstuvwxyz@" + self.httpbin.host + ":" + str(self.httpbin.port)
+        host = "http://abcdefghijklm:nopqrstuvwxyz@" + self.server.host + ":" + str(self.server.port)
         path = "/anything/goes/even/params.like;this?testing=urlgrabber&more=tests#longpath"
         self._runner(host + path, 200)
 
@@ -152,13 +272,13 @@ class TestBuildRequest:
 
     def test_http_invalid_scheme(self):
         with pytest.raises(urllib.error.URLError):
-            self._runner("_://" + self.httpbin.host + ":" + str(self.httpbin.port) + "/")
+            self._runner("_://" + self.server.host + ":" + str(self.server.port) + "/")
 
     def test_http_not_found(self):
         with pytest.raises(urllib.error.HTTPError):
-            self._runner(self.httpbin.url + "/status/404", 404)
+            self._runner(self.server.url_for("/status/404"), 404)
         with pytest.raises(urllib.error.HTTPError):
-            self._runner(self.httpbin.url + "/no/such/file", 404)
+            self._runner(self.server.url_for("/no/such/file"), 404)
 
 
 class TestFilenameFromDispositionHeader:

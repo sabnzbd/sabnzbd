@@ -19,57 +19,119 @@
 tests.testhelper - Basic helper functions
 """
 
+import asyncio
+import copy
 import io
 import os
+import shutil
+import re
+import socket
+import tempfile
 import time
 import uuid
-from http.client import RemoteDisconnected
+from concurrent.futures import ThreadPoolExecutor
 from typing import BinaryIO, Optional, Callable
 
 import pytest
 from random import choice, randint
 import requests
-from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
+from playwright.sync_api import Page, expect
 from string import ascii_lowercase, digits
 from unittest import mock
-from urllib3.exceptions import ProtocolError
 import xmltodict
 from werkzeug import Request
 from werkzeug.utils import send_from_directory
 from pyfakefs.fake_filesystem_unittest import Patcher
 from pyfakefs.fake_filesystem import OSType
+from starlette.requests import Request as StarletteRequest
+from starlette.datastructures import Headers, Address, QueryParams, State
 
 import sabnzbd
 import sabnzbd.cfg as cfg
+import sabnzbd.security as security
+from sabnzbd import interface
+from sabnzbd.config import Option
 from sabnzbd.constants import (
     DEF_INI_FILE,
+    JOB_ADMIN,
     Status,
     PP_LOOKUP,
+    NORMAL_PRIORITY,
 )
 import sabnzbd.database as db
 from sabnzbd.misc import pp_to_opts
 import sabnzbd.filesystem as filesystem
+from sabnzbd.encoding import unicode_nfc_normalize
 
 import tests.sabnews
 
+
+def run_async(coro):
+    """Run a coroutine to completion, also when the thread already has a running loop.
+
+    Playwright's sync API keeps a loop running for as long as a browser fixture is alive,
+    which makes asyncio.run() refuse to start another one in the same thread.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 SAB_HOST = "127.0.0.1"
-SAB_PORT = randint(4200, 4299)
+SAB_NEWSSERVER_HOST = "127.0.0.1"
+
+# Each pytest-xdist worker runs in its own process and imports its own copy of
+# these module-level constants. Many test modules capture them with
+# `from tests.testhelper import SAB_PORT, SAB_CACHE_DIR, ...`, so the values must
+# be settled here at import time and never mutated afterwards. To let workers run
+# in parallel (-n auto) without colliding on the shared cache dir or on fixed TCP
+# ports, derive a per-worker suffix and bind free ports once, right here.
+#
+# For a normal single-process run PYTEST_XDIST_WORKER is unset, so the suffix is
+# empty and the cache dir keeps its historical "tests/cache" path.
+_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
+_WORKER_SUFFIX = ("_" + _XDIST_WORKER) if _XDIST_WORKER else ""
+
+
+def _find_free_port(host: str = SAB_HOST) -> int:
+    """Ask the OS for a currently-unused TCP port and return it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return sock.getsockname()[1]
+
+
+SAB_PORT = _find_free_port()
 SAB_APIKEY = "apikey"
 SAB_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SAB_CACHE_DIR = os.path.join(SAB_BASE_DIR, "cache")
+SAB_CACHE_DIR = os.path.join(tempfile.gettempdir(), "sabnzbd_test_cache" + _WORKER_SUFFIX)
 SAB_DATA_DIR = os.path.join(SAB_BASE_DIR, "data")
 SAB_INCOMPLETE_DIR = os.path.join(SAB_CACHE_DIR, "Downloads", "incomplete")
 SAB_COMPLETE_DIR = os.path.join(SAB_CACHE_DIR, "Downloads", "complete")
-SAB_NEWSSERVER_HOST = "127.0.0.1"
-SAB_NEWSSERVER_PORT = 8888
+SAB_NEWSSERVER_PORT = _find_free_port(SAB_NEWSSERVER_HOST)
 
 
 @pytest.fixture(autouse=True)
 def config_env(monkeypatch, request):
     """Change config-values on the fly, per test"""
+    monkeypatch.setattr(sabnzbd.config, "CONFIG", sabnzbd.config.SABnzbdConfig())
+
+    # Add default categories
+    sabnzbd.config.ConfigCat("*", {"order": 0, "pp": "3", "script": "None", "priority": NORMAL_PRIORITY})
+    sabnzbd.config.ConfigCat("movies", {"order": 1})
+    sabnzbd.config.ConfigCat("tv", {"order": 2})
+    sabnzbd.config.ConfigCat("audio", {"order": 3})
+    sabnzbd.config.ConfigCat("software", {"order": 4})
+
+    for attr in dir(cfg):
+        if isinstance(getattr(cfg, attr), Option):
+            option = copy.copy(getattr(cfg, attr))
+            monkeypatch.setattr(cfg, attr, option)
+            sabnzbd.config.add_to_database(option.section, option.keyword, option)
+
     marker = request.node.get_closest_marker("config")
     if marker is None:
         # No config changes for this test
@@ -91,17 +153,10 @@ def config_env(monkeypatch, request):
             raise RuntimeError("Missing 'config' param for @pytest.mark.config")
 
     # Setting up as requested
-    originals = {}
     for item, val in config.items():
-        cfg_item = getattr(cfg, item)
-        originals[item] = cfg_item.get()
-        cfg_item.set(val)
+        getattr(cfg, item).set(val)
 
     yield
-
-    # Restore values
-    for item, val in originals.items():
-        getattr(cfg, item).set(val)
 
 
 @pytest.mark.parametrize("config", [{"web_host": "0.0.0.0"}, {"web_host": "::1"}])
@@ -227,6 +282,28 @@ def get_url_result(url="", host=SAB_HOST, port=SAB_PORT):
     return requests.get("http://%s:%s/%s/" % (host, port, url), params=arguments).text
 
 
+def get_page_session(host=SAB_HOST, port=SAB_PORT) -> tuple[requests.Session, str]:
+    """Load a page as a browser would, returning the session holding its cookie and the CSRF token it rendered"""
+    session = requests.Session()
+    page = session.get("http://%s:%s/config/general" % (host, port))
+    page.raise_for_status()
+
+    # Every skin renders it into a var for its ajax calls; the quoting differs between them
+    token = re.search(r"""var csrfToken = ['"]([a-f0-9]+)['"]""", page.text)
+    assert token, "no CSRF token in the page, so a page POST cannot be built"
+    return session, token.group(1)
+
+
+def post_url_result(url="", data=None, host=SAB_HOST, port=SAB_PORT) -> str:
+    """POST to a page route the way the interface does, with a session cookie and its token"""
+    session, csrf_token = get_page_session(host, port)
+    payload = {"csrf_token": csrf_token}
+    payload.update(data or {})
+    response = session.post("http://%s:%s/%s" % (host, port, url), data=payload)
+    response.raise_for_status()
+    return response.text
+
+
 def get_api_result(mode, host=SAB_HOST, port=SAB_PORT, extra_arguments={}):
     """Build request to SABnzbd"""
     arguments = {"apikey": SAB_APIKEY, "mode": mode}
@@ -240,26 +317,35 @@ def get_api_result(mode, host=SAB_HOST, port=SAB_PORT, extra_arguments={}):
     return r.text
 
 
-def create_nzb(nzb_dir: str, metadata: Optional[dict[str, str]] = None) -> str:
+def create_nzb(nzb_dir: str, metadata: Optional[dict[str, str]] = None, output_file: Optional[str] = None) -> str:
     """Create NZB from directory using SABNews"""
     nzb_dir_full = os.path.join(SAB_DATA_DIR, nzb_dir)
-    return tests.sabnews.create_nzb(nzb_dir=nzb_dir_full, metadata=metadata)
+    return tests.sabnews.create_nzb(nzb_dir=nzb_dir_full, metadata=metadata, output_file=output_file)
 
 
 def create_and_read_nzb_fp(nzbdir: str, metadata: Optional[dict[str, str]] = None) -> BinaryIO:
-    """Create NZB, return data and delete file"""
-    # Create NZB-file to import
-    nzb_path = create_nzb(nzbdir, metadata)
-    with open(nzb_path, "rb") as nzb_data_fp:
-        nzb_data = nzb_data_fp.read()
-    # Remove the created NZB-file
-    os.remove(nzb_path)
-    return io.BytesIO(nzb_data)
+    """Create NZB and return its data, leaving no file behind"""
+    # Write the NZB to its own temporary directory. The input directories are shared
+    # between tests, so writing it there has tests running in parallel reading and
+    # removing each other's file. Leaving it out of there also keeps it from ending up
+    # in the next NZB created from the same input.
+    with tempfile.TemporaryDirectory() as nzb_output_dir:
+        nzb_path = create_nzb(nzbdir, metadata, output_file=os.path.join(nzb_output_dir, "test.nzb"))
+        with open(nzb_path, "rb") as nzb_data_fp:
+            return io.BytesIO(nzb_data_fp.read())
 
 
 def httpserver_handler_data_dir(request: Request):
     """Respond to a httpserver request with a file in SAB_DATA_DIR"""
     return send_from_directory(directory=SAB_DATA_DIR, path=request.path.lstrip("/"), environ=request.environ)
+
+
+def create_file(path: str, content: bytes = b"data") -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(content)
+    assert os.path.exists(path)
+    return path
 
 
 def random_name(length: int = 16) -> str:
@@ -293,6 +379,170 @@ def sleepless(monkeypatch):
     yield
 
 
+def make_mock_nzo(**overrides) -> mock.Mock:
+    """Mock NzbObject with plain values for the attributes most code paths read.
+    Methods stay auto-mocked; any attribute can be set through the keyword arguments."""
+    nzo = mock.Mock()
+    nzo.nzo_id = "SABnzbd_nzo_test"
+    nzo.final_name = "test"
+    nzo.filename = "test.nzb"
+    nzo.cat = "*"
+    nzo.script = "None"
+    nzo.url = ""
+    nzo.priority = NORMAL_PRIORITY
+    nzo.status = Status.QUEUED
+    nzo.fail_msg = ""
+    nzo.action_line = ""
+    nzo.password = None
+    nzo.correct_password = None
+    nzo.duplicate_key = ""
+    nzo.time_added = 0
+    nzo.nzo_info = {}
+    nzo.unpack_info = {}
+    nzo.meta = {}
+    nzo.extrapars = {}
+    nzo.par2packs = {}
+    nzo.par2_sessions = {}
+    nzo.par2_rewritten = set()
+    nzo.files = []
+    nzo.repair = nzo.unpack = nzo.delete = False
+    nzo.precheck = nzo.reuse = nzo.futuretype = nzo.pp_active = False
+    nzo.direct_unpacker = None
+    nzo.bytes = nzo.bytes_downloaded = nzo.bytes_tried = nzo.bytes_par2 = nzo.bytes_missing = 0
+    nzo.bad_articles = 0
+    nzo.download_path = SAB_CACHE_DIR
+    for key, value in overrides.items():
+        setattr(nzo, key, value)
+    if "admin_path" not in overrides:
+        nzo.admin_path = os.path.join(nzo.download_path, JOB_ADMIN)
+    return nzo
+
+
+def mock_request(
+    token: Optional[str] = None,
+    *,
+    params: Optional[dict] = None,
+    headers: Optional[dict] = None,
+    csrf: Optional[str] = None,
+    method: str = "GET",
+    remote_ip: str = "127.0.0.1",
+    remote_port: int = 12345,
+    scheme: str = "http",
+):
+    """Mock Starlette Request"""
+    if csrf is not None:
+        headers = {**(headers or {}), security.CSRF_HEADER: csrf}
+
+    request = mock.Mock(spec=StarletteRequest)
+    request.method = method
+    request.client = Address(remote_ip, remote_port)
+    request.headers = Headers(headers or {})
+    request.cookies = {security.SESSION_COOKIE_USER: token} if token else {}
+    request.query_params = QueryParams("")
+    request.state = State({})
+    request.state.params = params or {}
+    request.scope = {
+        "type": "http",
+        "method": method,
+        "scheme": scheme,
+        "headers": request.headers.raw,
+        "client": (remote_ip, remote_port),
+    }
+    return request
+
+
+def set_csrf_header(request, token: str):
+    """Add the CSRF header to an already-built mock request"""
+    request.headers = Headers({**dict(request.headers.items()), security.CSRF_HEADER: token})
+
+
+def anonymous_csrf() -> str:
+    """The CSRF token a login-bypassed request (no cookie) must echo"""
+    return security.csrf_token_for(security._ANONYMOUS_CSRF_IDENTITY)
+
+
+def proxied_request(
+    remote_ip: str,
+    xff_header: Optional[str | list] = None,
+    forwarded_header: Optional[str] = None,
+    remote_port: int = 12345,
+):
+    """A request that really went through ProxyTrustMiddleware, so the headers, the resolved
+    client and the trust verdict all agree with each other, exactly as in a served request.
+
+    xff_header takes a list to send X-Forwarded-For as several header lines, which is what a
+    proxy that appends rather than rewrites produces, and what a dict of headers cannot say."""
+    captured = {}
+
+    async def asgi_app(scope, receive, send):
+        captured.update(scope)
+
+    raw = []
+    if xff_header is not None:
+        for value in xff_header if isinstance(xff_header, list) else [xff_header]:
+            raw.append((b"x-forwarded-for", value.encode("latin1")))
+    if forwarded_header:
+        raw.append((b"forwarded", forwarded_header.encode("latin1")))
+
+    scope = {"type": "http", "client": (remote_ip, remote_port), "headers": raw}
+    run_async(security.ProxyTrustMiddleware(asgi_app)(scope, None, None))
+
+    request = mock_request(remote_ip=captured["client"][0], remote_port=captured["client"][1])
+    request.headers = Headers(raw=raw)
+    request.scope["headers"] = raw
+    request.scope[security.SCOPE_PEER] = captured[security.SCOPE_PEER]
+    request.scope[security.SCOPE_PEER_TRUSTED] = captured[security.SCOPE_PEER_TRUSTED]
+    return request
+
+
+def api_request(token: Optional[str] = None, *, mode: str = "queue", with_token: bool = True, **kwargs):
+    """Mock /api request; echoes the CSRF token its identity expects unless with_token is False"""
+    request = mock_request(token, params={"mode": mode, "name": "", **kwargs})
+    if with_token:
+        set_csrf_header(request, security.csrf_token_for(security.csrf_identity(request)))
+    return request
+
+
+def store_session(
+    store,
+    token: str,
+    expires_offset: int = security.SESSION_DURATION,
+    created_offset: int = 0,
+    ip: str = "127.0.0.1",
+    user_agent: str = "",
+) -> str:
+    """Add a login session for token, valid for the credentials configured now"""
+    now = int(time.time())
+    token_hash = security.hash_session_token(token)
+    store.add(
+        token_hash,
+        now + created_offset,
+        now + expires_offset,
+        security.credential_fingerprint(),
+        ip,
+        user_agent,
+    )
+    return token_hash
+
+
+def page_post(
+    cookie: Optional[str] = None,
+    remote_ip: str = "127.0.0.1",
+    csrf: Optional[str] = None,
+    csrf_field: Optional[str] = None,
+):
+    """A page POST carrying an optional session cookie and CSRF token"""
+    params = {security.CSRF_FIELD: csrf_field} if csrf_field is not None else None
+    return mock_request(cookie, params=params, csrf=csrf, method="POST", remote_ip=remote_ip)
+
+
+def config_save_middleware() -> interface.SecurityMiddleware:
+    """SecurityMiddleware as secured_expose attaches it to a config *_save route"""
+    return interface.SecurityMiddleware(
+        mock.Mock(), check_configlock=True, check_for_login=True, check_api_key=False, access_type=4
+    )
+
+
 class FakeHistoryDB(db.HistoryDB):
     """
     HistoryDB class with added control of the db_path via an argument and the
@@ -313,8 +563,17 @@ class FakeHistoryDB(db.HistoryDB):
     ]
 
     def __init__(self, db_path):
-        db.HistoryDB.db_path = db_path
+        self._monkeypatch = pytest.MonkeyPatch()
+        self._monkeypatch.setattr(db.HistoryDB, "db_path", db_path)
+        self._monkeypatch.setattr(db.HistoryDB, "startup_done", False)
         super().__init__()
+
+    def close(self):
+        """Close the connection and restore the class attributes patched on creation"""
+        try:
+            super().close()
+        finally:
+            self._monkeypatch.undo()
 
     def add_fake_history_job(
         self,
@@ -328,29 +587,29 @@ class FakeHistoryDB(db.HistoryDB):
         completed: Optional[float] = None,
     ) -> str:
         """Add a single history entry, with random values for anything not specified"""
-        nzo = mock.Mock()
-
-        nzo.password = password
-        nzo.correct_password = "secret"
-        nzo.final_name = name
-        nzo.filename = "%s%s.nzb" % (name, "{{" + password + "}}" if password else "")
-        nzo.cat = category
-        nzo.script = "placeholder_script"
-        nzo.url = "placeholder_url"
-        nzo.status = status
-        nzo.fail_msg = "Failure" if status == Status.FAILED else ""
-        nzo.nzo_id = str(uuid.uuid4())
-        nzo.bytes_downloaded = randint(1024, 1024**4)
-        nzo.md5sum = "".join(choice("abcdef" + digits) for i in range(32))
-        nzo.repair, nzo.unpack, nzo.delete = pp_to_opts(choice(list(PP_LOOKUP.keys())))  # for "pp"
-        nzo.nzo_info = {"download_time": randint(1, 10**4)}
-        nzo.unpack_info = {"unpack_info": "placeholder unpack_info line\r\n" * 3}
-        nzo.duplicate_key = "show/season/episode"
-        nzo.time_added = int(time.time())
-        nzo.futuretype = futuretype  # for "report", only True when fetching an URL
         if path is None:
             path = os.path.join(os.path.dirname(db.HistoryDB.db_path), "placeholder_downpath")
-        nzo.download_path = path
+        nzo = make_mock_nzo(
+            password=password,
+            correct_password="secret",
+            final_name=name,
+            filename="%s%s.nzb" % (name, "{{" + password + "}}" if password else ""),
+            cat=category,
+            script="placeholder_script",
+            url="placeholder_url",
+            status=status,
+            fail_msg="Failure" if status == Status.FAILED else "",
+            nzo_id=str(uuid.uuid4()),
+            bytes_downloaded=randint(1024, 1024**4),
+            md5sum="".join(choice("abcdef" + digits) for i in range(32)),
+            nzo_info={"download_time": randint(1, 10**4)},
+            unpack_info={"unpack_info": "placeholder unpack_info line\r\n" * 3},
+            duplicate_key="show/season/episode",
+            time_added=int(time.time()),
+            futuretype=futuretype,  # for "report", only True when fetching an URL
+            download_path=path,
+        )
+        nzo.repair, nzo.unpack, nzo.delete = pp_to_opts(choice(list(PP_LOOKUP.keys())))  # for "pp"
 
         # Mock time when calling add_history_db() to randomize completion times
         almost_time = mock.Mock(return_value=completed if completed is not None else time.time() - randint(0, 10**8))
@@ -378,49 +637,100 @@ class FakeHistoryDB(db.HistoryDB):
             )
 
 
-@pytest.mark.usefixtures("run_sabnzbd", "run_sabnews_and_selenium")
+# Min/max size for random files used in generated NZBs (bytes)
+MIN_FILESIZE = 128
+MAX_FILESIZE = 1024
+
+
+class AddingNZBsTestBase:
+    """Helpers shared by the functional tests that add NZBs to a running SABnzbd"""
+
+    def _api_set_config(self, keyword, value):
+        """Shorthand for the API-call to change the config settings"""
+        json = get_api_result(
+            mode="set_config",
+            extra_arguments={
+                "section": "misc",
+                "keyword": keyword,
+                "value": value,
+            },
+        )
+        assert value == json["config"]["misc"][keyword]
+
+    def _create_random_nzb(self, metadata=None):
+        # Create some simple, unique nzb
+        job_dir = os.path.join(SAB_CACHE_DIR, "NZB" + os.urandom(8).hex())
+        try:
+            os.mkdir(job_dir)
+            job_file = "%s.bin" % random_name()
+            with open(os.path.join(job_dir, job_file), "wb") as f:
+                f.write(os.urandom(randint(MIN_FILESIZE, MAX_FILESIZE)))
+        except Exception:
+            pytest.fail("Failed to create random nzb")
+
+        return create_nzb(job_dir, metadata=metadata)
+
+    def _add_backup_directory(self):
+        # Set an nzb backup directory
+        backup_dir = os.path.join(SAB_CACHE_DIR, "nzb_backup_dir" + os.urandom(4).hex())
+        self._api_set_config("nzb_backup_dir", backup_dir)
+        return backup_dir
+
+    def _clear_and_reset_backup_directory(self, backup_dir):
+        # Reset duplicate handling (0), nzb_backup_dir ("")
+        get_api_result(mode="set_config_default", extra_arguments={"keyword": ["no_dupes", "nzb_backup_dir"]})
+
+        # Remove backup_dir
+        for timer in range(0, 5):
+            try:
+                shutil.rmtree(backup_dir)
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            pytest.fail("Failed to erase nzb_backup_dir %s" % backup_dir)
+
+
+@pytest.mark.usefixtures("run_sabnzbd")
 class SABnzbdBaseTest:
-    driver = None
+    @pytest.fixture(autouse=True)
+    def _setup_page(self, run_sabnews, page: Page):
+        self.page = page
 
     def no_page_crash(self):
         # Do a base test if CherryPy did not report test
-        assert "500 Internal Server Error" not in self.driver.title
+        assert "500 Internal Server Error" not in self.page.title()
 
     def open_page(self, url):
         # Open a page and test for crash
-        self.driver.get(url)
+        self.page.goto(url)
         self.no_page_crash()
 
-    def scroll_to_top(self):
-        self.driver.find_element(By.TAG_NAME, "body").send_keys(Keys.CONTROL + Keys.HOME)
-        try:
-            wait = WebDriverWait(self.driver, 2)
-            wait.until(lambda driver_wait: self.driver.execute_script("return window.scrollY") == 0)
-        except RemoteDisconnected:
-            pass
+    def click_expecting_dialog(self, locator, accept: bool = False, timeout: int = 15):
+        """Click something that raises a JS confirm()/alert and answer it.
 
-    def wait_for_ajax(self):
-        # We catch common nonsense errors from Selenium
-        try:
-            wait = WebDriverWait(self.driver, 15)
-            wait.until(lambda driver_wait: self.driver.execute_script("return jQuery.active") == 0)
-            wait.until(lambda driver_wait: self.driver.execute_script("return document.readyState") == "complete")
-        except (RemoteDisconnected, ProtocolError):
-            pass
+        The handler is registered before the click: a confirm() raised synchronously from
+        the click handler blocks the page, so click() only returns once it is answered.
+        """
+        answered = []
 
-    @staticmethod
-    def selenium_wrapper(func, *args):
-        """Wrapper with retries for more stable Selenium"""
-        for _ in range(3):
-            try:
-                return func(*args)
-            except WebDriverException as e:
-                prior_exception = e
-                # Try again in 2 seconds!
-                time.sleep(2)
-                pass
-        else:
-            raise prior_exception
+        def handle_dialog(dialog):
+            answered.append(dialog.message)
+            if accept:
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+        self.page.once("dialog", handle_dialog)
+        locator.click()
+
+        # Wait through Playwright, which is what dispatches the event
+        deadline = time.time() + timeout
+        while not answered and time.time() < deadline:
+            self.page.wait_for_timeout(100)
+
+        if not answered:
+            pytest.fail("No dialog was raised within %s seconds" % timeout)
 
 
 class DownloadFlowBasics(SABnzbdBaseTest):
@@ -435,43 +745,35 @@ class DownloadFlowBasics(SABnzbdBaseTest):
     def start_wizard(self):
         # Language-selection
         self.open_page("http://%s:%s/wizard/" % (SAB_HOST, SAB_PORT))
-        self.selenium_wrapper(self.driver.find_element, By.ID, "en").click()
-        self.selenium_wrapper(self.driver.find_element, By.CSS_SELECTOR, "button.btn.btn-default").click()
+        self.page.locator("#en").click()
+        self.page.locator("button.btn.btn-default").click()
 
         # Fill server-info
         self.no_page_crash()
-        host_inp = self.selenium_wrapper(self.driver.find_element, By.NAME, "host")
-        host_inp.clear()
-        host_inp.send_keys(SAB_NEWSSERVER_HOST)
+        self.page.locator("[name='host']").fill(SAB_NEWSSERVER_HOST)
 
         # Disable SSL for testing
-        self.selenium_wrapper(self.driver.find_element, By.NAME, "ssl").click()
+        self.page.locator("[name='ssl']").click()
 
         # This will fail if the translations failed to compile!
-        self.selenium_wrapper(self.driver.find_element, By.PARTIAL_LINK_TEXT, "Advanced Settings").click()
+        self.page.locator("a:has-text('Advanced Settings')").click()
 
         # Change port
-        port_inp = self.selenium_wrapper(self.driver.find_element, By.NAME, "port")
-        port_inp.clear()
-        port_inp.send_keys(SAB_NEWSSERVER_PORT)
+        port_inp = self.page.locator("[name='port']")
+        port_inp.fill(str(SAB_NEWSSERVER_PORT))
 
         # Test server-check
-        server_response = self.selenium_wrapper(self.driver.find_element, By.ID, "serverResponse")
-        self.selenium_wrapper(self.driver.find_element, By.ID, "serverTest").click()
-        wait_for(
-            lambda: "Connection Successful" in server_response.text,
-            timeout=5,
-            err_msg="The connection test was not successful",
-        )
+        self.page.locator("#serverTest").click()
+        expect(self.page.locator("#serverResponse")).to_contain_text("Connection Successful", timeout=5000)
 
         # Final page done
-        self.selenium_wrapper(self.driver.find_element, By.ID, "next-button").click()
+        self.page.locator("#next-button").click()
         self.no_page_crash()
-        check_result = self.selenium_wrapper(self.driver.find_element, By.CLASS_NAME, "quoteBlock").text
-        assert "http://%s:%s" % (SAB_HOST, SAB_PORT) in check_result
+        # The first block lists the access URLs; the others are the download folders
+        expect(self.page.locator(".quoteBlock").first).to_contain_text("http://%s:%s" % (SAB_HOST, SAB_PORT))
 
         # Go to SAB!
-        self.selenium_wrapper(self.driver.find_element, By.CSS_SELECTOR, ".btn.btn-success").click()
+        self.page.locator(".btn.btn-success").click()
         self.no_page_crash()
 
     def download_nzb(self, nzb_dir: str, file_output: list[str], dir_name_as_job_name: bool = False):
@@ -541,10 +843,10 @@ class DownloadFlowBasics(SABnzbdBaseTest):
         # Sometimes par2 can also be included, but we accept that. For example when small
         # par2 files get assembled in after the download already finished (see #1509)
         for i in range(100):
-            completed_files = filesystem.globber(completed_dir, "*")
+            completed_files = [unicode_nfc_normalize(f) for f in filesystem.globber(completed_dir, "*")]
             try:
                 for filename in file_output:
-                    assert filename in completed_files
+                    assert unicode_nfc_normalize(filename) in completed_files
                 # All filenames found
                 break
             except AssertionError:

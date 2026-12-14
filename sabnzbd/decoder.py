@@ -19,8 +19,10 @@
 sabnzbd.decoder - article decoder
 """
 
+import array
 import logging
 import hashlib
+import re
 from typing import Optional
 
 import sabnzbd
@@ -60,7 +62,17 @@ class BadUu(Exception):
     pass
 
 
+class SinkFailed(Exception):
+    """A streamed article could not be written, so nothing was kept.
+
+    Deliberately not a BadYenc: that handler inspects the response lines and can decide
+    the article was fine after all, which would mark an article as successful when it
+    is not on disk anywhere.
+    """
+
+
 def decode(article: Article, decoder: sabctools.NNTPResponse):
+    """Decode an article response, or register its availability during precheck."""
     decoded_data: Optional[bytearray] = None
     nzo = article.nzf.nzo
     art_id = article.article
@@ -107,6 +119,28 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
         if search_new_server(article):
             return
 
+    except SinkFailed:
+        # The file went away under the article, so it has to be fetched again. Any
+        # part of it already written is overwritten at the same offsets next time.
+        logging.info("Could not write %s to its file, fetching it again", art_id)
+
+        if search_new_server(article):
+            return
+
+    except OSError as error:
+        # The same response the assembler gives a failed write. Fetching the article
+        # again cannot fix a full disk, and doing so would spend its retries and then
+        # fail the job as incomplete - so pause instead and leave the article to be
+        # picked up again once there is room.
+        if sabnzbd.filesystem.out_of_space(error):
+            logging.error(T("Disk full! Forcing Pause"))
+        else:
+            logging.error(T("Disk error on creating file %s"), error.filename)
+        logging.info("Traceback: ", exc_info=True)
+        sabnzbd.Downloader.pause()
+        article.allow_new_fetcher()
+        return
+
     except (BadYenc, ValueError):
         # Handles precheck and badly formed articles
         if nzo.precheck and decoder.status_code == 223:
@@ -119,6 +153,9 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
                     lline = line.lower()
                     if lline.startswith("message-id:"):
                         article_success = True
+                        # Ignore words inside the ID, but still scan any adjacent removal notice.
+                        if nzo.precheck:
+                            lline = re.sub(r"^(message-id:[ \t]*)<[^<>\s]+>", r"\1", lline, count=1)
                     # Look for DMCA clues (while skipping "X-" headers)
                     if not lline.startswith("x-") and match_str(lline, ("dmca", "removed", "cancel", "blocked")):
                         article_success = False
@@ -150,27 +187,49 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
         # Causing the decoder-queue to fill up and delay the downloader
         sabnzbd.ArticleCache.save_article(article, decoded_data)
         article.decoded = True
-    elif not nzo.precheck:
-        # Nothing to save
+    elif article_success and not nzo.precheck:
+        # The decoder streamed it straight to the file. A failed article is not on disk,
+        # so a retry of the job fetches it again; the assembler skips it as failed.
         article.on_disk = True
 
     sabnzbd.NzbQueue.register_article(article, article_success)
 
 
-def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> bytearray:
+def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[bytearray]:
+    """Record what the decoder produced.
+
+    data is None when the article was streamed straight to its file rather than
+    decoded into memory. Everything the caller needs is still reported - sizes, offset,
+    CRC - so the only difference is that there is nothing left to cache or assemble.
+    """
+    # The job was deleted while the article was arriving, or the write failed. The
+    # decoder consumed the response anyway so the connection survives, but nothing was
+    # kept, so this is a failed article rather than one on disk.
+    if response.sink_failed:
+        # A closed file means the job went away while the article was arriving, and it
+        # only needs fetching again. Anything else is a real disk error - a full disk,
+        # most often - and is re-raised as the OSError it came from so it gets the same
+        # handling as a failed write from the assembler.
+        if isinstance(response.sink_error, OSError):
+            raise response.sink_error
+        raise SinkFailed
+
     # Let SABCTools do all the heavy lifting
     decoded_data = response.data
-    article.file_size = response.file_size
     article.data_begin = response.part_begin
     article.data_size = response.part_size
     article.decoded_size = response.bytes_decoded
+    article.block_size = response.block_size
+    article.block_crcs = array.array("I", crcs) if (crcs := response.block_crcs) is not None else None
 
     nzf = article.nzf
     # Assume it is yenc
     nzf.type = "yenc"
 
-    # Only set the name if it was found and not obfuscated
-    if not nzf.filename_checked and (file_name := response.file_name):
+    # Only set the name if it was found and not obfuscated. Streamed articles never
+    # reach here: a sink is only handed out once the filename has been checked, exactly
+    # because this needs the bytes.
+    if decoded_data is not None and not nzf.filename_checked and (file_name := response.file_name):
         # Set the md5-of-16k if this is the first article
         if article.lowest_partnum:
             nzf.md5of16k = hashlib.md5(memoryview(decoded_data)[:16384]).digest()
@@ -182,9 +241,29 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> bytearray
     # CRC check
     if (crc := response.crc) is None:
         logging.info("CRC Error in %s", article.article)
+        # A streamed article is already on disk, so there is nothing to hand back; the
+        # bytes stay put either way, so par2 has the same chance of repairing it
         raise BadData(decoded_data)
-
+    if response.bytes_decoded != response.end_size:
+        # crc covers the whole body, so once the decoder dropped part of it, it no longer
+        # describes the bytes in the file and the data should not be considered valid
+        crc = None
     article.crc32 = crc
+
+    if nzf.file_size is None and article.data_size:
+        with nzf.file_lock:
+            if nzf.file_size is None:
+                file_size = nzf.nzo.par2_file_size(nzf.filename)
+                # Some posters randomise the yEnc size, so it must at least hold this article and every article but the last
+                if (
+                    not file_size
+                    and nzf.import_finished
+                    and (yenc_size := response.file_size)
+                    and yenc_size > (len(nzf.decodetable) - 1) * response.part_size
+                    and yenc_size >= response.part_begin + response.part_size
+                ):
+                    file_size = yenc_size
+                nzf.file_size = file_size
 
     return decoded_data
 
@@ -200,6 +279,7 @@ def decode_uu(article: Article, response: sabctools.NNTPResponse) -> bytearray:
 
     decoded_data = response.data
     article.decoded_size = response.bytes_decoded
+    article.block_size = article.block_crcs = None
     nzf = article.nzf
     nzf.type = "uu"
 

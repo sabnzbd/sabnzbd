@@ -25,6 +25,7 @@ import logging
 import datetime
 import threading
 import difflib
+import itertools
 from typing import Literal, Optional, TypedDict, BinaryIO
 from collections import deque
 
@@ -36,6 +37,7 @@ from sabnzbd.constants import (
     GIGI,
     ATTRIB_FILE,
     JOB_ADMIN,
+    NZO_INFO_FROM_META,
     REPAIR_PRIORITY,
     FORCE_PRIORITY,
     HIGH_PRIORITY,
@@ -46,6 +48,7 @@ from sabnzbd.constants import (
     STOP_PRIORITY,
     RENAMES_FILE,
     MAX_BAD_ARTICLES,
+    PROSPECTIVE_ADD_INTERVAL,
     Status,
     DuplicateStatus,
     NZO_FILE,
@@ -76,7 +79,7 @@ from sabnzbd.filesystem import (
     get_unique_filename,
     renamer,
     make_script_path,
-    globber,
+    listdir_full,
     is_valid_script,
     has_unwanted_extension,
     create_all_dirs,
@@ -91,14 +94,21 @@ from sabnzbd.filesystem import (
     create_work_name,
     points_outside,
     points_into_admin_dir,
+    same_directory,
     RAR_RE,
 )
-from sabnzbd.par2file import FilePar2Info, has_par2_in_filename, analyse_par2, parse_par2_file, is_par2_file
+from sabnzbd.par2file import (
+    FilePar2Info,
+    has_par2_in_filename,
+    analyse_par2,
+    parse_par2_file,
+    is_par2_file,
+    uncovered_blocks,
+)
 from sabnzbd.decorators import synchronized
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
 from sabnzbd.downloader import Server
-from sabnzbd.database import HistoryDB
 from sabnzbd.deobfuscate_filenames import is_probably_obfuscated
 
 # Fixed types for the bad-article counter keys
@@ -248,9 +258,11 @@ class NzbObject(TryList):
             if not self.password:
                 _, self.password = scan_password(get_basename(filename))
 
-        # Remove trailing .nzb/.par(2) and sanitize
+        # Remove trailing .nzb/.par(2) and sanitize, future NZB's keep their URL as name
+        self.final_name = self.work_name.strip()
         self.work_name = create_work_name(self.work_name)
-        self.final_name = self.work_name
+        if not futuretype:
+            self.final_name = self.work_name
 
         # Temporary store for custom job name for after URL-fetching
         self.custom_name = nzbname
@@ -290,6 +302,12 @@ class NzbObject(TryList):
         self.meta = {}
         self.servercount: dict[str, int] = {}  # Dict to keep bytes per server
         self.direct_unpacker: Optional[sabnzbd.directunpacker.DirectUnpacker] = None  # The DirectUnpacker instance
+        # Live par2 repair sessions per set name, not saved
+        self.par2_sessions: dict[str, sabnzbd.par2repair.RepairSession] = {}
+        # Files a par2 repair rewrote, not saved
+        self.par2_rewritten: set[str] = set()
+        # When the failed articles of a file still downloading may next add par2, not saved
+        self.next_prospective_add: float = 0.0
         self.bytes: int = 0  # Original bytesize
         self.bytes_par2: int = 0  # Bytes in par2 files
         self.bytes_downloaded: int = 0  # Downloaded byte
@@ -398,7 +416,7 @@ class NzbObject(TryList):
         admin_dir = os.path.join(self.download_path, JOB_ADMIN)
         if not os.path.exists(admin_dir):
             create_all_dirs(admin_dir)
-        _, self.work_name = os.path.split(self.download_path)
+        self.work_name = get_filename(self.download_path)
 
         # When doing a retry or repair, remove old cache-files
         if reuse:
@@ -552,9 +570,9 @@ class NzbObject(TryList):
         # Sort the files in the queue
         self.sort_nzfs()
 
-        # Copy meta fields to nzo_info, if not already set
-        for kw in self.meta:
-            if not self.nzo_info.get(kw):
+        # Copy known meta fields to nzo_info, if not already set
+        for kw in NZO_INFO_FROM_META:
+            if kw in self.meta and not self.nzo_info.get(kw):
                 self.nzo_info[kw] = self.meta[kw][0]
         logging.debug("NZB nzo-info = %s", self.nzo_info)
 
@@ -649,9 +667,11 @@ class NzbObject(TryList):
         if parset not in self.extrapars:
             self.extrapars[parset] = []
 
+        blocksize = next((info.blocksize for info in (self.par2packs.get(parset) or {}).values() if info.blocksize), 0)
+
         for xnzf in self.files[:]:
             # Allow re-analysis in case the name was changed by yEnc-header
-            setname, vol, block = analyse_par2(xnzf.filename)
+            setname, vol, block = analyse_par2(xnzf.filename, size=xnzf.bytes, blocksize=blocksize)
             # Don't postpone header-only-files, so we can extract all
             # possible md5of16k and par2packs's even if the filenames are bad
             # Usually they are all downloaded as first_articles
@@ -693,7 +713,10 @@ class NzbObject(TryList):
                 if setname in self.par2packs:
                     logging.debug("Found duplicate par2pack-setname: %s, using set ID: %s", setname, set_id)
                     setname = set_id
-                self.par2packs[setname] = pack
+                # Replaced whole and never changed in place, so readers need no lock
+                self.par2packs = {**self.par2packs, setname: pack}
+                for xnzf in itertools.chain(self.files, self.finished_files):
+                    xnzf.apply_par2_file_size()
                 # See if we need to postpone some pars
                 self.postpone_pars(setname)
             else:
@@ -740,6 +763,76 @@ class NzbObject(TryList):
                 # Add it to the top
                 if self.add_parfile(new_nzf):
                     return True
+        return False
+
+    @synchronized()
+    def blocks_destroyed(self, setname: str) -> Optional[int]:
+        """Par2 blocks of a set that the failed articles have destroyed.
+        None when the set has no block geometry, a file was not direct-written, or a file
+        holds articles reloaded on a retry, which cannot be placed.
+        """
+        par2pack = self.par2packs.get(setname)
+        if not par2pack:
+            return None
+
+        by_name = {nzf.filename: nzf for nzf in self.finished_files}
+        destroyed = 0
+        for filename, par2info in par2pack.items():
+            if not par2info.blocksize or not par2info.blockcount:
+                return None
+            if nzf := by_name.get(filename):
+                if not nzf.direct_written:
+                    return None
+                if any(article.on_disk and article.crc32 is None for article in nzf.decodetable):
+                    return None
+                ranges = [
+                    (article.data_begin, article.data_begin + article.data_size)
+                    for article in nzf.decodetable
+                    if article.crc32 is not None
+                    and (article.on_disk or article.decoded)
+                    and article.data_begin is not None
+                    and article.data_size
+                ]
+                destroyed += uncovered_blocks(ranges, par2info.blocksize, par2info.blockcount, par2info.filesize)
+        return destroyed
+
+    def par2_file_size(self, filename: str) -> Optional[int]:
+        """The size a par2 set records for a file, when one describes it"""
+        for par2pack in self.par2packs.values():
+            if par2pack and (par2info := par2pack.get(filename)):
+                return par2info.filesize
+        return None
+
+    def par2_block_size(self, filename: str) -> int:
+        """The block size of the par2 set that describes a file, otherwise the one every set
+        of the job shares, and 0 while there is none"""
+        shared = set()
+        for par2pack in self.par2packs.values():
+            if par2pack and (par2info := par2pack.get(filename)):
+                return par2info.blocksize
+            shared.update(par2info.blocksize for par2info in par2pack.values() if par2info.blocksize)
+        return shared.pop() if len(shared) == 1 else 0
+
+    @synchronized()
+    def blocks_beyond_recovery(self) -> bool:
+        """Whether a set has lost more blocks than all of its recovery blocks could rebuild"""
+        for setname in self.par2packs:
+            destroyed = self.blocks_destroyed(setname)
+            # Recovery blocks the NZB holds for the set, downloaded or not
+            parfiles = {
+                id(nzf): nzf for nzf in self.files + self.finished_files if nzf.is_par2 and nzf.setname == setname
+            }
+            parfiles.update({id(nzf): nzf for nzf in self.extrapars.get(setname, [])})
+            available = sum(nzf.blocks for nzf in parfiles.values())
+            if destroyed is not None and destroyed > available:
+                logging.info(
+                    "Set %s lost %s blocks against %s recovery blocks in %s",
+                    setname,
+                    destroyed,
+                    available,
+                    self.final_name,
+                )
+                return True
         return False
 
     def get_extra_blocks(self, setname: str, needed_blocks: int) -> int:
@@ -802,10 +895,6 @@ class NzbObject(TryList):
             if not nzf.is_par2:
                 self.bytes_missing += article.bytes
 
-            # Add extra parfiles when there was a damaged article and not pre-checking
-            if self.extrapars and not self.precheck:
-                self.prospective_add(nzf)
-
             # Sometimes a few CRC errors are still fine, abort otherwise
             if self.bad_articles > MAX_BAD_ARTICLES:
                 self.abort_direct_unpacker()
@@ -834,6 +923,21 @@ class NzbObject(TryList):
         if file_done:
             self.remove_nzf(nzf)
 
+            # Add extra parfiles when the file lost articles and not pre-checking
+            if nzf.bytes_left and not nzf.is_par2 and not self.precheck:
+                if self.extrapars:
+                    self.prospective_add(nzf)
+                if job_can_succeed and not self.reuse and cfg.fail_hopeless_jobs():
+                    job_can_succeed = not self.blocks_beyond_recovery()
+        elif (
+            not success
+            and self.extrapars
+            and not self.precheck
+            and (now := time.monotonic()) >= self.next_prospective_add
+        ):
+            self.next_prospective_add = now + PROSPECTIVE_ADD_INTERVAL
+            self.prospective_add(nzf)
+
         # Check if we can succeed when we have missing articles
         # Skip check if retry or first articles already deemed it hopeless
         if not success and job_can_succeed and not self.reuse and cfg.fail_hopeless_jobs():
@@ -853,8 +957,13 @@ class NzbObject(TryList):
         """Check if downloaded files already exits, for these set NZF to complete"""
         fix_unix_encoding(wdir)
 
-        # Get a list of already present files, ignore folders
-        existing_files = globber(wdir, "*.*")
+        # Get a list of already present files, ignore folders. Par2 can name a file inside a
+        # sub-directory of the job, so look there too, but never inside the admin folder.
+        existing_files = [
+            os.path.relpath(path, wdir)
+            for path in listdir_full(wdir)
+            if JOB_ADMIN not in path and "." in get_filename(path)
+        ]
 
         # Substitute renamed files
         if renames := load_data(RENAMES_FILE, self.admin_path, remove=True):
@@ -1091,6 +1200,36 @@ class NzbObject(TryList):
             self.duplicate = DuplicateStatus.DUPLICATE_IGNORED
 
     @synchronized()
+    def reset_lost_articles(self):
+        """Download again the decoded articles of a restored job that were neither written nor saved"""
+        refetch = []
+        for nzf in itertools.chain(self.files, self.finished_files):
+            # A finished file with articles left was removed by the user
+            if nzf.assembled or (nzf.deleted and nzf.articles):
+                continue
+            with nzf.lock:
+                for article in nzf.decodetable:
+                    if not article.decoded or article.on_disk or article.failed:
+                        continue
+                    if article.art_id and os.path.exists(os.path.join(self.admin_path, article.art_id)):
+                        continue
+                    logging.info("Data of %s was lost, downloading it again", article)
+                    article.decoded = False
+                    article.crc32 = None
+                    self.saved_articles.discard(article)
+                    if article not in nzf.articles:
+                        nzf.articles[article] = article
+                        nzf.bytes_left += article.bytes
+                        self.bytes_downloaded -= article.bytes
+                        self.bytes_tried -= article.bytes
+                if nzf.deleted and nzf.articles:
+                    refetch.append(nzf)
+        for nzf in refetch:
+            self.finished_files.remove(nzf)
+            self.files.insert(0, nzf)
+            nzf.deleted = False
+
+    @synchronized()
     def add_parfile(self, parfile: NzbFile) -> bool:
         """Add parfile to the files to be downloaded
         Add it to the start so we try it first
@@ -1123,18 +1262,53 @@ class NzbObject(TryList):
         """Add par2 files to compensate for missing articles"""
         # Get some blocks!
         if not nzf.is_par2:
+            # Whether a finished file lost articles that no par2 set accounts for
+            described = set()
+            for par2pack in self.par2packs.values():
+                described.update(par2pack)
+            unmapped = any(
+                finished.bytes_left and not finished.is_par2 and finished.filename not in described
+                for finished in self.finished_files
+            ) or any(
+                not downloading.is_par2
+                and downloading.filename not in described
+                and any(article.failed for article in downloading.decodetable)
+                for downloading in self.files
+            )
             for parset in self.extrapars:
                 # Due to strong obfuscation on article-level the parset could have a different name
                 # than the files. Because of that we just add the required number of par2-blocks
                 # from all the sets. This probably means we get too much par2, but it's worth it.
+                needed = self.blocks_destroyed(parset)
+                if needed is None:
+                    # No block geometry for this set, so fall back to counting articles
+                    needed = self.bad_articles
+                else:
+                    par2pack = self.par2packs[parset]
+                    for downloading in self.files:
+                        if par2info := par2pack.get(downloading.filename):
+                            needed += downloading.lost_blocks(
+                                par2info.blocksize, par2info.blockcount, par2info.filesize
+                            )
+                    if unmapped:
+                        # Some of the damage counts against no set
+                        needed = max(needed, self.bad_articles)
+                # Blocks already asked for
+                blocks_have = sum(
+                    parfile.blocks
+                    for parfile in self.extrapars[parset]
+                    if parfile.completed or parfile in self.files or parfile in self.finished_files
+                )
                 blocks_new = 0
                 for new_nzf in self.extrapars[parset]:
+                    # Enough now?
+                    if blocks_have >= needed:
+                        break
                     if self.add_parfile(new_nzf):
+                        blocks_have += new_nzf.blocks
                         blocks_new += new_nzf.blocks
-                        # Enough now?
-                        if blocks_new >= self.bad_articles:
-                            logging.info("Prospectively added %s repair blocks to %s", blocks_new, self.final_name)
-                            break
+                if blocks_new:
+                    logging.info("Prospectively added %s repair blocks to %s", blocks_new, self.final_name)
             # Reset NZO TryList
             self.reset_try_list()
 
@@ -1396,6 +1570,7 @@ class NzbObject(TryList):
                     logging.info("Detected filename based on par2: %s -> %s", nzf.filename, new_filename)
                     self.renamed_file(new_filename, nzf.filename)
                     nzf.filename = new_filename
+                    nzf.apply_par2_file_size()
                 nzf.filename_checked = True
                 return
             else:
@@ -1411,8 +1586,10 @@ class NzbObject(TryList):
             and not sabnzbd.par2file.has_par2_in_filename(nzf.filename)
         ):
             logging.info("Detected filename from yenc or uu: %s -> %s", nzf.filename, yenc_filename)
-            self.renamed_file(yenc_filename, nzf.filename)
+            old_filename = nzf.filename
+            self.renamed_file(yenc_filename, old_filename)
             nzf.filename = yenc_filename
+            nzf.apply_par2_file_size(old_filename)
 
     @synchronized()
     def verify_all_filenames_and_resort(self):
@@ -1438,14 +1615,31 @@ class NzbObject(TryList):
             # Add to dict
             for name, old_name in renames_or_name.items():
                 if old_name is not None:
-                    self.renames[name] = self.renames.pop(old_name, old_name)
+                    self.renames[os.path.normpath(name)] = self.renames.pop(old_name, old_name)
         elif old_name is not None:
-            self.renames[renames_or_name] = self.renames.pop(old_name, old_name)
+            self.renames[os.path.normpath(renames_or_name)] = self.renames.pop(old_name, old_name)
+
+    def sub_directories(self) -> set[str]:
+        """Sub-folders of the download folder that this job put files in.
+        Par2 sets can store their files in a folder of their own, we assemble straight into
+        it, and par2cmdline can restore a file into one during repair. These are the only
+        sub-folders we know about, so the rest of the download folder is left alone, see #1304.
+        """
+        sub_dirs = set()
+        # nzf.filename is sanitized and cannot escape, names reported by par2cmdline are not
+        for name in [nzf.filename for nzf in self.finished_files] + list(self.renames):
+            if subdir := os.path.dirname(name):
+                path = os.path.join(self.download_path, subdir)
+                if same_directory(self.download_path, path) == 2:
+                    sub_dirs.add(path)
+        return sub_dirs
 
     @synchronized()
-    def get_unique_filepath(self, filename: str) -> str:
+    def get_unique_filepath(self, filename: str) -> tuple[str, str]:
         """
-        Ensure a unique filepath by appending .N before extension if needed
+        Ensure a unique filepath by appending .N before extension if needed.
+        The filename can name a sub-directory of the job, that folder is created here.
+        Returns the (unique) filename relative to the download folder and its full path.
         """
         directory = self.download_path
         base_name, ext = os.path.splitext(filename)
@@ -1466,7 +1660,7 @@ class NzbObject(TryList):
             create_all_dirs(os.path.join(directory, subdir))
 
         self.filenames.add(candidate)
-        return path
+        return candidate, path
 
     @property
     def admin_path(self):
@@ -1509,9 +1703,14 @@ class NzbObject(TryList):
         # Abort DirectUnpack and let it remove files
         self.abort_direct_unpacker()
 
+        # Release the par2 repairers
+        for session in self.par2_sessions.values():
+            session.close()
+        self.par2_sessions = {}
+
         # Remove all cached files
         sabnzbd.ArticleCache.purge_articles(self.saved_articles)
-        sabnzbd.Assembler.clear_ready_bytes(*self.files)
+        sabnzbd.Assembler.clear_ready_bytes(*self.files_table.values())
 
         # Delete all, or just basic files
         if self.futuretype:
@@ -1659,7 +1858,7 @@ class NzbObject(TryList):
         duplicate_in_history = smart_duplicate_in_history = False
         duplicate_in_queue = smart_duplicate_in_queue = False
 
-        with HistoryDB() as history_db:
+        with sabnzbd.db_pool.connection() as history_db:
             # Dupe check off just name or nzb contents
             if cfg.no_dupes():
                 logging.debug("Duplicate checking NZB %s (md5sum=%s)", self.final_name, self.md5sum)
@@ -1766,10 +1965,14 @@ class NzbObject(TryList):
         self.url_tries = 0
         self.to_be_removed = False
         self.direct_unpacker = None
+        self.par2_sessions = {}
+        self.par2_rewritten = set()
+        self.next_prospective_add = 0.0
         self.filenames = set()
         for nzf in self.files_table.values():
             if nzf.filepath:
-                self.filenames.add(get_filename(nzf.filepath))
+                # Relative to the download folder, it can name a sub-directory
+                self.filenames.add(nzf.filename)
 
         # Attributes added since 3.0.0
         if self.bytes_par2 is None:
@@ -1781,6 +1984,8 @@ class NzbObject(TryList):
             self.download_path = long_path(os.path.join(cfg.download_dir.get_path(), self.work_name))
         if self.par2packs is None:
             self.par2packs = {}
+        for nzf in self.files:
+            nzf.apply_par2_file_size()
         if not isinstance(self.saved_articles, set):
             # Converted from list to set
             self.saved_articles = set(self.saved_articles)

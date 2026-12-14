@@ -243,6 +243,11 @@ $.fn.extractFormDataTo = function(target) {
  *
  * (c) 2015 SABnzbd Team, Inc. All rights reserved.
  */
+
+$.ajaxSetup({
+    headers: { "X-SABnzbd-CSRF": csrfToken }
+});
+
 function config_success() {
     $('.saveButton[disabled=disabled]').each(function () {
         $(this).removeAttr("disabled").html('<span class="glyphicon glyphicon-ok"></span> '+configTranslate.saveChanges);
@@ -257,6 +262,21 @@ function config_failure() {
     });
     // Can't go yet..
     formWasSubmitted = false;
+}
+
+function loadFavicons() {
+    $('.favicon').each(function(i, container) {
+        // No referrer, some sites block hotlinking from other origins
+        var faviconImage = new Image()
+        faviconImage.referrerPolicy = 'no-referrer'
+        faviconImage.onload = function() {
+            $(container).append(faviconImage)
+        }
+        faviconImage.onerror = function() {
+            $(container).append('<span class="glyphicon glyphicon-list"></span>')
+        }
+        faviconImage.src = '//' + $(container).data('domain') + '/favicon.ico'
+    })
 }
 function do_restart() {
     // Show overlay
@@ -291,7 +311,7 @@ function do_restart() {
     $('.main-restarting .restarting-url').text(urlTotal)
 
     // Initiate restart
-    $.ajax({ url: '../../api?mode=restart&apikey=' + sabSession,
+    $.ajax({ url: rootURL + 'api?mode=restart', type: 'POST',
         complete: function() {
             // Keep counter of failures
             var loopCounter = 0;
@@ -330,6 +350,13 @@ function do_restart() {
             }
         }
     });
+}
+// New credentials take effect at once, so this session no longer has access
+function go_to_login() {
+    // Let us leave without the unsaved-changes prompt
+    formWasSubmitted = true;
+    formHasChanged = false;
+    location.href = rootURL + 'login';
 }
 
 // Remove obfuscation
@@ -371,6 +398,8 @@ jQuery.extend(jQuery.fn.typeahead.defaults, {
 })
 
 $(document).ready(function () {
+    $('form').append('<input type="hidden" name="csrf_token" value="' + csrfToken + '">');
+
     /**
         Restart function
     **/
@@ -403,7 +432,7 @@ $(document).ready(function () {
                 $(this).attr("disabled", "disabled").removeClass('btn-danger').html('<span class="glyphicon glyphicon-transfer"></span> ' + configTranslate.saving);
             });
         },
-        success: function (json) {
+        success: function (json, statusText, xhr, form) {
             if (json.error) {
                $('#config_err_msg').text(json.error);
                alert(json.error)
@@ -413,10 +442,20 @@ $(document).ready(function () {
                 if(confirm(configTranslate.needRestart + "\n" + configTranslate.buttonRestart + " SABnzbd?")) {
                     // No more questions
                     do_restart();
+                } else if(json.value.login_req) {
+                    go_to_login();
                 } else {
                     $('#config_err_msg').text(" ");
                     setTimeout(config_success, 1000);
                 }
+            } else if(json.value && json.value.login_req) {
+                go_to_login();
+            } else if(form && form.is('[data-reload-on-save]')) {
+                // Values changed that are rendered by the server, so reload the page
+                $('#config_err_msg').text(" ");
+                formWasSubmitted = true;
+                formHasChanged = false;
+                location.reload();
             } else {
                $('#config_err_msg').text(" ");
                setTimeout(config_success, 1000);
@@ -509,7 +548,7 @@ $(document).ready(function() {
         // Load things to search if we haven't yet
         if(!pagesContainer[0]) {
             $.each(arrPages, function(index, page) {
-                $.get(rootURL + 'config/' + page + '/', function(data) {
+                $.get(rootURL + 'config/' + page, function(data) {
                     pagesContainer[index] = $(data).find('label')
                 });
             });
@@ -638,7 +677,7 @@ function doConfigSearch(value) {
                 searchOutput.append($('<li class="divider"></li>'))
                 searchOutput.append($('<li class="dropdown-header"></li>').text(configTranslate.searchPages[page_index]))
                 $.each(subResults, function(index, result) {
-                    var resultUrl = rootURL + 'config/' + arrPages[page_index] +  '/#' + $(result).attr('for')
+                    var resultUrl = rootURL + 'config/' + arrPages[page_index] +  '#' + $(result).attr('for')
                     searchOutput.append(
                         $('<li></li>').append(
                             $('<a class="config-search-result"></a>')

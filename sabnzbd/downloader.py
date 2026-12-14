@@ -20,24 +20,26 @@ sabnzbd.downloader - download engine
 """
 
 import logging
+import queue
 import selectors
 from collections import deque
-from threading import Thread, RLock, current_thread
+from threading import Thread, Lock, RLock, current_thread
 import socket
 import sys
 import ssl
 import time
 from datetime import date
-from typing import Optional, Callable
+from typing import Optional
 
 import sabctools
 
 import sabnzbd
+from sabnzbd.constants import DOWNLOADER_TICK
 from sabnzbd.decorators import synchronized, NzbQueueLocker, DOWNLOADER_CV, DOWNLOADER_LOCK
 from sabnzbd.newswrapper import NewsWrapper, NNTPPermanentError
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
-from sabnzbd.misc import from_units, helpful_warning, int_conv, MultiAddQueue, to_units
+from sabnzbd.misc import from_units, helpful_warning, int_conv, to_units
 from sabnzbd.get_addrinfo import get_fastest_addrinfo, AddrInfo
 
 # Timeout penalty in minutes for each cause
@@ -52,21 +54,23 @@ _PENALTY_VERYSHORT = 0.1  # Error 400 without cause clues
 
 # Wait this many seconds between checking idle servers for new articles or busy threads for timeout
 _SERVER_CHECK_DELAY = 0.5
-# Wait this many seconds between updates of the BPSMeter
-_BPSMETER_UPDATE_DELAY = 0.05
 # How many articles should be prefetched when checking the next articles?
 _ARTICLE_PREFETCH = 20
+# Only report the disk holding the download up once delay is this many seconds
+_ASSEMBLER_DELAY_REPORT = 0.2
+# Above this speed the loop is the bottleneck, so slowing it down costs throughput
+_SLEEP_MAX_BPS = from_units("300M")
 # Minimum expected size of TCP receive buffer
 _DEFAULT_CHUNK_SIZE = 32768
 
 TIMER_LOCK = RLock()
+BANDWIDTH_LOCK = Lock()
 
 
 class Server:
     # Pre-define attributes to save memory and improve get/set performance
     __slots__ = (
         "id",
-        "newid",
         "restart",
         "displayname",
         "host",
@@ -120,7 +124,6 @@ class Server:
         retention=0,
     ):
         self.id: str = server_id
-        self.newid: Optional[str] = None
         self.restart: bool = False
         self.displayname: str = displayname
         self.host: str = host
@@ -137,7 +140,7 @@ class Server:
         self.retention: int = retention
         self.username: Optional[str] = username
         self.password: Optional[str] = password
-        self.pipelining_requests: Callable[[], int] = pipelining_requests
+        self.pipelining_requests: int = pipelining_requests
 
         self.busy_threads: set[NewsWrapper] = set()
         self.next_busy_threads_check: float = 0
@@ -282,6 +285,9 @@ class Downloader(Thread):
         cfg.bandwidth_max.callback(self.speed_set)
         self.speed_set()
 
+        # Rate-limits the delay logging, which is otherwise once per pass
+        self.next_delay_log: float = 0.0
+
         # Used to see if we can add a slowdown to the Downloader-loop
         self.sleep_time: float = 0.0
         self.sleep_time_set()
@@ -311,21 +317,21 @@ class Downloader(Thread):
         self.timers: dict[str, list[float]] = {}
 
         for server in config.get_servers():
-            self.init_server(None, server)
+            self.init_server(server)
 
         self.check_total_number_of_connections()
 
-    def init_server(self, oldserver: Optional[str], newserver: str):
-        """Setup or re-setup single server
-        When oldserver is defined and in use, delay startup.
+    def init_server(self, server_id: str):
+        """Setup or re-setup a single server, a server that is no longer configured is removed.
+        When the server is in use, delay the restart.
         Note that the server names are "host:port" strings!
         """
 
         create = False
 
         servers = config.get_servers()
-        if newserver in servers:
-            srv = servers[newserver]
+        if server_id in servers:
+            srv = servers[server_id]
             enabled = srv.enable()
             displayname = srv.displayname()
             host = srv.host()
@@ -336,7 +342,7 @@ class Downloader(Thread):
             ssl = srv.ssl()
             ssl_verify = srv.ssl_verify()
             ssl_ciphers = srv.ssl_ciphers()
-            pipelining_requests = srv.pipelining_requests
+            pipelining_requests = srv.pipelining_requests()
             username = srv.username()
             password = srv.password()
             required = srv.required()
@@ -344,20 +350,20 @@ class Downloader(Thread):
             retention = int(srv.retention() * 24 * 3600)  # days ==> seconds
             create = True
 
-        if oldserver:
-            for server in self.servers:
-                if server.id == oldserver:
-                    # Server exists, do re-init later
-                    create = False
-                    server.newid = newserver
+        for server in self.servers:
+            if server.id == server_id:
+                # Server exists, do re-init later
+                create = False
+                # The loop decrements the counter once per restart, so don't count a pending restart again
+                if not server.restart:
                     server.restart = True
                     self.server_restarts += 1
-                    break
+                break
 
         if create and enabled and host and port and threads:
             self.servers.append(
                 Server(
-                    newserver,
+                    server_id,
                     displayname,
                     host,
                     port,
@@ -443,6 +449,7 @@ class Downloader(Thread):
                 cfg.start_paused.set(True)
             if self.no_active_jobs():
                 sabnzbd.BPSMeter.reset()
+                sabnzbd.WriteMonitor.forget_rate()
             if cfg.autodisconnect():
                 self.disconnect()
 
@@ -500,9 +507,6 @@ class Downloader(Thread):
             if cfg.receive_threads() == cfg.receive_threads.default:
                 cfg.receive_threads.set(4)
                 logging.info("Receive threads set to 4")
-            if cfg.assembler_max_queue_size() == cfg.assembler_max_queue_size.default:
-                cfg.assembler_max_queue_size.set(30)
-                logging.info("Assembler max_queue_size set to 30")
 
     def sleep_time_set(self):
         self.sleep_time = cfg.downloader_sleep_time() * 0.0001
@@ -587,7 +591,7 @@ class Downloader(Thread):
         check_server_expiration()
 
         # Initialize queue and threads
-        process_nw_queue = MultiAddQueue()
+        process_nw_queue = queue.Queue()
         for _ in range(cfg.receive_threads()):
             # Started as daemon, so we don't need any shutdown logic in the worker
             # The Downloader code will make sure shutdown is handled gracefully
@@ -608,18 +612,15 @@ class Downloader(Thread):
                             if (nw.nntp and nw.nntp.error_msg) or (nw.timeout and now > nw.timeout):
                                 if nw.nntp and nw.nntp.error_msg:
                                     # Already showed error
-                                    self.reset_nw(nw)
+                                    self.reset_nw(nw, bad_connection=True)
                                 else:
-                                    self.reset_nw(nw, "Timed out", warn=True)
-                                server.bad_cons += 1
-                                self.maybe_block_server(server)
+                                    self.reset_nw(nw, "Timed out", warn=True, bad_connection=True)
 
                     if server.restart:
                         if not server.busy_threads:
                             server.stop()
                             self.servers.remove(server)
-                            if newid := server.newid:
-                                self.init_server(None, newid)
+                            self.init_server(server.id)
                             self.server_restarts -= 1
                             # Have to leave this loop, because we removed element
                             break
@@ -691,12 +692,11 @@ class Downloader(Thread):
                         break
 
                 # If less data than possible was received then it should be ok to sleep a bit
-                if self.sleep_time:
+                if self.sleep_time and BPSMeter.bps < _SLEEP_MAX_BPS:
                     if self.last_max_chunk_size > self.max_chunk_size:
                         self.max_chunk_size = self.last_max_chunk_size
-                    elif self.last_max_chunk_size < self.max_chunk_size / 3:
+                    elif self.last_max_chunk_size * 3 < self.max_chunk_size:
                         time.sleep(self.sleep_time)
-                        now = time.time()
                     self.last_max_chunk_size = 0
 
                 # Use select to find sockets ready for reading/writing
@@ -708,6 +708,7 @@ class Downloader(Thread):
                 else:
                     events = []
                     BPSMeter.reset()
+                    sabnzbd.WriteMonitor.forget_rate()
                     time.sleep(0.1)
                     self.max_chunk_size = _DEFAULT_CHUNK_SIZE
                     with DOWNLOADER_CV:
@@ -719,11 +720,13 @@ class Downloader(Thread):
                         ):
                             DOWNLOADER_CV.wait()
 
+                now = time.time()
                 if now > next_bpsmeter_update:
                     # Do not update statistics and check levels every loop
                     BPSMeter.update()
-                    next_bpsmeter_update = now + _BPSMETER_UPDATE_DELAY
+                    next_bpsmeter_update = now + DOWNLOADER_TICK
                     self.check_assembler_levels()
+                    sabnzbd.WriteMonitor.sample()
 
                 if not events:
                     continue
@@ -734,7 +737,7 @@ class Downloader(Thread):
         except Exception:
             logging.error(T("Fatal error in Downloader"), exc_info=True)
 
-    def process_nw_worker(self, nw_queue: MultiAddQueue):
+    def process_nw_worker(self, nw_queue: queue.Queue):
         """Worker for the daemon thread to process results.
         Wrapped in try/except because in case of an exception, logging
         might get lost and the queue.join() would block forever."""
@@ -742,6 +745,7 @@ class Downloader(Thread):
         while True:
             try:
                 self.process_nw(*nw_queue.get())
+                # Reported per role, so all the receive threads aggregate into one figure
             except Exception:
                 # We cannot break out of the Downloader from here, so just pause
                 logging.error(T("Fatal error in Downloader"), exc_info=True)
@@ -770,88 +774,75 @@ class Downloader(Thread):
             nw.write()
 
     def process_nw_read(self, nw: NewsWrapper, generation: int) -> None:
-        bytes_received: int = 0
-        bytes_pending: int = 0
-
-        while (
-            nw.connected
-            and nw.generation == generation
-            and not self.force_disconnect
-            and not self.shutdown
-            and not (nw.timeout and time.time() > nw.timeout)
+        if (
+            not nw.connected
+            or nw.generation != generation
+            or self.force_disconnect
+            or self.shutdown
+            or (nw.timeout and time.time() > nw.timeout)
         ):
-            try:
-                n, bytes_pending = nw.read(nbytes=bytes_pending, generation=generation)
-                bytes_received += n
-                nw.tls_wants_write = False
-            except ssl.SSLWantReadError:
-                return
-            except ssl.SSLWantWriteError:
-                # TLS needs to write handshake/key-update data before we can continue reading
-                nw.tls_wants_write = True
-                self.modify_socket(nw, selectors.EVENT_READ | selectors.EVENT_WRITE)
-                return
-            except (ConnectionError, ConnectionAbortedError):
-                # The ConnectionAbortedError is also thrown by sabctools in case of fatal SSL-layer problems
-                self.reset_nw(nw, "Server closed connection", wait=False)
-                return
-            except BufferError:
-                # The BufferError is thrown when exceeding maximum buffer size
-                # Make sure to discard the article
-                self.reset_nw(nw, "Maximum data buffer size exceeded", wait=False, retry_article=False)
-                return
+            return
 
-            if not bytes_pending:
-                break
+        try:
+            bytes_received = nw.read(generation=generation)
+            nw.tls_wants_write = False
+        except ssl.SSLWantReadError:
+            return
+        except ssl.SSLWantWriteError:
+            # TLS needs to write handshake/key-update data before we can continue reading
+            nw.tls_wants_write = True
+            self.modify_socket(nw, selectors.EVENT_READ | selectors.EVENT_WRITE)
+            return
+        except (ConnectionError, ConnectionAbortedError):
+            # The ConnectionAbortedError is also thrown by sabctools in case of fatal SSL-layer problems
+            self.reset_nw(nw, "Server closed connection", wait=False)
+            return
+        except BufferError:
+            # The decoder's buffer is full of a line it cannot process, so the connection
+            # cannot continue. An oversized article is not an error: it keeps nothing and
+            # is fetched from another server like any bad article.
+            self.reset_nw(nw, "Decoder buffer full", wait=False)
+            return
+        except OSError as err:
+            # A streamed article could not be written: out of space, or the file
+            # went away underneath us. Not the connection's fault, so the article is
+            # retried rather than discarded.
+            self.reset_nw(nw, "Failed to write article: %s" % err, wait=False)
+            return
 
         # Ignore metrics for reset connections
         if nw.generation != generation:
             return
 
-        server = nw.server
+        sabnzbd.BPSMeter.update(nw.server.id, bytes_received)
+        if self.sleep_time and bytes_received > self.last_max_chunk_size:
+            self.last_max_chunk_size = bytes_received
 
-        with DOWNLOADER_LOCK:
-            sabnzbd.BPSMeter.update(server.id, bytes_received)
-            if bytes_received > self.last_max_chunk_size:
-                self.last_max_chunk_size = bytes_received
-            # Check speedlimit
-            if (
-                self.bandwidth_limit
-                and sabnzbd.BPSMeter.bps + sabnzbd.BPSMeter.sum_cached_amount > self.bandwidth_limit
-            ):
+        # Check speedlimit on a lock of its own, so a connection being held back does not also hold up the Downloader
+        if self.bandwidth_limit and sabnzbd.BPSMeter.bps + sabnzbd.BPSMeter.sum_cached_amount > self.bandwidth_limit:
+            with BANDWIDTH_LOCK:
                 sabnzbd.BPSMeter.update()
                 while self.bandwidth_limit and sabnzbd.BPSMeter.bps > self.bandwidth_limit:
                     time.sleep(0.01)
                     sabnzbd.BPSMeter.update()
 
     def check_assembler_levels(self):
-        """Check the Assembler queue to see if we need to delay, depending on queue size"""
-        if not sabnzbd.Assembler.is_busy() or (delay := sabnzbd.Assembler.delay()) <= 0:
+        """Sleep for part of this pass if the disk is behind what is being downloaded"""
+        if (delay := sabnzbd.Assembler.delay()) <= 0:
             return
-        time.sleep(delay)
-        sabnzbd.BPSMeter.delayed_assembler += 1
-        start_time = time.monotonic()
-        deadline = start_time + 5
-        next_log = start_time + 1.0
-        logged_counter = 0
 
-        while not self.shutdown and sabnzbd.Assembler.is_busy() and time.monotonic() < deadline:
-            if (delay := sabnzbd.Assembler.delay()) <= 0:
-                break
-            # Sleep for the current delay (but cap to remaining time)
-            sleep_time = max(0.001, min(delay, deadline - time.monotonic()))
-            time.sleep(sleep_time)
-            # Make sure the BPS-meter is updated
-            sabnzbd.BPSMeter.update()
-            # Only log/update once every second
-            if time.monotonic() >= next_log:
-                logged_counter += 1
-                logging.debug(
-                    "Delayed - %d seconds - Assembler queue: %s",
-                    logged_counter,
-                    to_units(sabnzbd.Assembler.total_ready_bytes()),
-                )
-                next_log += 1.0
+        time.sleep(delay)
+        sabnzbd.BPSMeter.update()
+
+        if delay >= _ASSEMBLER_DELAY_REPORT and time.monotonic() >= self.next_delay_log:
+            self.next_delay_log = time.monotonic() + 1.0
+            sabnzbd.BPSMeter.delayed_assembler += 1
+            logging.debug(
+                "Delaying %.0f ms per pass - Assembler queue: %s - disk %s/s",
+                delay * 1000,
+                to_units(sabnzbd.Assembler.total_ready_bytes()),
+                to_units(sabnzbd.WriteMonitor.throughput),
+            )
 
     @synchronized(DOWNLOADER_LOCK)
     def finish_connect_nw(self, nw: NewsWrapper, response: sabctools.NNTPResponse) -> bool:
@@ -942,6 +933,7 @@ class Downloader(Thread):
         count_article_try: bool = True,
         retry_article: bool = True,
         article: Optional["sabnzbd.nzb.Article"] = None,
+        bad_connection: bool = False,
     ):
         # Some warnings are errors, and not added as server.warning
         if warn and reset_msg:
@@ -958,6 +950,10 @@ class Downloader(Thread):
 
         # Empty SSL info, it might change on next connect
         nw.server.ssl_info = ""
+
+        if bad_connection:
+            nw.server.bad_cons += 1
+            self.maybe_block_server(nw.server)
 
     # ------------------------------------------------------------------------------
     # Timed restart of servers admin.
@@ -988,7 +984,7 @@ class Downloader(Thread):
         if server_id in self.timers:
             if timestamp in self.timers[server_id]:
                 del self.timers[server_id]
-                self.init_server(server_id, server_id)
+                self.init_server(server_id)
 
     @NzbQueueLocker
     @synchronized(TIMER_LOCK)
@@ -1002,7 +998,7 @@ class Downloader(Thread):
         for server in self.servers:
             if server.id == server_id and not server.active:
                 logging.debug("Unblock server %s", server.host)
-                self.init_server(server_id, server_id)
+                self.init_server(server_id)
                 break
 
     def unblock_all(self):
@@ -1021,19 +1017,19 @@ class Downloader(Thread):
             if not [stamp for stamp in self.timers[server_id] if stamp >= now]:
                 logging.debug("Forcing re-evaluation of server-id %s", server_id)
                 del self.timers[server_id]
-                self.init_server(server_id, server_id)
+                self.init_server(server_id)
                 kicked.append(server_id)
         # Activate every inactive server without an active timer
         for server in self.servers:
             if server.id not in self.timers:
                 if server.id not in kicked and not server.active:
                     logging.debug("Forcing activation of server %s", server.host)
-                    self.init_server(server.id, server.id)
+                    self.init_server(server.id)
 
-    def update_server(self, oldserver: str, newserver: Optional[str]):
-        """Update the server and make sure we trigger
+    def update_server(self, server_id: str):
+        """Apply an added, changed or deleted server and make sure we trigger
         the update in the loop to do housekeeping"""
-        self.init_server(oldserver, newserver)
+        self.init_server(server_id)
         self.wakeup()
 
     def check_total_number_of_connections(self):
@@ -1073,8 +1069,8 @@ def clues_too_many(text: str) -> bool:
     """Check for any "too many connections" clues in the response code"""
     text = text.lower()
     for clue in ("exceed", "connections", "too many", "threads", "limit"):
-        # Not 'download limit exceeded' error
-        if (clue in text) and ("download" not in text) and ("byte" not in text):
+        # Not 'download limit exceeded' or 'quota exceeded' error
+        if (clue in text) and ("download" not in text) and ("byte" not in text) and ("quota" not in text):
             return True
     return False
 
@@ -1091,7 +1087,7 @@ def clues_too_many_ip(text: str) -> bool:
 def clues_pay(text: str) -> bool:
     """Check for messages about payments"""
     text = text.lower()
-    for clue in ("credits", "paym", "expired", "exceeded"):
+    for clue in ("credits", "paym", "expired", "exceeded", "quota"):
         if clue in text:
             return True
     return False

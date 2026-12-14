@@ -34,6 +34,7 @@ from sabnzbd.filesystem import (
     remove_empty_parent_directories,
     get_unique_filename,
     get_ext,
+    get_filename,
     globber,
     renamer,
     sanitize_foldername,
@@ -210,6 +211,11 @@ class Sorter:
         """Fetch the guessed episode number(s)"""
         self.format_series_numbers(self.guess.get("episode", ""), "episode_num")
 
+    def has_absolute_sort_string(self) -> bool:
+        """Only an absolute sort string is allowed to lead outside of the Complete folder"""
+        # On Windows isabs() is False for "\Media", but joining it still drops the Complete folder
+        return bool(self.sort_string) and (os.path.isabs(self.sort_string) or self.sort_string[0] in "/\\")
+
     def get_final_path(self) -> str:
         if self.sorter_active:
             # Construct the final path
@@ -246,7 +252,8 @@ class Sorter:
         """Get the year and the corresponding two and four digit decade values"""
         year = ""
         if self.nzo:
-            year = self.nzo.nzo_info.get("year")
+            # NZB metadata is untrusted: it must stay a single path element
+            year = sanitize_foldername(self.nzo.nzo_info.get("year"))
         if not year:
             year = self.guess.get("year", "")
             if not year:
@@ -288,7 +295,7 @@ class Sorter:
                 sort_string = sort_string.removesuffix(".%ext")  # Strip '.%ext' off the end; other %ext may remain
             if self.is_season_pack:
                 # Create a record of the filename part of the sort_string
-                _, self.season_pack_setname = os.path.split(sort_string)
+                self.season_pack_setname = get_filename(sort_string)
                 if not any(
                     substring in self.season_pack_setname
                     for substring in ("%e", "%0e", "%GI<episode>", "%G.I<episode>", "%G_I<episode>")
@@ -422,7 +429,7 @@ class Sorter:
     def _rename_season_pack(self, files: list[str], base_path: str, all_job_files: list[str] = []) -> bool:
         success = False
         for f in files:
-            f_name, f_ext = os.path.splitext(os.path.basename(f))
+            f_name, f_ext = os.path.splitext(get_filename(f))
             if f_episode := guessit.api.guessit(f_name).get("episode"):
                 # Insert formatted episode number(s) into self.info
                 self.format_series_numbers(f_episode, "episode_num")
@@ -461,7 +468,7 @@ class Sorter:
                     # * that were created as part of this job,
                     # * and didn't qualify for processing in the own right.
                     if os.path.isfile(sim_filepath) and sim_filepath in all_job_files and sim_filepath not in files:
-                        sim_f_new = os.path.basename(sim_f).replace(f_name, f_name_new, 1)
+                        sim_f_new = get_filename(sim_f).replace(f_name, f_name_new, 1)
                         logging.debug("Renaming %s to %s (alongside season pack file %s)", sim_f, sim_f_new, f)
                         try:
                             sim_filepath_new = renamer(sim_filepath, self._to_filepath(sim_f_new, base_path))
@@ -485,7 +492,7 @@ class Sorter:
         success = False
         for index, f in sequential_files.items():
             filepath = self._to_filepath(f, base_path)
-            f_name, f_ext = os.path.splitext(os.path.split(f)[1])
+            f_name, f_ext = os.path.splitext(get_filename(f))
             new_filepath = os.path.join(
                 base_path,
                 to_lowercase(
@@ -573,7 +580,7 @@ class Sorter:
                 largest_file.update({"name": f, "size": f_size})
 
         # Rename it
-        f_name, f_ext = os.path.splitext(os.path.basename(largest_file.get("name")))
+        f_name, f_ext = os.path.splitext(get_filename(largest_file.get("name")))
         filepath = self._to_filepath(largest_file.get("name"), base_path)
         new_filepath = os.path.join(
             base_path,
@@ -754,12 +761,12 @@ def get_titles(
     nzo: Optional[NzbObject], guess: Optional[MatchesDict], jobname: str, titleing: bool = False
 ) -> tuple[str, str, str]:
     """Get the title from NZB metadata or jobname, and return it in various formats. Formatting
-    mostly deals with working around quirks of Python's str.title(). NZB metadata is used as-is,
-    further processing done only for info obtained from guessit or the jobname."""
+    mostly deals with working around quirks of Python's str.title(). NZB metadata is only
+    sanitized, further processing done only for info obtained from guessit or the jobname."""
     title = ""
     if nzo:
-        # Fetch NZB metadata
-        title = nzo.nzo_info.get("propername")
+        # Fetch NZB metadata, which is untrusted: it must stay a single path element
+        title = sanitize_foldername(nzo.nzo_info.get("propername"))
     if not title:
         # Try guessit next
         if guess:
@@ -817,7 +824,8 @@ def get_descriptions(nzo: Optional[NzbObject], guess: Optional[MatchesDict]) -> 
     'Download This' in Show.S01E23.Download.This.1080p.HDTV.x264 and return multiple formats"""
     ep_name = None
     if nzo:
-        ep_name = nzo.nzo_info.get("episodename")
+        # NZB metadata is untrusted: it must stay a single path element
+        ep_name = sanitize_foldername(nzo.nzo_info.get("episodename"))
     if (not ep_name) and guess:
         ep_name = guess.get("episode_title")
     ep_name = ep_name or ""
@@ -845,28 +853,34 @@ def to_lowercase(path: str) -> str:
 def strip_path_elements(path: str) -> str:
     """Return 'path' without leading and trailing spaces and underscores in each element"""
     # Clear the most deviant of UNC notations
-    path = clip_path(path)
+    path = clip_path(path).strip()
     if sabnzbd.WINDOWS:
         path = path.replace("\\", "/")  # Switch to unix style directory separators
-    is_unc = sabnzbd.WINDOWS and path.startswith("//")
 
-    path_elements = path.strip("/").split("/")
-    # Insert an empty element to prevent loss, if path starts with a slash
-    try:
-        if not is_unc and path.strip()[0] in "/":
-            path_elements.insert(0, "")
-    except IndexError:
-        pass
+    # Remember how the path starts, the elements themselves never contain a slash
+    if sabnzbd.WINDOWS and path.startswith("//"):
+        prefix = "\\\\"  # UNC
+    elif path.startswith("/"):
+        prefix = os.sep
+    else:
+        prefix = ""
 
     # For Windows, also remove leading and trailing dots: it cannot handle trailing dots, and
     # leading dots carry no significance like on macOS, Linux, etc.
-    chars = whitespace + "_" + ("." if sabnzbd.WINDOWS else "")
+    chars = whitespace + "_"
+    if sabnzbd.WINDOWS:
+        chars += "."
 
-    # Clean all elements and reconstruct the path
-    path = os.path.normpath("/".join([element.strip(chars) for element in path_elements]))
-    path = path.replace("//", "/")  # Re: https://bugs.python.org/issue26329
+    elements = []
+    for element in path.split("/"):
+        element = element.strip(chars)
+        # Skip what would climb up or leave an empty element behind
+        if element not in ("", ".", ".."):
+            elements.append(element)
 
-    return "\\\\" + path if is_unc else path
+    if not elements:
+        return prefix or "."
+    return prefix + os.sep.join(elements)
 
 
 def rename_similar(folder: str, skip_ext: str, name: str, skipped_files: Optional[list[str]], job_files: list[str]):
@@ -886,10 +900,10 @@ def rename_similar(folder: str, skip_ext: str, name: str, skipped_files: Optiona
             continue
         if skipped_files and path in skipped_files:
             continue
-        org, ext = os.path.splitext(os.path.basename(path))
+        org, ext = os.path.splitext(get_filename(path))
         if ext.lower() == skip_ext:
             # Move file, but do not rename
-            newpath = os.path.join(folder, os.path.basename(path))
+            newpath = os.path.join(folder, get_filename(path))
         else:
             # Move file and rename
             newname = "%s%s" % (name, ext)

@@ -20,19 +20,25 @@ tests.test_assembler - Testing functions in assembler.py
 """
 
 import os
+import threading
+import weakref
 from types import SimpleNamespace
 from typing import NamedTuple, Optional
 from unittest import mock
 from zlib import crc32
 
 import pytest
+import sabctools
 
 import sabnzbd
 from sabnzbd.assembler import Assembler
-from sabnzbd.constants import GIGI
+from sabnzbd.constants import ASSEMBLER_MAX_IDLE_WRITERS, GIGI, Status
 from sabnzbd.filesystem import Diskspace
 from sabnzbd.misc import pp_to_opts
+from sabnzbd.newswrapper import NewsWrapper
 from sabnzbd.nzb import Article, NzbFile, NzbObject
+from sabnzbd.par2file import FilePar2Info
+from tests.testhelper import make_mock_nzo
 
 
 class TestAssembler:
@@ -78,9 +84,9 @@ class TestAssembler:
                 with mock.patch.object(Assembler, "write", wraps=Assembler.write) as mocked_assembler_write:
                     yield mocked_assembler_write
 
-                # All articles should be marked on_disk
+                # All articles should be marked on_disk, unless they were lost
                 for article in self.nzf.decodetable:
-                    assert article.on_disk is True
+                    assert article.on_disk is True or article.failed
 
                 # File should be marked assembled
                 assert self.nzf.assembled is True
@@ -97,7 +103,6 @@ class TestAssembler:
         article.decoded = decoded
         article.data_begin = offset
         article.data_size = len(data) if can_direct_write else None
-        article.file_size = nzf.bytes
         article.decoded_size = len(data)
         article.crc32 = crc32(data)
         article.tries = 1  # force aborts if never tried
@@ -116,8 +121,7 @@ class TestAssembler:
         nzf.bytes = len(expected)
         sabnzbd.ArticleCache.load_article = mock.Mock(side_effect=lambda article: article_data.get(article))
 
-        for article, _ in articles:
-            article.file_size = nzf.bytes
+        nzf.file_size = nzf.bytes
 
         return article_data.values(), expected
 
@@ -127,7 +131,7 @@ class TestAssembler:
             content = f.read()
         assert content == expected
         assert nzf.assembler_next_index == len(nzf.decodetable)
-        assert nzf.contiguous_offset() == nzf.decodetable[0].file_size
+        assert nzf.contiguous_offset() == nzf.file_size
         # crc32 is finalized in post-processing, not during assembly. Once combined in decodetable
         # order it must match the file regardless of the order articles were written to disk
         nzf.finalize_crc32()
@@ -276,6 +280,251 @@ class TestAssembler:
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
         self._assert_expected_content(self.nzf, expected)
 
+    def test_append_leaves_a_lost_article_as_a_gap(self, assembler):
+        """Sequential writes still put each article at its own offset"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world"), decoded=False),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"12345")),
+            ],
+        )
+        self.nzf.decodetable[1].failed = True
+        self.nzf.decodetable[1].crc32 = None
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello" + bytes(5) + b"12345"
+        assert self.nzf.direct_written
+
+    def test_an_article_whose_data_was_lost_fails(self, assembler):
+        """A decoded article that has no data left cannot vouch for the file in the quick check"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"12345")),
+            ],
+        )
+        lost = self.nzf.decodetable[1]
+        load_article = sabnzbd.ArticleCache.load_article
+        sabnzbd.ArticleCache.load_article = mock.Mock(
+            side_effect=lambda article: None if article is lost else load_article(article)
+        )
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello" + bytes(5) + b"12345"
+        assert lost.failed
+        self.nzf.finalize_crc32()
+        assert self.nzf.crc32 is None
+
+    def test_append_extends_a_file_whose_last_article_was_lost(self, assembler):
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world"), decoded=False),
+            ],
+        )
+        Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=False)
+        self.nzf.decodetable[1].failed = True
+        self.nzf.decodetable[1].crc32 = None
+        with mock.patch.object(sabnzbd.cfg.direct_write, "get", return_value=True):
+            Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello" + bytes(5)
+
+    def test_append_leaves_a_file_whose_last_article_was_lost_short_without_direct_write(self, assembler):
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world"), decoded=False),
+            ],
+        )
+        Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=False)
+        self.nzf.decodetable[1].failed = True
+        self.nzf.decodetable[1].crc32 = None
+        with mock.patch.object(sabnzbd.cfg.direct_write, "get", return_value=False):
+            Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello"
+
+    @pytest.fixture
+    def streaming(self):
+        with (
+            mock.patch.object(sabnzbd.cfg.direct_decode, "get", return_value=True),
+            mock.patch.object(sabnzbd.cfg.direct_write, "get", return_value=True),
+            mock.patch.object(sabnzbd, "WriteMonitor", SimpleNamespace(allow_direct_decode=True), create=True),
+        ):
+            yield
+
+    def test_stream_before_first_article_preallocates(self, assembler, streaming):
+        _data, expected = self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        writer = NewsWrapper.article_sink(None, self.nzf.decodetable[1])
+        assert writer is not None
+        assert self.nzf.preallocated
+        assert writer.size == len(expected)
+        writer.write(b"world", 5)
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        self._assert_expected_content(self.nzf, expected)
+
+    def test_no_stream_until_file_size_is_known(self, assembler, streaming):
+        _data, expected = self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        self.nzf.file_size = None
+        assert NewsWrapper.article_sink(None, self.nzf.decodetable[1]) is None
+        assert not self.nzf.preallocated
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == expected
+
+    def test_finished_file_already_sized_is_not_reopened(self, assembler):
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        self.nzf.file_size = 10
+        Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=True)
+        assert self.nzf.preallocated
+        sabnzbd.Assembler.close_writer(self.nzf)
+        with mock.patch.object(sabnzbd.Assembler, "get_writer") as get_writer:
+            Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        get_writer.assert_not_called()
+
+    def test_direct_write_allocates_the_size_par2_records(self, assembler):
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        # The yEnc headers overstate the size, which par2 records correctly
+        self.nzf.file_size = 16
+        self.nzo.par2packs = {"set": {self.nzf.filename: FilePar2Info(self.nzf.filename, b"", 10)}}
+        self.nzf.apply_par2_file_size()
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"helloworld"
+
+    @pytest.mark.parametrize("par2_size", [None, 8])
+    def test_an_article_past_the_end_of_the_file_is_not_written(self, assembler, par2_size):
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        if par2_size:
+            # As when a par2 set arrives: its size replaces the one from the yEnc headers
+            self.nzo.par2packs = {"set": {self.nzf.filename: FilePar2Info(self.nzf.filename, b"", par2_size)}}
+            self.nzf.apply_par2_file_size()
+        else:
+            self.nzf.file_size = 8
+        assert self.nzf.decodetable[0].can_direct_write
+        assert not self.nzf.decodetable[1].can_direct_write
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        # Its offsets are wrong, so it is lost for par2 to repair, and the file keeps its size
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello\x00\x00\x00"
+        assert not self.nzf.decodetable[0].failed and self.nzf.decodetable[0].crc32 is not None
+        assert self.nzf.decodetable[1].failed and self.nzf.decodetable[1].crc32 is None
+
+    @pytest.mark.parametrize("direct_write", [True, False])
+    def test_append_with_par2_size_and_unknown_article_size(self, assembler, direct_write):
+        _data, expected = self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"abcd"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"efg"), can_direct_write=False),
+            ],
+        )
+        self.nzf.file_size = None
+        with mock.patch.object(sabnzbd.cfg.direct_write, "get", return_value=True):
+            Assembler.assemble(
+                self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=direct_write
+            )
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == expected
+
+    def test_append_without_offsets_packs_at_a_running_offset(self, assembler):
+        _data, expected = self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"abcd"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"efg"), can_direct_write=False),
+            ],
+        )
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        self._assert_expected_content(self.nzf, expected)
+        assert not self.nzf.direct_written
+
+    def test_append_after_reopen_continues_past_a_failed_article(self, assembler):
+        """A failed article that was never written takes no room when the append offset is recomputed"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"world"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"123"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"xyz"), can_direct_write=False, decoded=False),
+            ],
+        )
+        self.nzf.type = "uu"
+        self.nzf.file_size = None
+        failed = self.nzf.decodetable[1]
+        failed.decoded, failed.failed, failed.decoded_size, failed.crc32 = False, True, None, None
+        Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=False)
+
+        # The handle is closed in between, so the append offset comes from contiguous_offset
+        sabnzbd.Assembler.close_writer(self.nzf)
+        self.nzf.decodetable[3].decoded = True
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello123xyz"
+
+    def test_append_does_not_count_a_failed_article_that_was_decoded(self, assembler):
+        """A decoded article that failed later, such as with its cached data lost, takes no room either"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"world"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"123"), can_direct_write=False),
+                self._make_article(self.nzf, offset=0, data=bytearray(b"xyz"), can_direct_write=False, decoded=False),
+            ],
+        )
+        self.nzf.type = "uu"
+        self.nzf.file_size = None
+        failed = self.nzf.decodetable[1]
+        failed.failed, failed.crc32 = True, None
+        assert failed.decoded_size == 5
+        Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=False)
+
+        # The handle is closed in between, so the append offset comes from contiguous_offset
+        sabnzbd.Assembler.close_writer(self.nzf)
+        self.nzf.decodetable[3].decoded = True
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello123xyz"
+
     def test_force_append(self, assembler):
         """Force in direct_write mode, then fill in gaps in append mode"""
         _data, expected = self._make_request(
@@ -367,11 +616,7 @@ class TestDiskspaceCheck:
 
     @pytest.fixture(autouse=True)
     def setup_mocks(self):
-        self.nzo = mock.Mock()
-        self.nzo.bytes = int(2 * GIGI)
-        self.nzo.bytes_tried = 0
-        self.nzo.bytes_par2 = 0
-        self.nzo.unpack = True
+        self.nzo = make_mock_nzo(bytes=int(2 * GIGI), unpack=True)
 
         self.nzf = mock.Mock()
         self.nzf.bytes = int(0.5 * GIGI)
@@ -384,11 +629,11 @@ class TestDiskspaceCheck:
         try:
             sabnzbd.Downloader = self.mock_downloader
             sabnzbd.Scheduler = self.mock_scheduler
-            sabnzbd.notifier = self.mock_notifier
-            sabnzbd.emailer = self.mock_emailer
 
             with (
-                mock.patch("sabnzbd.assembler.diskspace") as self.mock_diskspace,
+                mock.patch.object(sabnzbd, "notifier", self.mock_notifier),
+                mock.patch.object(sabnzbd, "emailer", self.mock_emailer),
+                mock.patch("sabnzbd.assembler.diskspace_single") as self.mock_diskspace,
                 mock.patch("sabnzbd.assembler.get_complete_directory") as self.mock_get_complete_dir,
                 mock.patch("sabnzbd.assembler.same_device", return_value=False) as self.mock_same_device,
                 mock.patch("sabnzbd.assembler.cfg") as self.mock_cfg,
@@ -404,14 +649,13 @@ class TestDiskspaceCheck:
         finally:
             del sabnzbd.Downloader
             del sabnzbd.Scheduler
-            del sabnzbd.notifier
-            del sabnzbd.emailer
 
     def _set_diskspace(self, download_free_gb: float, complete_free_gb: float, complete_path: str = "/complete"):
-        self.mock_diskspace.return_value = (
-            Diskspace(path="/download", free=download_free_gb),
-            Diskspace(path=complete_path, free=complete_free_gb),
-        )
+        spaces = {
+            "/download": Diskspace(path="/download", free=download_free_gb),
+            complete_path: Diskspace(path=complete_path, free=complete_free_gb),
+        }
+        self.mock_diskspace.side_effect = lambda path: spaces[path]
 
     def test_download_dir_full(self):
         """Pause when download_dir has insufficient space"""
@@ -455,6 +699,19 @@ class TestDiskspaceCheck:
 
         self.mock_downloader.pause.assert_not_called()
         self.mock_scheduler.plan_diskspace_resume.assert_not_called()
+        # complete_dir is not asked below 90%
+        self.mock_diskspace.assert_called_once_with("/download")
+
+    def test_complete_dir_asked_near_completion(self):
+        """The complete_dir is asked once the download is >90% done"""
+        self.nzo.bytes_tried = int(self.nzo.bytes * 0.96)
+        self.nzo.bytes_par2 = 0
+        self._set_diskspace(download_free_gb=50.0, complete_free_gb=50.0)
+
+        Assembler.diskspace_check(self.nzo, self.nzf)
+
+        self.mock_diskspace.assert_any_call("/complete")
+        self.mock_downloader.pause.assert_not_called()
 
     def test_complete_dir_custom_path(self):
         """full_dir is the actual path when complete_dir differs from default"""
@@ -516,11 +773,11 @@ class TestDiskspaceCheckScenarios:
         try:
             sabnzbd.Downloader = self.mock_downloader
             sabnzbd.Scheduler = self.mock_scheduler
-            sabnzbd.notifier = mock.Mock()
-            sabnzbd.emailer = mock.Mock()
 
             with (
-                mock.patch("sabnzbd.assembler.diskspace") as self.mock_diskspace,
+                mock.patch.object(sabnzbd, "notifier"),
+                mock.patch.object(sabnzbd, "emailer"),
+                mock.patch("sabnzbd.assembler.diskspace_single") as self.mock_diskspace,
                 mock.patch("sabnzbd.assembler.get_complete_directory") as self.mock_get_complete_dir,
                 mock.patch("sabnzbd.assembler.same_device") as self.mock_same_device,
                 mock.patch("sabnzbd.assembler.cfg") as self.mock_cfg,
@@ -532,8 +789,6 @@ class TestDiskspaceCheckScenarios:
         finally:
             del sabnzbd.Downloader
             del sabnzbd.Scheduler
-            del sabnzbd.notifier
-            del sabnzbd.emailer
 
     def _run_check(
         self,
@@ -554,9 +809,7 @@ class TestDiskspaceCheckScenarios:
         disk_free_gb is the free space on the download device *before* the job started; the bytes
         downloaded so far are subtracted from it. On a single-device layout the complete dir sees
         that same reduced figure, because the partially downloaded job is already occupying it."""
-        nzo = mock.Mock()
-        nzo.bytes = int(job_gb * GIGI)
-        nzo.bytes_par2 = int(par2_gb * GIGI)
+        nzo = make_mock_nzo(bytes=int(job_gb * GIGI), bytes_par2=int(par2_gb * GIGI))
         nzo.bytes_tried = int((nzo.bytes - nzo.bytes_par2) * progress)
         nzo.repair, nzo.unpack, nzo.delete = pp_to_opts(pp)
 
@@ -569,10 +822,11 @@ class TestDiskspaceCheckScenarios:
         else:
             complete_dir_free = disk_free_gb if complete_disk_free_gb is None else complete_disk_free_gb
 
-        self.mock_diskspace.return_value = (
-            Diskspace(path="/download", free=download_dir_free),
-            Diskspace(path="/download" if same_device else "/complete", free=complete_dir_free),
-        )
+        self.spaces = {
+            "/download": Diskspace(path="/download", free=download_dir_free),
+            "/complete": Diskspace(path="/download" if same_device else "/complete", free=complete_dir_free),
+        }
+        self.mock_diskspace.side_effect = lambda path: self.spaces[path]
         self.mock_same_device.return_value = same_device
         self.mock_cfg.download_free.get_float.return_value = download_free_gb * GIGI
         self.mock_cfg.complete_free.get_float.return_value = complete_free_gb * GIGI
@@ -616,7 +870,7 @@ class TestDiskspaceCheckScenarios:
 
         assert result.paused is False
         # Free space is below the old requirement, but well above the reserve it now has to meet
-        assert 5.0 < self.mock_diskspace.return_value[1].free < 5.0 + 61.0
+        assert 5.0 < self.spaces["/complete"].free < 5.0 + 61.0
 
     @pytest.mark.parametrize(
         "scenario, expect_full_dir, expect_required",
@@ -749,3 +1003,205 @@ class TestDiskspaceCheckScenarios:
             assert result.required_space is None
         else:
             assert result.required_space == pytest.approx(expect_required)
+
+
+class TestWriterCache:
+    """Handles are cached so an article does not cost an open and a close, which is the
+    dominant syscall cost of a write at the rates this is built for. The risks are all
+    about lifetime: a leaked handle, or one closed while a thread is still writing."""
+
+    @pytest.fixture
+    def assembler(self):
+        try:
+            sabnzbd.Assembler = Assembler()
+            yield sabnzbd.Assembler
+        finally:
+            sabnzbd.Assembler.close_all_writers()
+            del sabnzbd.Assembler
+
+    @staticmethod
+    def make_nzf(tmp_path, name):
+        nzf = mock.Mock()
+        nzf.nzf_id = name
+        nzf.filepath = str(tmp_path / name)
+        nzf.deleted = False
+        nzf.nzo.removed_from_queue = False
+        return nzf
+
+    def test_the_same_handle_is_reused(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "reused")
+        first = assembler.get_writer(nzf)
+        assert assembler.get_writer(nzf) is first
+
+    def test_each_file_gets_its_own_handle(self, assembler, tmp_path):
+        one = self.make_nzf(tmp_path, "one")
+        two = self.make_nzf(tmp_path, "two")
+        assert assembler.get_writer(one) is not assembler.get_writer(two)
+
+    def test_close_writer_releases_it(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "closed")
+        writer = assembler.get_writer(nzf)
+        assembler.close_writer(nzf)
+        assert writer.closed is True
+        assert nzf.nzf_id not in assembler.writers
+
+    def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
+        assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
+
+    def test_a_finished_file_gives_its_handle_back(self, assembler, tmp_path):
+        """clear_ready_bytes runs as a file completes, just before post-processing
+        reads, renames or deletes it"""
+        nzf = self.make_nzf(tmp_path, "finished")
+        writer = assembler.get_writer(nzf)
+        assembler.clear_ready_bytes(nzf)
+        assert writer.closed is True
+
+    def test_the_cache_is_bounded(self, assembler, tmp_path):
+        """Handles are shared with every socket the downloader holds, so the cache
+        cannot be allowed to grow with the queue"""
+        files = [self.make_nzf(tmp_path, "file%d" % index) for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 10)]
+        for nzf in files:
+            assembler.get_writer(nzf)
+
+        assert len(assembler.writers) == ASSEMBLER_MAX_IDLE_WRITERS
+        # Oldest evicted, newest kept
+        assert files[0].nzf_id not in assembler.writers
+        assert files[-1].nzf_id in assembler.writers
+
+    def test_eviction_drops_rather_than_closes(self, assembler, tmp_path):
+        """A thread may be inside a write on the handle being evicted. Closing it would
+        turn that write into an error; dropping the reference lets it close once the
+        write returns."""
+        victim = self.make_nzf(tmp_path, "victim")
+        held = assembler.get_writer(victim)  # a caller still holding it, mid-write
+
+        for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 1):
+            assembler.get_writer(self.make_nzf(tmp_path, "filler%d" % index))
+
+        assert victim.nzf_id not in assembler.recent_writers, "should have been evicted"
+        assert held.closed is False, "evicting must not close a handle in use"
+        # And it still works for whoever is holding it
+        assert held.write(b"still valid", 0) == 11
+
+    def test_use_keeps_a_handle_from_being_evicted(self, assembler, tmp_path):
+        """Least recently used, so a file being actively written is not the one dropped"""
+        busy = self.make_nzf(tmp_path, "busy")
+        assembler.get_writer(busy)
+
+        for index in range(ASSEMBLER_MAX_IDLE_WRITERS - 1):
+            assembler.get_writer(self.make_nzf(tmp_path, "other%d" % index))
+            assembler.get_writer(busy)
+
+        assembler.get_writer(self.make_nzf(tmp_path, "one_too_many"))
+        assert busy.nzf_id in assembler.recent_writers
+
+    def test_an_evicted_handle_still_streaming_is_reused(self, assembler, tmp_path):
+        """A pipelined request keeps its handle until the response arrives, and the next
+        request for the same file must not open it a second time"""
+        victim = self.make_nzf(tmp_path, "victim")
+        decoder = sabctools.Decoder(1024)
+        decoder.expect(victim, assembler.get_writer(victim, stream=True))
+        held = weakref.ref(assembler.get_writer(victim, stream=True))
+
+        for index in range(ASSEMBLER_MAX_IDLE_WRITERS):
+            assembler.get_writer(self.make_nzf(tmp_path, "filler%d" % index))
+        assert victim.nzf_id not in assembler.recent_writers
+
+        assert assembler.get_writer(victim, stream=True) is held()
+
+    def test_close_writer_closes_an_evicted_handle_still_streaming(self, assembler, tmp_path):
+        victim = self.make_nzf(tmp_path, "victim")
+        held = assembler.get_writer(victim, stream=True)
+        for index in range(ASSEMBLER_MAX_IDLE_WRITERS):
+            assembler.get_writer(self.make_nzf(tmp_path, "filler%d" % index))
+
+        assembler.close_writer(victim)
+        assert held.closed is True
+
+    @mock.patch("sabnzbd.assembler.ASSEMBLER_MAX_STREAM_WRITERS", ASSEMBLER_MAX_IDLE_WRITERS + 8)
+    def test_a_stream_past_the_ceiling_falls_back_to_memory(self, assembler, tmp_path):
+        decoder = sabctools.Decoder(1024)
+        for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 8):
+            nzf = self.make_nzf(tmp_path, "pinned%d" % index)
+            decoder.expect(nzf, assembler.get_writer(nzf, stream=True))
+
+        assert assembler.get_writer(self.make_nzf(tmp_path, "one_more"), stream=True) is None
+        # The assembler still gets one
+        assert assembler.get_writer(self.make_nzf(tmp_path, "assembled")) is not None
+
+    def test_close_all_writers(self, assembler, tmp_path):
+        files = [self.make_nzf(tmp_path, "shutdown%d" % index) for index in range(5)]
+        writers = [assembler.get_writer(nzf) for nzf in files]
+        assembler.close_all_writers()
+
+        assert not assembler.writers
+        assert all(writer.closed for writer in writers)
+
+    def test_concurrent_get_writer_returns_one_handle(self, assembler, tmp_path):
+        """Receive threads and the assembler thread both reach for the same file"""
+        nzf = self.make_nzf(tmp_path, "contended")
+        seen = []
+        barrier = threading.Barrier(8)
+
+        def fetch():
+            barrier.wait()
+            seen.append(assembler.get_writer(nzf))
+
+        threads = [threading.Thread(target=fetch) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert len({id(writer) for writer in seen}) == 1
+
+    def test_postponed_par2_is_closed_before_post_processing(self, assembler, tmp_path):
+        """A par2 volume moved to extrapars after its first article was written never finishes,
+        and post-processing deletes it once the set verifies"""
+        with (
+            mock.patch.object(NzbObject, "admin_path", new_callable=mock.PropertyMock, return_value=str(tmp_path)),
+            mock.patch.object(sabnzbd, "NzbQueue", create=True),
+            mock.patch.object(sabnzbd, "PostProcessor", create=True) as postprocessor,
+        ):
+            nzo = NzbObject("test.nzb")
+            nzo.download_path = str(tmp_path)
+            nzo.repair = True
+            for name in ("setname.mkv", "setname.vol00+01.par2"):
+                nzf = NzbFile(date=nzo.avg_date, subject=name, raw_article_db=[], file_bytes=0, nzo=nzo)
+                nzf.filepath = os.path.join(nzo.download_path, nzf.filename)
+                nzo.add_nzf(nzf)
+            data, volume = nzo.files
+            writers = [assembler.get_writer(nzf) for nzf in (data, volume)]
+
+            nzo.postpone_pars("setname")
+            assert volume in nzo.extrapars["setname"]
+            assert volume not in nzo.files
+
+            closed_at_handover = []
+            postprocessor.process.side_effect = lambda _: closed_at_handover.extend(w.closed for w in writers)
+            assembler.process(nzo)
+            assembler.stop()
+            assembler.run()
+
+        assert closed_at_handover == [True, True]
+
+    @pytest.mark.parametrize("deleted, removed_from_queue", [(True, False), (False, True)])
+    def test_a_stream_does_not_reopen_a_finished_file(self, assembler, tmp_path, deleted, removed_from_queue):
+        nzf = self.make_nzf(tmp_path, "finished")
+        nzf.deleted = deleted
+        nzf.nzo.removed_from_queue = removed_from_queue
+
+        assert assembler.get_writer(nzf, stream=True) is None
+        assert not assembler.writers
+        assert not os.path.exists(nzf.filepath)
+        # The assembler still writes what is left of it
+        assert assembler.get_writer(nzf) is not None
+
+    def test_a_deleted_job_gets_no_new_handle(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "deleted")
+        nzf.nzo.status = Status.DELETED
+
+        with pytest.raises(FileNotFoundError):
+            assembler.get_writer(nzf)
+        assert not assembler.writers
+        assert not os.path.exists(nzf.filepath)

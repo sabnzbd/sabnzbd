@@ -58,26 +58,44 @@
         </div>
     </div>
     <div class="clearfix"></div>
-    <table class="table table-striped table-hover queue-table">
+    <table class="table table-striped table-hover queue-table" aria-label="$T('menu-queue')">
         <thead>
             <tr>
-                <th style="width: 25px;"></th>
-                <th></th>
+                <th scope="col" style="width: 25px;"><span class="sr-only">$T('status')</span></th>
+                <th scope="col"><span class="sr-only">$T('name')</span></th>
                 <!-- ko foreach: extraQueueColumns -->
-                <th class="table-header-extra"></th>
+                <th class="table-header-extra" scope="col"><span class="sr-only" data-bind="text: glitterTranslate.column[\$data]"></span></th>
                 <!-- /ko -->
-                <th class="table-header-progress" data-bind="css: { 'table-header-progress-smaller' : extraQueueColumns().length || displayCompact() }"></th>
-                <th style="width: 85px;"></th>
-                <th style="width: 60px;"></th>
+                <th class="table-header-progress" scope="col" data-bind="css: { 'table-header-progress-smaller' : extraQueueColumns().length || displayCompact() }"><span class="sr-only">$T('Glitter-progress')</span></th>
+                <th scope="col" style="width: 85px;"><span class="sr-only">$T('status')</span></th>
+                <th scope="col" style="width: 60px;"><span class="sr-only">$T('Glitter-actions')</span></th>
             </tr>
         </thead>
         <!-- ko if: !hasQueue() -->
         <tbody class="no-downloads">
             <tr>
                 <td colspan="6" data-bind="attr: { 'colspan': 5 + extraQueueColumns().length }">
-                    <a href="#modal-add-nzb" class="hover-button" data-toggle="modal">
-                        <span title="$T('Glitter-dragAndDrop')" data-tooltip="true"><span class="glyphicon glyphicon-plus-sign"></span> $T('Glitter-addNZB')</span>
-                    </a>
+                    <div class="no-downloads-actions">
+                        <a href="#modal-add-nzb" class="hover-button" data-toggle="modal"
+                           title="$T('Glitter-dragAndDrop')" data-tooltip="true">
+                            <span class="glyphicon glyphicon-plus-sign"></span> $T('Glitter-addNZB')
+                        </a>
+                        <!--#if $enable_nzbsearch#-->
+                        <a href="#modal-nzbsearch" class="hover-button" title="$T('Glitter-nzbsearchTitle')"
+                           data-toggle="modal">
+                            <svg class="nzbsearch-icon-svg" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"
+                                 aria-hidden="true">
+                                <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                                   stroke-linejoin="round">
+                                    <circle cx="6.75" cy="6.75" r="4.75"/>
+                                    <line x1="10.4" y1="10.4" x2="14.5" y2="14.5"/>
+                                    <path d="M6.75 4.25 V8.25 M4.55 6.25 L6.75 8.55 L8.95 6.25"/>
+                                </g>
+                            </svg>
+                            $T('Glitter-nzbsearchTitle')
+                        </a>
+                        <!--#end if#-->
+                    </div>
                 </td>
             </tr>
         </tbody>
@@ -137,7 +155,7 @@
                 <!-- /ko -->
                 <td class="progress-indicator">
                     <div class="progress">
-                        <div class="progress-bar progress-bar-info" data-bind="attr: { 'style': 'width: ' + percentage() + '%; background-color: ' + progressColor() + ';' }">
+                        <div class="progress-bar progress-bar-info" role="progressbar" aria-label="$T('Glitter-progress')" aria-valuemin="0" aria-valuemax="100" data-bind="attr: { 'style': 'width: ' + percentage() + '%; background-color: ' + progressColor() + ';', 'aria-valuenow': percentage() }">
                             <strong data-bind="text: percentage() + '%'"></strong>
                             <i data-bind="text: missingText"></i>
                         </div>

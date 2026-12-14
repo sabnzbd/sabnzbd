@@ -19,10 +19,9 @@ import os
 import logging
 import datetime
 import ctypes.util
-import time
 import ssl
+from typing import Optional
 
-import cherrypy
 import platform
 import concurrent.futures
 import sys
@@ -83,15 +82,18 @@ from sabnzbd.version import __version__, __baseline__
 # Now we can import safely
 import sabnzbd.misc as misc
 import sabnzbd.filesystem as filesystem
+import sabnzbd.writemonitor
 import sabnzbd.powersup as powersup
 import sabnzbd.encoding as encoding
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
 import sabnzbd.database
+import sabnzbd.sessionstore
 import sabnzbd.lang as lang
 import sabnzbd.nzb
 import sabnzbd.nzbparser as nzbparser
 import sabnzbd.rss as rss
+import sabnzbd.nzbsearch
 import sabnzbd.emailer as emailer
 import sabnzbd.getipaddress
 import sabnzbd.newsunpack
@@ -128,6 +130,8 @@ DirScanner: sabnzbd.dirscanner.DirScanner
 BPSMeter: sabnzbd.bpsmeter.BPSMeter
 RSSReader: sabnzbd.rss.RSSReader
 Scheduler: sabnzbd.scheduler.Scheduler
+SessionStore: sabnzbd.sessionstore.SessionStore
+WriteMonitor: sabnzbd.writemonitor.WriteMonitor
 
 # For backwards compatibility with pre-5.0 queue files
 sys.modules["sabnzbd.nzbstuff"] = sabnzbd.nzb
@@ -155,6 +159,7 @@ LOGFILE = None
 WEBLOGFILE = None
 GUIHANDLER = None
 LOG_ALL = False
+WEB_SERVER: Optional[sabnzbd.interface.ThreadedServer] = None
 WIN_SERVICE = None  # Instance of our Win32 Service Class
 BROWSER_URL = None
 
@@ -163,7 +168,6 @@ NO_DOWNLOADING = False  # When essentials are missing (SABCTools/par2/unrar)
 WEB_DIR = None
 WEB_DIR_CONFIG = None
 WIZARD_DIR = None
-WEB_COLOR = None
 SABSTOP = False
 RESTART_REQ = False
 PAUSED_ALL = False
@@ -215,11 +219,9 @@ def sig_handler(signum=None, frame=None):
 INIT_LOCK = Lock()
 
 
-def get_db_connection(thread_index=0):
-    # Create a connection and store it in the current thread
-    if not (hasattr(cherrypy.thread_data, "history_db") and cherrypy.thread_data.history_db):
-        cherrypy.thread_data.history_db = sabnzbd.database.HistoryDB()
-    return cherrypy.thread_data.history_db
+# Pool of History database connections, shared by web handlers and workers.
+# Borrow with: with sabnzbd.db_pool.connection() as history_db
+db_pool = sabnzbd.database.HistoryDBPool()
 
 
 @synchronized(INIT_LOCK)
@@ -230,9 +232,6 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     sabnzbd.__SHUTTING_DOWN__ = False
 
     sys.setswitchinterval(cfg.switchinterval())
-
-    # Set global database connection for Web-UI threads
-    cherrypy.engine.subscribe("start_thread", get_db_connection)
 
     # Paused?
     pause_downloader = pause_downloader or cfg.start_paused()
@@ -255,13 +254,10 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     # Set call backs for Config items
     cfg.cache_limit.callback(cfg.new_limit)
     cfg.direct_write.callback(cfg.new_direct_write)
+    cfg.download_dir.callback(cfg.new_storage_dir)
     cfg.web_host.callback(cfg.guard_restart)
     cfg.web_port.callback(cfg.guard_restart)
-    cfg.web_dir.callback(cfg.guard_restart)
-    cfg.web_color.callback(cfg.guard_restart)
     cfg.url_base.callback(trigger_restart)
-    cfg.username.callback(cfg.guard_restart)
-    cfg.password.callback(cfg.guard_restart)
     cfg.log_dir.callback(cfg.guard_restart)
     cfg.https_port.callback(cfg.guard_restart)
     cfg.https_cert.callback(cfg.guard_restart)
@@ -294,6 +290,8 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
         repair = 2
         pause_downloader = True
 
+    misc.raise_open_file_limit()
+
     # Initialize threads
     sabnzbd.ArticleCache = sabnzbd.articlecache.ArticleCache()
     sabnzbd.BPSMeter = sabnzbd.bpsmeter.BPSMeter()
@@ -305,6 +303,8 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     sabnzbd.URLGrabber = sabnzbd.urlgrabber.URLGrabber()
     sabnzbd.RSSReader = sabnzbd.rss.RSSReader()
     sabnzbd.Scheduler = sabnzbd.scheduler.Scheduler()
+    sabnzbd.SessionStore = sabnzbd.sessionstore.SessionStore()
+    sabnzbd.WriteMonitor = sabnzbd.writemonitor.WriteMonitor()
 
     # Run startup tasks
     sabnzbd.NzbQueue.read_queue(repair)
@@ -354,7 +354,7 @@ def halt():
 
         # Remove registry information
         if sabnzbd.WINDOWS:
-            del_connection_info()
+            del_connection_info(config.CONFIG.filename)
 
         sabnzbd.zconfig.remove_server()
         sabnzbd.utils.ssdp.stop_ssdp()
@@ -421,6 +421,11 @@ def halt():
         logging.debug("Terminating scheduler")
         sabnzbd.Scheduler.abort()
 
+        # All writers have stopped; close the database connections so the
+        # WAL is checkpointed into the main database file
+        logging.debug("Closing database pool")
+        sabnzbd.db_pool.close()
+
         logging.info("All processes stopped")
 
         sabnzbd.__INITIALIZED__ = False
@@ -443,20 +448,20 @@ def shutdown_program():
     try:
         logging.info("[%s] Performing SABnzbd shutdown", misc.caller_name())
         sabnzbd.halt()
-        cherrypy.engine.exit()
+        if sabnzbd.WEB_SERVER:
+            sabnzbd.WEB_SERVER.stop()
         sabnzbd.SABSTOP = True
         notify_shutdown_loop()
     finally:
         SHUTDOWN_LOCK.release()
 
 
-def trigger_restart(timeout=None):
-    """Trigger a restart by setting a flag an shutting down CP"""
-    # Sometimes we need to wait a bit to send good-bye to the browser
-    if timeout:
-        time.sleep(timeout)
+def trigger_restart():
+    """Trigger a restart by setting a flag and waking up the main loop.
 
-    # Set the flag and wake up the main loop
+    Callers that must let a response reach the browser first arrange the ordering
+    themselves (e.g. the API restart handler defers this to a post-response
+    background task), so no delay is needed here."""
     sabnzbd.TRIGGER_RESTART = True
     notify_shutdown_loop()
 
@@ -469,6 +474,7 @@ def save_state():
     sabnzbd.BPSMeter.save()
     sabnzbd.DirScanner.save()
     sabnzbd.PostProcessor.save()
+    sabnzbd.SessionStore.flush()
 
 
 def delayed_startup_actions():

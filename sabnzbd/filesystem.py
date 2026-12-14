@@ -19,6 +19,7 @@
 sabnzbd.misc - filesystem operations
 """
 
+import errno
 import gzip
 import os
 import pickle
@@ -36,7 +37,7 @@ import ctypes
 import random
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Optional, BinaryIO
+from typing import Any, Iterable, Optional, BinaryIO
 
 try:
     import win32api
@@ -57,6 +58,8 @@ from sabnzbd.constants import (
     DEF_LOG_FILE,
     DEX_FILE_EXTENSION_MAX,
     MEBI,
+    DEF_DOWNLOAD_DIR,
+    DEF_COMPLETE_DIR,
 )
 from sabnzbd.encoding import correct_unknown_encoding, unicode_nfc_normalize, utob, limit_encoded_length
 import rarfile
@@ -120,16 +123,24 @@ def has_unwanted_extension(filename: str) -> bool:
 
 
 def get_filename(path: str) -> str:
-    """Return path without the file extension"""
+    """Return the filename part of the path, without the directory"""
     try:
-        return os.path.split(path)[1]
+        return os.path.basename(path)
+    except Exception:
+        return ""
+
+
+def get_filepath(path: str) -> str:
+    """Return the directory part of the path, without the filename"""
+    try:
+        return os.path.dirname(path)
     except Exception:
         return ""
 
 
 def setname_from_path(path: str) -> str:
     """Get the setname from a path"""
-    return get_basename(os.path.basename(path))
+    return get_basename(get_filename(path))
 
 
 def is_writable(path: str) -> bool:
@@ -197,7 +208,7 @@ def has_win_device(filename: str) -> bool:
     """Return True if filename part contains forbidden name
     Before and after sanitizing
     """
-    filename = os.path.split(filename)[1].lower()
+    filename = get_filename(filename).lower()
     for dev in _DEVICES:
         if filename == dev or filename.startswith(dev + ".") or filename.startswith("_" + dev + "."):
             return True
@@ -449,13 +460,15 @@ def same_directory(a: str, b: str) -> int:
     """Return 0 if A and B have nothing in common
     return 1 if A and B are actually the same path
     return 2 if B is a sub-folder of A
+    Both sides are resolved, so a link cannot hide that they overlap.
     """
-    if sabnzbd.WINDOWS or sabnzbd.MACOS:
-        a = clip_path(a.lower())
-        b = clip_path(b.lower())
+    # realpath() only keeps the \\?\ prefix if it was there to begin with, so clip both
+    a = clip_path(os.path.realpath(a))
+    b = clip_path(os.path.realpath(b))
 
-    a = os.path.normpath(os.path.abspath(a))
-    b = os.path.normpath(os.path.abspath(b))
+    if sabnzbd.WINDOWS or sabnzbd.MACOS:
+        a = a.lower()
+        b = b.lower()
 
     # Need to add separator so /mnt/sabnzbd and /mnt/sabnzbd-data are not detected as equal
     # But only if it doesn't already end in a slash, for example C:\
@@ -470,7 +483,7 @@ def same_directory(a: str, b: str) -> int:
         is_subfolder = 2
 
     try:
-        # Only available on Linux
+        # Also catches the same folder reached through different mounts
         if os.path.samefile(a, b) is True:
             return 1
         return is_subfolder
@@ -502,7 +515,37 @@ def points_outside(root: str, path: str) -> bool:
     """Return True if the file at path does not end up inside root.
     Both sides are resolved, so a root that is itself a link is fine, a link inside it is not.
     """
-    return same_directory(os.path.realpath(root), os.path.dirname(os.path.realpath(path))) == 0
+    # The file itself is resolved before taking its folder, so a linked file is also caught
+    return same_directory(root, os.path.dirname(os.path.realpath(path))) == 0
+
+
+def points_into_program_dir(path: str, without_job_folder: bool = False) -> bool:
+    """Return True if path resolves to inside the program folder, which holds code and templates.
+    Only the default download folders are allowed there, as that is where they end up when
+    the INI is stored in the program folder. For example in daemon-mode or portable mode.
+    Without a job folder, files are written directly into path, so the program folder
+    could then also be reached when path is a folder above it.
+    """
+    if not sabnzbd.DIR_PROG:
+        return False
+    # Clip both, comparing a \\?\ prefixed path to a plain one fails
+    prog_dir = clip_path(os.path.realpath(sabnzbd.DIR_PROG))
+    path = clip_path(os.path.realpath(path))
+    if without_job_folder and same_directory(path, prog_dir):
+        return True
+    if not same_directory(prog_dir, path):
+        return False
+    for allowed_dir in (DEF_DOWNLOAD_DIR, DEF_COMPLETE_DIR):
+        # Plain string compare, so a resolved path only matches if it is physically there
+        allowed_dir = os.path.normpath(os.path.join(prog_dir, allowed_dir))
+        compare_path = path
+        if sabnzbd.WINDOWS or sabnzbd.MACOS:
+            # Case-insensitive, like same_directory
+            allowed_dir = allowed_dir.lower()
+            compare_path = compare_path.lower()
+        if os.path.commonpath((allowed_dir, compare_path)) == allowed_dir:
+            return False
+    return True
 
 
 def is_network_path(path: str) -> bool:
@@ -540,6 +583,7 @@ def mount_is_available(path: str) -> bool:
 
 
 RAR_RE = re.compile(r"\.(part\d*\.rar|rar|r\d\d|s\d\d|t\d\d|u\d\d|v\d\d|\d\d\d?\d)$", re.I)
+RAR_FIRST_VOLUME_RE = re.compile(r"^(part0*1\.rar|rar)$")
 SPLITFILE_RE = re.compile(r"\.(\d\d\d?\d$)", re.I)
 SEVENZIP_RE = re.compile(r"\.(zip|7z)$", re.I)
 SEVENMULTI_RE = re.compile(r"\.7z\.\d+$", re.I)
@@ -548,11 +592,16 @@ TAR_RE = re.compile(r"\.(tar$)", re.I)
 
 
 def build_filelists(
-    workdir: Optional[str], workdir_complete: Optional[str] = None, check_both: bool = False, check_rar: bool = True
+    workdir: Optional[str],
+    workdir_complete: Optional[str] = None,
+    check_both: bool = False,
+    check_rar: bool = True,
+    extra_dirs: Iterable[str] = (),
 ) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     """Build filelists, if workdir_complete has files, ignore workdir.
     Optionally scan both directories.
     Optionally test content to establish RAR-ness
+    The workdir itself is never scanned recursively, only the extra_dirs are looked at as well
     """
     sevens, joinables, rars, ts, filelist, tars = ([], [], [], [], [], [])
 
@@ -561,6 +610,10 @@ def build_filelists(
 
     if workdir and (not filelist or check_both):
         filelist.extend(listdir_full(workdir, recursive=False))
+        # Par2-renames can move files into a folder of their own. Those folders are the only
+        # sub-folders of the workdir we know about, anything else is left alone on purpose.
+        for extra_dir in extra_dirs:
+            filelist.extend(listdir_full(extra_dir, recursive=False))
 
     for file in filelist:
         # Extra check for rar (takes CPU/disk)
@@ -655,9 +708,9 @@ def list_scripts(default: bool = False, none: bool = True) -> list[str]:
                         and not win32api.GetFileAttributes(script) & win32file.FILE_ATTRIBUTE_HIDDEN
                     )
                     or script.endswith(".py")
-                    or (not sabnzbd.WINDOWS and userxbit(script) and not os.path.basename(script).startswith("."))
+                    or (not sabnzbd.WINDOWS and userxbit(script) and not get_filename(script).startswith("."))
                 ):
-                    lst.append(os.path.basename(script))
+                    lst.append(get_filename(script))
             # Make sure capitalization is ignored to avoid strange results
             lst = sorted(lst, key=str.casefold)
         if none:
@@ -880,20 +933,24 @@ def move_to_path(path: str, new_path: str, root: Optional[str] = None) -> tuple[
     overwrite = sabnzbd.cfg.overwrite_files()
     new_path = os.path.abspath(new_path)
     new_path_dir = os.path.dirname(new_path)
+    if not overwrite:
+        new_path = get_unique_filename(new_path)
+
+    # Check before deleting anything, a link can redirect the removal outside root
+    if root and points_outside(root, new_path):
+        logging.error(T("Failed moving %s to %s"), clip_path(path), clip_path(new_path))
+        logging.info("Refusing to move %s, it points outside %s", new_path, root)
+        return False, None
+
     if overwrite and os.path.exists(new_path):
         try:
             os.remove(new_path)
         except Exception:
+            # Same checked directory, and the unique name is never a link
             overwrite = False
-    if not overwrite:
-        new_path = get_unique_filename(new_path)
+            new_path = get_unique_filename(new_path)
 
     if new_path:
-        if root and points_outside(root, new_path):
-            logging.error(T("Failed moving %s to %s"), clip_path(path), clip_path(new_path))
-            logging.info("Refusing to move %s, it points outside %s", new_path, root)
-            return False, None
-
         logging.debug("Moving (overwrite: %s) %s => %s", overwrite, path, new_path)
         if not os.path.exists(new_path_dir):
             create_all_dirs(os.path.dirname(new_path), apply_permissions=True)
@@ -976,7 +1033,7 @@ def renamer(old: str, new: str, create_local_directories: bool = False) -> str:
 
     # In case we want nonexistent directories to be created, check for directory escape (forbidden)
     if create_local_directories:
-        oldpath, _ = os.path.split(old)
+        oldpath = get_filepath(old)
         # Check not outside directory
         if points_outside(oldpath, new):
             # Outside current directory, this is most likely malicious
@@ -1105,7 +1162,7 @@ def first_existing_path(path: str) -> str:
     return path
 
 
-def diskspace_base(dir_to_check: str) -> Diskspace:
+def diskspace_single(dir_to_check: str) -> Diskspace:
     """Return amount of free and used diskspace in GBytes"""
     # Find first folder level that exists in the path
     dir_to_check = first_existing_path(dir_to_check)
@@ -1137,12 +1194,10 @@ def diskspace_base(dir_to_check: str) -> Diskspace:
 
 
 @conditional_cache(cache_time=10)
-def diskspace(force: bool = False, complete_dir: Optional[str] = None) -> tuple[Diskspace, Diskspace]:
+def diskspace_all(force: bool = False) -> tuple[Diskspace, Diskspace]:
     """Wrapper to keep results cached by conditional_cache
     If called with force=True, the wrapper will clear the results"""
-    if not complete_dir:
-        complete_dir = sabnzbd.cfg.complete_dir.get_path()
-    return diskspace_base(sabnzbd.cfg.download_dir.get_path()), diskspace_base(complete_dir)
+    return diskspace_single(sabnzbd.cfg.download_dir.get_path()), diskspace_single(sabnzbd.cfg.complete_dir.get_path())
 
 
 @lru_cache(maxsize=16)
@@ -1205,6 +1260,8 @@ _SAFE_GLOBALS = {
     ("builtins", "frozenset"),
     ("builtins", "bytearray"),
     ("builtins", "complex"),
+    ("array", "array"),
+    ("array", "_array_reconstructor"),
     ("copyreg", "_reconstructor"),
     ("sabnzbd.nzb.object", "NzbObject"),
     ("sabnzbd.nzb.file", "NzbFile"),
@@ -1263,14 +1320,12 @@ def load_data(
     """Read data from disk file"""
     path = os.path.join(path, data_id)
 
-    if not os.path.exists(path):
-        logging.info("[%s] %s missing", sabnzbd.misc.caller_name(), path)
-        return None
-
     if not silent:
         logging.debug("[%s] Loading data for %s from %s", sabnzbd.misc.caller_name(), data_id, path)
 
     try:
+        # Open directly instead of checking existence first, avoiding a race
+        # with writers or cleanup jobs on shared storage
         with open(path, "rb") as data_file:
             if do_pickle:
                 data = RestrictedUnpickler(data_file, encoding=sabnzbd.encoding.CODEPAGE).load()
@@ -1282,6 +1337,9 @@ def load_data(
 
         if remove:
             remove_file(path)
+    except FileNotFoundError:
+        logging.info("[%s] %s missing", sabnzbd.misc.caller_name(), path)
+        return None
     except Exception:
         logging.error(T("Loading %s failed"), path)
         logging.info("Traceback: ", exc_info=True)
@@ -1458,6 +1516,27 @@ def check_sparse_and_disable(test_dir: str) -> bool:
     return True
 
 
+@lru_cache(maxsize=16)
+def is_rotational(path: str) -> Optional[bool]:
+    """Does the kernel say the disk behind this path seeks?"""
+    if sabnzbd.WINDOWS:
+        return None
+
+    try:
+        device = os.stat(path).st_dev
+        node = "/sys/dev/block/%d:%d" % (os.major(device), os.minor(device))
+        for candidate in (node, os.path.dirname(os.path.realpath(node))):
+            try:
+                with open(os.path.join(candidate, "queue", "rotational")) as flag:
+                    return flag.read().strip() == "1"
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+    return None
+
+
 def get_win_drives() -> list[str]:
     """Return list of detected drives, adapted from:
     http://stackoverflow.com/questions/827371/is-there-a-way-to-list-all-the-available-drive-letters-in-python/827490
@@ -1557,7 +1636,7 @@ def pathbrowser(path: str, show_hidden: bool = False, show_files: bool = False) 
         )
 
     # Sort results, folders first (using string value of the bool)
-    file_list = sorted(file_list, key=lambda x: str(not x["dir"]) + os.path.basename(x["name"]).lower())
+    file_list = sorted(file_list, key=lambda x: str(not x["dir"]) + get_filename(x["name"]).lower())
 
     # Add current path
     file_list.insert(0, {"current_path": clip_path(path)})
@@ -1575,12 +1654,9 @@ def pathbrowser(path: str, show_hidden: bool = False, show_files: bool = False) 
 
 
 def create_work_name(name: str) -> str:
-    """Remove ".nzb" and ".par(2)" and sanitize, skip URL's"""
-    if name.find("://") < 0:
-        # Invalid charters need to be removed before and after (see unit-tests)
-        return sanitize_foldername(strip_extensions(sanitize_foldername(name)))
-    else:
-        return name.strip()
+    """Remove ".nzb" and ".par(2)" and sanitize"""
+    # Invalid characters need to be removed before and after (see unit-tests)
+    return sanitize_foldername(strip_extensions(sanitize_foldername(name)))
 
 
 def is_sparse(path: str) -> bool:
@@ -1602,6 +1678,21 @@ def is_sparse(path: str) -> bool:
         pass
 
     return False
+
+
+def out_of_space(error: OSError) -> bool:
+    """Did this write fail because there is nowhere to put the data?
+
+    A full filesystem and an exhausted quota are the same thing to a user, and both are
+    fixed by freeing space rather than by retrying, so they are reported together.
+
+    Windows has more than one way to say it and maps only some of them onto an errno,
+    so the native codes are checked as well: 39 ERROR_HANDLE_DISK_FULL, 112
+    ERROR_DISK_FULL, 1295 ERROR_DISK_QUOTA_EXCEEDED.
+    """
+    if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)):
+        return True
+    return sabnzbd.WINDOWS and getattr(error, "winerror", None) in (39, 112, 1295)
 
 
 def is_sparse_supported(check_dir: str) -> bool:

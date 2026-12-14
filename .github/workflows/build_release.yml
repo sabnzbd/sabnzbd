@@ -11,7 +11,7 @@ env:
   PYTHONNODEBUGRANGES: 1
   # For macOS we download the official Python, because the GitHub one only support newer macOS 11+ versions
   # We also use the specific pin for Windows release, so Renovate can update it all at once
-  PYTHON_VERSION: "3.14.6"
+  PYTHON_VERSION: "3.15.2"
 
 jobs:
   build_windows:
@@ -59,7 +59,7 @@ jobs:
         path: "*-win*-bin.zip"
         name: Windows standalone binary (${{ matrix.architecture }})
     - name: Sign Windows standalone binary
-      uses: signpath/github-action-submit-signing-request@v2
+      uses: signpath/github-action-submit-signing-request@v3
       if: contains(github.ref, 'refs/tags/')
       with:
         api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -91,7 +91,7 @@ jobs:
         name: Windows installer (${{ matrix.architecture }})
     - name: Sign Windows installer
       if: matrix.architecture == 'x64' && contains(github.ref, 'refs/tags/')
-      uses: signpath/github-action-submit-signing-request@v2
+      uses: signpath/github-action-submit-signing-request@v3
       with:
         api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
         organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
@@ -110,7 +110,7 @@ jobs:
 
   build_macos:
     name: Build macOS binary
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 15
     env:
       # The deployment target is picked up by the Python build tools automatically
@@ -125,7 +125,7 @@ jobs:
       # Only use this for the caching of pip packages!
       uses: actions/setup-python@v7
       with:
-        python-version: "3.14"
+        python-version: "3.15"
         cache: pip
         cache-dependency-path: "**/requirements.txt"
     - name: Cache Python download
@@ -144,7 +144,7 @@ jobs:
       run: |
         python3 --version
         pip3 install --upgrade pip wheel
-        pip3 install -r requirements.txt --no-binary cffi,CT3,PyYAML --no-dependencies
+        pip3 install -r requirements.txt --no-binary cffi,CT3,PyYAML,httptools --no-dependencies
         pip3 install -r builder/requirements.txt --no-dependencies
     - name: Import macOS codesign certificates
       # Taken from https://github.com/Apple-Actions/import-codesign-certs/pull/27 (comments)
@@ -193,7 +193,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: "builder/release-requirements.txt"
       - name: Download release artifacts

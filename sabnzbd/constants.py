@@ -53,10 +53,13 @@ ATTRIB_FILE = "SABnzbd_attrib"
 NZO_FILE = "SABnzbd_nzo_data"
 REPAIR_REQUEST = "repair-all.sab"
 
-SABCTOOLS_VERSION_REQUIRED = "9.6.3"
+SABCTOOLS_VERSION_REQUIRED = "10.5.0"
 
 DB_HISTORY_VERSION = 1
 DB_HISTORY_NAME = "history%s.db" % DB_HISTORY_VERSION
+
+SESSIONS_VERSION = 2
+SESSIONS_FILE_NAME = "sessions.sab"
 
 DEF_DOWNLOAD_DIR = os.path.normpath("Downloads/incomplete")
 DEF_COMPLETE_DIR = os.path.normpath("Downloads/complete")
@@ -75,13 +78,14 @@ DEF_PORT = 8080
 DEF_WORKDIR = "sabnzbd"
 DEF_LOG_FILE = "sabnzbd.log"
 DEF_LOG_ERRFILE = "sabnzbd.error.log"
-DEF_LOG_CHERRY = "cherrypy.log"
+DEF_LOG_ACCESSFILE = "access.log"
 DEF_ARTICLE_CACHE_DEFAULT = "500M"
 DEF_ARTICLE_CACHE_MAX = "1G"
 DEF_DOWNLOAD_FREE = DEF_ARTICLE_CACHE_DEFAULT  # So we have at least space for the cache
 DEF_NETWORKING_TIMEOUT = 60
 DEF_NETWORKING_TEST_TIMEOUT = 5
 DEF_NETWORKING_SHORT_TIMEOUT = 3
+DEF_PUBLIC_IP_CACHE_TTL = 600
 DEF_SCANRATE = 5
 DEF_HTTPS_CERT_FILE = "server.cert"
 DEF_HTTPS_KEY_FILE = "server.key"
@@ -102,20 +106,38 @@ CONFIG_BACKUP_HTTPS = {  # "basename": "associated setting"
     "server.chain": "https_chain",
 }
 
-# Constants affecting download performance
-DEF_MAX_ASSEMBLER_QUEUE = 12
-SOFT_ASSEMBLER_QUEUE_LIMIT = 0.5
+# How often the downloader updates its meters and reconsiders the delay
+DOWNLOADER_TICK = 0.05
+# Share of the cache the backlog fills before the downloader is held back
+ASSEMBLER_DELAY_FILL = 0.5
+# Longest the downloader sleeps in one pass to let the disk catch up
+ASSEMBLER_MAX_DELAY = 0.5
+# Fraction of the measured write rate the downloader aims for, so the backlog shrinks
+# rather than merely holding
+ASSEMBLER_DRAIN_MARGIN = 0.9
 # Percentage of cache to use before adding file to assembler
 ASSEMBLER_TRIGGER_PERCENTAGE = 0.05
-ASSEMBLER_DELAY_FACTOR_DIRECT_WRITE = 1.5
+# Idle handles kept open so an article does not cost an open/close pair. Handles held
+# by pending requests stay open on top of these, bounded by ASSEMBLER_MAX_STREAM_WRITERS.
+ASSEMBLER_MAX_IDLE_WRITERS = 32
+# Soft limit on open files raised to at startup, within the hard limit
+OPEN_FILE_LIMIT_TARGET = 4096
+# Most handles open at once before a stream decodes to memory instead
+ASSEMBLER_MAX_STREAM_WRITERS = 512
 ASSEMBLER_WRITE_INTERVAL = 5.0
 NNTP_BUFFER_SIZE = int(256 * KIBI)
 NTTP_MAX_BUFFER_SIZE = int(10 * MEBI)
 DEF_PIPELINING_REQUESTS = 2
-# Article cache capacity factor to force a non-contiguous flush to disk
-ARTICLE_CACHE_NON_CONTIGUOUS_FLUSH_PERCENTAGE = 0.9
+# Article cache capacity factor to force a non-contiguous flush to disk, no later than the downloader is held back
+ARTICLE_CACHE_NON_CONTIGUOUS_FLUSH_PERCENTAGE = ASSEMBLER_DELAY_FILL
 # Memory left to the rest of the system when capping the article cache
 ARTICLE_CACHE_RESERVED_MEMORY = int(512 * MEBI)
+# Headroom left for the rest of SABnzbd when sizing par2's buffers
+PAR2_RESERVED_MEMORY = int(512 * MEBI)
+# Floor for par2's buffers
+PAR2_MINIMUM_MEMORY = int(32 * MEBI)
+# Shortest time between adding par2 for the failed articles of a file still downloading
+PROSPECTIVE_ADD_INTERVAL = 1.0
 
 REPAIR_PRIORITY = 3
 FORCE_PRIORITY = 2
@@ -151,6 +173,9 @@ STAGES = {
 
 VALID_ARCHIVES = (".zip", ".rar", ".7z")
 VALID_NZB_FILES = (".nzb", ".gz", ".bz2")
+
+# The only NZB <meta> types that are copied to nzo_info, the rest of nzo_info is for internal use
+NZO_INFO_FROM_META = frozenset({"propername", "episodename", "year", "failure", "details", "more_info"})
 
 CHEETAH_DIRECTIVES = {"directiveStartToken": "<!--#", "directiveEndToken": "#-->", "prioritizeSearchListOverSelf": True}
 

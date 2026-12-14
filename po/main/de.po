@@ -20,7 +20,7 @@
 # 
 msgid ""
 msgstr ""
-"Project-Id-Version: SABnzbd-5.1.0\n"
+"Project-Id-Version: SABnzbd-5.2.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
 "Last-Translator: Safihre <safihre@sabnzbd.org>, 2026\n"
 "Language-Team: German (https://app.transifex.com/sabnzbd/teams/111101/de/)\n"
@@ -47,13 +47,6 @@ msgstr "Fehler beim Starten der Weboberfläche."
 
 #. Warning message
 #: SABnzbd.py
-msgid "Cannot find web template: %s, trying standard template"
-msgstr ""
-"Konnte Web-Vorlage nicht finden: %s Versuche die Standard-Vorlage zu "
-"verwenden."
-
-#. Warning message
-#: SABnzbd.py
 msgid ""
 "Unable to link to OpenSSL, optimized SSL connection functions will not be "
 "used."
@@ -68,11 +61,6 @@ msgid ""
 msgstr ""
 "SABCTools deaktiviert: Keine korrekte Version gefunden! (Gefunden v%s, "
 "Erwartet v%s)"
-
-#. Error message
-#: SABnzbd.py
-msgid "par2 binary... NOT found!"
-msgstr "par2-Programmdatei nicht gefunden!"
 
 #. Warning message
 #: SABnzbd.py
@@ -211,6 +199,14 @@ msgid "Test Notification"
 msgstr "Benachrichtigungen testen"
 
 #: sabnzbd/api.py
+msgid "Indexer URL is not set."
+msgstr ""
+
+#: sabnzbd/api.py
+msgid "Connected"
+msgstr ""
+
+#: sabnzbd/api.py
 msgid "The hostname is not set."
 msgstr "Der Hostname wurde nicht angegeben"
 
@@ -287,17 +283,6 @@ msgstr "Server benötigt ein Benutzername und ein Passwort."
 msgid "Connection Successful!"
 msgstr "Verbindung erfolgreich hergestellt!"
 
-#: sabnzbd/api.py, sabnzbd/interface.py
-msgid "Authentication failed, check username/password."
-msgstr ""
-"Authentifizierung fehlgeschlagen. Überprüfen Sie Benutzername und Passwort."
-
-#: sabnzbd/api.py
-msgid "Too many connections, please pause downloading or try again later"
-msgstr ""
-"Zu viele Verbindungen. Bitte halten Sie die Downloads an oder versuchen Sie "
-"es später erneut."
-
 #. Warning message
 #: sabnzbd/api.py
 msgid ""
@@ -321,12 +306,12 @@ msgid "Default"
 msgstr "Standard"
 
 #. Error message
-#: sabnzbd/assembler.py
+#: sabnzbd/assembler.py, sabnzbd/decoder.py
 msgid "Disk full! Forcing Pause"
 msgstr "Festplatte voll! Downloads werden angehalten."
 
 #. Error message
-#: sabnzbd/assembler.py
+#: sabnzbd/assembler.py, sabnzbd/decoder.py
 msgid "Disk error on creating file %s"
 msgstr "Festplattenfehler beim Anlegen der Datei %s"
 
@@ -371,7 +356,7 @@ msgstr "Unerwünschter Typ \"%s\" in RAR Datei. Unerwünschte Datei ist %s "
 msgid "Unwanted extension is in rar file %s"
 msgstr "Unerwünschter Dateityp im RAR-Archiv %s"
 
-#: sabnzbd/assembler.py, sabnzbd/nzb/object.py
+#: sabnzbd/assembler.py, sabnzbd/nzb/object.py, sabnzbd/postproc.py
 msgid "Aborted, unwanted extension detected"
 msgstr "Abgebrochen, unerwünschte Dateieindung gefunden"
 
@@ -411,6 +396,10 @@ msgid "Incorrect parameter"
 msgstr "Fehlerhafter Parameter"
 
 #: sabnzbd/cfg.py
+msgid "Feed URL required"
+msgstr ""
+
+#: sabnzbd/cfg.py
 msgid "%s is not a valid email address"
 msgstr "%s ist keine gültige E-Mail-Adresse"
 
@@ -421,6 +410,10 @@ msgstr "Server-Adresse wird benötigt"
 #: sabnzbd/cfg.py, sabnzbd/newswrapper.py
 msgid "Invalid server address."
 msgstr "Ungültige Server-Adresse."
+
+#: sabnzbd/cfg.py
+msgid "Unknown color scheme"
+msgstr ""
 
 #: sabnzbd/cfg.py
 msgid "%s is not a valid script"
@@ -451,6 +444,18 @@ msgstr ""
 
 #: sabnzbd/cfg.py
 msgid ""
+"Category folder cannot be a subfolder of the Temporary Download Folder."
+msgstr ""
+"Der Category-Ordner darf kein Unterordner des Temporärer Download-Ordners "
+"sein."
+
+#. Error message
+#: sabnzbd/cfg.py, sabnzbd/postproc.py
+msgid "Folder %s is inside the program folder, this is not allowed"
+msgstr ""
+
+#: sabnzbd/cfg.py
+msgid ""
 "The Completed Download Folder cannot be the same or a subfolder of the "
 "Temporary Download Folder"
 msgstr ""
@@ -469,10 +474,10 @@ msgstr ""
 #. Warning message
 #: sabnzbd/cfg.py
 msgid ""
-"The par2 application was switched, any custom par2 parameters were removed"
+"Your Scripts Folder is set to a system 'bin' folder. This is unusual and "
+"usually indicates that someone used a recent exploit to gain access to this "
+"system and run commands on it. See: https://sabnzbd.org/5-1-vulnerabilities"
 msgstr ""
-"Die Par2-Anwendung wurde geändert, benutzerdefinierte Par2-Parameter wurden "
-"entfernt."
 
 #. Warning message
 #: sabnzbd/config.py
@@ -632,20 +637,8 @@ msgid "Fatal error in Downloader"
 msgstr "Schwerer Fehler im Downloader"
 
 #: sabnzbd/downloader.py
-msgid "Too many connections to server %s [%s]"
-msgstr "Zu viele Verbindungen zu Server %s [%s]"
-
-#: sabnzbd/downloader.py
-msgid ""
-"Login from too many different IP addresses to server %s [%s] - "
-"https://sabnzbd.org/multiple-adresses"
+msgid "Server %s reported: %s"
 msgstr ""
-"Von zu vielen unteschiedlichen IP Adressen beim Server eingeloggt %s[%s] "
-"https://sabnzbd.org/multiple-adresses"
-
-#: sabnzbd/downloader.py
-msgid "Failed login for server %s [%s]"
-msgstr "Anmelden beim Server fehlgeschlagen. %s [%s]"
 
 #. Error message
 #: sabnzbd/downloader.py
@@ -839,12 +832,21 @@ msgstr ""
 "https://sabnzbd.org/wiki/advanced/direct-write"
 
 #: sabnzbd/interface.py
-msgid "Refused connection from:"
-msgstr "Abgelehnte Verbindung von:"
-
-#: sabnzbd/interface.py
 msgid "Refused connection with hostname \"%s\" from:"
 msgstr "Verbindung vom Host \"%s\" abgelehnt von:"
+
+#: sabnzbd/interface.py
+msgid ""
+"API Key incorrect, Use the api key from Config->General in your 3rd party "
+"program:"
+msgstr ""
+"API-Schlüssel ungültig. Bitte API-Schlüssel aus Einstellungen->Allgemein in "
+"die externe Anwendung eingeben:"
+
+#. Warning message
+#: sabnzbd/interface.py, sabnzbd/security.py
+msgid "Refused connection from:"
+msgstr "Abgelehnte Verbindung von:"
 
 #: sabnzbd/interface.py
 msgid ""
@@ -855,21 +857,27 @@ msgstr ""
 " externe Anwendung eingeben:"
 
 #: sabnzbd/interface.py
-msgid ""
-"API Key incorrect, Use the api key from Config->General in your 3rd party "
-"program:"
+msgid "Too many failed login attempts, try again later."
 msgstr ""
-"API-Schlüssel ungültig. Bitte API-Schlüssel aus Einstellungen->Allgemein in "
-"die externe Anwendung eingeben:"
 
+#. Warning message
 #: sabnzbd/interface.py
-msgid "User logged in to the web interface"
-msgstr "Benutzer im Web-Interface angemeldet"
+msgid "Login attempt refused, too many failures from %s"
+msgstr ""
 
 #. Notification
 #: sabnzbd/interface.py, sabnzbd/notifier.py
 msgid "User logged in"
 msgstr "Benutzer angemeldet"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Benutzer im Web-Interface angemeldet"
+
+#: sabnzbd/interface.py
+msgid "Authentication failed, check username/password."
+msgstr ""
+"Authentifizierung fehlgeschlagen. Überprüfen Sie Benutzername und Passwort."
 
 #. Warning message
 #: sabnzbd/interface.py
@@ -924,21 +932,6 @@ msgstr "Aus"
 #: sabnzbd/interface.py
 msgid "Undefined server!"
 msgstr "Undefinierter Server!"
-
-#: sabnzbd/interface.py
-msgid ""
-"Category folder cannot be a subfolder of the Temporary Download Folder."
-msgstr ""
-"Der Category-Ordner darf kein Unterordner des Temporärer Download-Ordners "
-"sein."
-
-#: sabnzbd/interface.py, sabnzbd/skintext.py
-msgid "ERROR:"
-msgstr "FEHLER:"
-
-#: sabnzbd/interface.py
-msgid "Back"
-msgstr "Zurück"
 
 #. Warning message
 #: sabnzbd/internetspeed.py
@@ -1104,6 +1097,23 @@ msgstr ""
 msgid "Failed to read the password file %s"
 msgstr "Die Passwortdatei %s konnte nicht gelesen werden"
 
+#. Warning message
+#: sabnzbd/misc.py
+msgid "Ignoring invalid entry in local_ranges: %s"
+msgstr ""
+
+#. Warning message
+#: sabnzbd/misc.py
+msgid ""
+"%s in local_ranges is not a private network, list it in xff_trusted_hosts to"
+" trust it"
+msgstr ""
+
+#. Warning message
+#: sabnzbd/misc.py
+msgid "Ignoring invalid network in the forwarded-header trust list: %s"
+msgstr ""
+
 #. Error message
 #: sabnzbd/misc.py
 msgid "[%s] The command in build_command is undefined."
@@ -1250,7 +1260,7 @@ msgstr "[%s] Schnelle Überprüfung erfolgreich"
 msgid "Starting Repair"
 msgstr "Beginn der Reparatur"
 
-#: sabnzbd/newsunpack.py
+#: sabnzbd/newsunpack.py, sabnzbd/par2repair.py
 msgid "Repairing failed, %s"
 msgstr "Reparatur fehlgeschlagen. %s"
 
@@ -1265,33 +1275,10 @@ msgid "Error \"%s\" while running par2_repair on set %s"
 msgstr "Fehler \"%s\" beim Ausführen von par2_repair auf dem Satz %s"
 
 #: sabnzbd/newsunpack.py
-msgid ""
-"[%s] PAR2 received incorrect options, check your Config->Switches settings"
-msgstr ""
-"[%s] Ungültige PAR2-Optionen. Überprüfen Sie die Angaben in Einstellungen ->"
-" Schalter."
-
-#: sabnzbd/newsunpack.py
-msgid "[%s] Verified in %s, all files correct"
-msgstr "[%s] Überprüft in %s. Alle Dateien fehlerfrei."
-
-#: sabnzbd/newsunpack.py
-msgid "[%s] Verified in %s, repair is required"
-msgstr "[%s] Überprüft in %s. Reparatur wird benötigt."
-
-#: sabnzbd/newsunpack.py
 msgid "Invalid par2 files or invalid PAR2 parameters, cannot verify or repair"
 msgstr ""
 "Ungültige par2-Dateien oder ungültige PAR2-Parameter, Auftrag konnte nicht "
 "überprüft oder repariert werden"
-
-#: sabnzbd/newsunpack.py
-msgid "Fetching %s blocks..."
-msgstr "%s Blöcke werden abgerufen …"
-
-#: sabnzbd/newsunpack.py
-msgid "Fetching"
-msgstr "Abrufen"
 
 #: sabnzbd/newsunpack.py
 msgid "Repair failed, not enough repair blocks (%s short)"
@@ -1300,33 +1287,12 @@ msgstr ""
 "wenig)"
 
 #: sabnzbd/newsunpack.py
-msgid "Repairing"
-msgstr "Reparieren"
-
-#: sabnzbd/newsunpack.py
-msgid "[%s] Repaired in %s"
-msgstr "[%s] Repariert in %s"
-
-#: sabnzbd/newsunpack.py
-msgid "Verifying repair"
-msgstr "Überprüfe Reparatur"
-
-#. Notification
-#: sabnzbd/newsunpack.py, sabnzbd/notifier.py
-msgid "Disk full"
-msgstr "Festplatte voll"
-
-#: sabnzbd/newsunpack.py
-msgid "Checking extra files"
-msgstr "Überprüfe zusätzliche Dateien"
-
-#: sabnzbd/newsunpack.py
-msgid "Verifying"
-msgstr "Überprüfen"
-
-#: sabnzbd/newsunpack.py
 msgid "Trying SFV verification"
 msgstr "Versuche SFV-Überprüfung"
+
+#: sabnzbd/newsunpack.py, sabnzbd/par2repair.py
+msgid "Verifying"
+msgstr "Überprüfen"
 
 #: sabnzbd/newsunpack.py, sabnzbd/skintext.py
 msgid "left"
@@ -1401,6 +1367,11 @@ msgstr "Auftrag ausgeführt"
 #: sabnzbd/notifier.py
 msgid "Job failed"
 msgstr "Auftrag fehlgeschlagen"
+
+#. Notification
+#: sabnzbd/notifier.py, sabnzbd/par2repair.py
+msgid "Disk full"
+msgstr "Festplatte voll"
 
 #. Notification
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
@@ -1629,6 +1600,11 @@ msgstr "Fehler beim Laden von %s. Beschädigte Datei gefunden."
 msgid "NZB added to queue"
 msgstr "NZB zur Warteschlange hinzugefügt"
 
+#. Warning message
+#: sabnzbd/nzbsearch.py
+msgid "Indexer %s search failed: %s"
+msgstr ""
+
 #: sabnzbd/panic.py
 msgid "Problem with"
 msgstr "Problem mit"
@@ -1655,6 +1631,23 @@ msgid ""
 msgstr ""
 "Wenn Sie diesen Fehler wieder erhalten, probieren Sie eine andere "
 "Nummer.<br>"
+
+#: sabnzbd/panic.py
+msgid ""
+"\n"
+"    SABnzbd is not allowed to use port %s on %s.<br>\n"
+"    Low port numbers are reserved for privileged processes on most systems,\n"
+"    so the port itself is available but cannot be claimed.<br>\n"
+"    <br>\n"
+"    Either run SABnzbd with the privileges needed for that port, or restart it\n"
+"    with a port number of 1024 or higher."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"To keep using the low port, put a reverse proxy in front of SABnzbd "
+"instead.<br>"
+msgstr ""
 
 #: sabnzbd/panic.py
 msgid ""
@@ -1744,6 +1737,11 @@ msgstr ""
 "Konnte nicht an Port %s auf %s starten. Eine andere Software nutzt diesen "
 "Port oder SABnzbd läuft bereits."
 
+#: sabnzbd/panic.py
+msgid ""
+"Not allowed to bind to port %s on %s. Low ports need elevated privileges."
+msgstr ""
+
 #. Warning message
 #: sabnzbd/panic.py
 msgid "Cannot launch the browser, probably not found"
@@ -1751,14 +1749,37 @@ msgstr ""
 "Der Standard-Browser konnte nicht gestartet werden, da er wahrscheinlich "
 "nicht gefunden wurde."
 
-#: sabnzbd/panic.py
-msgid "Access denied"
-msgstr "Zugriff verweigert"
+#: sabnzbd/par2repair.py
+msgid "[%s] Verified in %s, all files correct"
+msgstr "[%s] Überprüft in %s. Alle Dateien fehlerfrei."
 
-#: sabnzbd/panic.py
-msgid "Error %s: You need to provide a valid username and password."
+#: sabnzbd/par2repair.py
+msgid "[%s] Verified in %s, repair is required"
+msgstr "[%s] Überprüft in %s. Reparatur wird benötigt."
+
+#: sabnzbd/par2repair.py
+msgid "Repairing"
+msgstr "Reparieren"
+
+#: sabnzbd/par2repair.py
+msgid "[%s] Repaired in %s"
+msgstr "[%s] Repariert in %s"
+
+#: sabnzbd/par2repair.py
+msgid "Out of memory"
 msgstr ""
-"Fehler %s: Sie müssen einen gültigen Benutzername und ein Passwort angeben."
+
+#: sabnzbd/par2repair.py
+msgid "Fetching"
+msgstr "Abrufen"
+
+#: sabnzbd/par2repair.py
+msgid "Fetching %s blocks..."
+msgstr "%s Blöcke werden abgerufen …"
+
+#: sabnzbd/par2repair.py
+msgid "Verifying repair"
+msgstr "Überprüfe Reparatur"
 
 #. Warning message
 #: sabnzbd/postproc.py
@@ -1815,10 +1836,6 @@ msgstr "Exit-Code des Skripts ist %s"
 msgid "Ran %s"
 msgstr "%s ausgeführt"
 
-#: sabnzbd/postproc.py, sabnzbd/skintext.py
-msgid "More"
-msgstr "Mehr"
-
 #. Error message
 #: sabnzbd/postproc.py
 msgid "Post Processing Failed for %s (%s)"
@@ -1840,6 +1857,11 @@ msgstr "Aufräumen von %s fehlgeschlagen"
 #: sabnzbd/postproc.py
 msgid "Download Completed"
 msgstr "Download fertig"
+
+#. Error message
+#: sabnzbd/postproc.py
+msgid "Folder %s is outside the Complete folder, this is not allowed"
+msgstr ""
 
 #. Error message
 #: sabnzbd/postproc.py
@@ -2014,6 +2036,26 @@ msgstr "Regel für nicht existierenden Server %s."
 #: sabnzbd/scheduler.py
 msgid "Trying to set status of non-existing server %s"
 msgstr "Status für nicht vorhandenen Server wird versucht %s einzustellen"
+
+#: sabnzbd/security.py
+msgid ""
+"X-Forwarded-For received while verify_xff_header is off, turn it on and list"
+" %s in xff_trusted_hosts"
+msgstr ""
+
+#: sabnzbd/security.py
+msgid "X-Forwarded-For received from %s, which is not in xff_trusted_hosts"
+msgstr ""
+
+#: sabnzbd/security.py
+msgid "X-Forwarded-For from %s does not name a client address"
+msgstr ""
+
+#: sabnzbd/security.py
+msgid ""
+"Forwarded is not supported, configure the proxy to send X-Forwarded-For "
+"instead"
+msgstr ""
 
 #. PP phase "filejoin"
 #: sabnzbd/skintext.py
@@ -2331,6 +2373,10 @@ msgid "Cancel"
 msgstr "Abbrechen"
 
 #: sabnzbd/skintext.py
+msgid "Close"
+msgstr ""
+
+#: sabnzbd/skintext.py
 msgid "Log in"
 msgstr "Anmelden"
 
@@ -2445,6 +2491,11 @@ msgstr "Spezial"
 #: sabnzbd/skintext.py
 msgid "Search"
 msgstr "Suchen"
+
+#. Config menu item for the newznab indexer search
+#: sabnzbd/skintext.py
+msgid "Indexers"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Are you sure you want to shutdown SABnzbd?"
@@ -2820,12 +2871,6 @@ msgstr ""
 "Die Downloads werden vor dem Neustart angehalten und danach fortgesetzt."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr ""
-"<br />Wenn Anmeldung aktiviert ist, müssen sie sich danach noch mal "
-"anmelden."
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "Erweitert"
 
@@ -2854,23 +2899,13 @@ msgstr "Die Änderungen wurden nicht gespeichert und werden verloren gehen."
 
 #: sabnzbd/skintext.py
 msgid ""
-"When your IP address changes or SABnzbd is restarted the session will "
-"expire."
+"Stay logged in on this browser instead of being signed out when you close "
+"it."
 msgstr ""
-"Falls sich deine IP Adresse ändert oder SABnzbd neu startet, wird deine "
-"Session ungültig"
 
 #: sabnzbd/skintext.py
 msgid "Enable 7zip"
 msgstr "7zip aktivieren"
-
-#: sabnzbd/skintext.py
-msgid ""
-"Speed up repairs by installing par2cmdline-turbo, it is available for many "
-"platforms."
-msgstr ""
-"Erhöhe Reparaturgeschwindigkeit durch installation von Multicore Par2, "
-"verfügbar auf vielen Plattformen."
 
 #: sabnzbd/skintext.py
 msgid "Version"
@@ -2920,10 +2955,6 @@ msgstr "Port, auf dem SABnzbd auf Anfragen warten soll."
 #: sabnzbd/skintext.py
 msgid "Web Interface Theme"
 msgstr "Benutzeroberfläche"
-
-#: sabnzbd/skintext.py
-msgid "Choose a theme."
-msgstr "Wählen Sie ein Theme."
 
 #: sabnzbd/skintext.py
 msgid "SABnzbd Username"
@@ -3026,6 +3057,42 @@ msgstr ""
 " aktiv sind!"
 
 #: sabnzbd/skintext.py
+msgid ""
+"SABnzbd can search one or more Indexers to find relevant NZBs. An indexer is"
+" a website that indexes Usenet content in order to help you find NZBs. To "
+"use the Indexer Search within SABnzbd to find relevant NZBs, you will need "
+"to sign up for an account at one or more indexers. An indexer account is "
+"separate from a Usenet provider account, which is required to download. "
+"Every enabled indexer is searched simultaneously and the results are "
+"combined. "
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Enable Indexer Search"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Indexer URL"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "API Key"
+msgstr "API-Schlüssel"
+
+#: sabnzbd/skintext.py
+msgid "Testing indexer..."
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Test failed"
+msgstr ""
+
+#. Button to test an indexer connection
+#: sabnzbd/skintext.py
+msgid "Test"
+msgstr ""
+
+#: sabnzbd/skintext.py
 msgid "Maximum line speed"
 msgstr "Maximale Downloadgeschwindigkeit"
 
@@ -3069,6 +3136,12 @@ msgstr ""
 "Sicherungskopie im Ordner der abgeschlossenen Downloads "
 "erstellt.<br>Wiederkehrende Sicherungen können auf der Seite Planung "
 "konfiguriert werden."
+
+#: sabnzbd/skintext.py
+msgid ""
+"Some security related settings will not be restored, in order to prevent "
+"abuse."
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Cleanup List"
@@ -3159,10 +3232,6 @@ msgid ""
 msgstr ""
 "Hilf uns beim Übersetzen von SABnzbd in deiner Sprache! <br/>Neue "
 "Übersetzungen hinzufügen oder bestehende verbessern kannst du hier:"
-
-#: sabnzbd/skintext.py
-msgid "API Key"
-msgstr "API-Schlüssel"
 
 #: sabnzbd/skintext.py
 msgid "This key will give 3rd party programs full access to SABnzbd."
@@ -3342,14 +3411,6 @@ msgstr "Skript Ordner"
 #: sabnzbd/skintext.py
 msgid "Folder containing user scripts."
 msgstr "Ordner enthält Benutzer Skripte"
-
-#: sabnzbd/skintext.py
-msgid "Email Templates Folder"
-msgstr "Ordner mit E-Mail-Vorlagen"
-
-#: sabnzbd/skintext.py
-msgid "Folder containing user-defined email templates."
-msgstr "Ordner, der benutzerdefinierte E-Mail-Vorlagen enthält."
 
 #: sabnzbd/skintext.py
 msgid "Password file"
@@ -3626,10 +3687,6 @@ msgstr ""
 "ausgeführt."
 
 #: sabnzbd/skintext.py
-msgid "Extra PAR2 Parameters"
-msgstr "Zusätzliche PAR2-Parameter"
-
-#: sabnzbd/skintext.py
 msgid "Nice Parameters"
 msgstr "Nice-Parameter"
 
@@ -3640,6 +3697,11 @@ msgstr "IONice-Parameter"
 #: sabnzbd/skintext.py
 msgid "External process priority"
 msgstr "Priorität von externem Prozess"
+
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
@@ -3807,8 +3869,8 @@ msgid "Naming"
 msgstr "Benennung"
 
 #: sabnzbd/skintext.py
-msgid "How much can be downloaded this month (K/M/G)"
-msgstr "Wie viel kann in diesem Monat heruntergeladen werden (K/M/G)?"
+msgid "How much can be downloaded this Quota period (K/M/G)"
+msgstr ""
 
 #. Reset day of the download quota
 #: sabnzbd/skintext.py
@@ -3999,7 +4061,7 @@ msgstr ""
 "Im Fall von Verbindungsausfällen wird die Download-Warteschlange für ein "
 "paar Minuten pausiert, anstatt diesen Server zu überspringen"
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "Optional"
@@ -4089,20 +4151,48 @@ msgstr "Aktuelle Regeln"
 
 #: sabnzbd/skintext.py
 msgid ""
-"The checkbox next to the feed name should be ticked for the feed to be "
-"enabled and be automatically checked for new items.<br />When a feed is "
-"added, it will only pick up new items and not anything already in the RSS "
-"feed unless you press \"Force Download\"."
+"No feeds yet. Add a feed and SABnzbd will automatically download new items "
+"that match its filters."
 msgstr ""
-"Aktivieren Sie das Feld neben dem Feed-Namen, wenn automatisch auf neue "
-"Einträge geprüft werden soll.<br />Wenn ein Feed hinzugefügt wird, werden "
-"nur neue Einträge verarbeitet und nicht diejenigen, die bereits im RSS-Feed "
-"enthalten waren, ausser Sie klicken \"Download erzwingen\"."
 
-#. Config->RSS, placeholder (cannot be too long)
 #: sabnzbd/skintext.py
-msgid "Seperate multiple URLs by a comma"
-msgstr "Trenne verschiedene URLs mit Komma"
+msgid "Automatically check this feed for new items."
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Add more URLs to combine several feeds into one."
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid ""
+"Only items that appear after adding the feed are downloaded. Use \"Force "
+"Download\" to also get the items already in the feed."
+msgstr ""
+
+#. Config->RSS button
+#: sabnzbd/skintext.py
+msgid "Add Feed"
+msgstr ""
+
+#. Config->RSS button
+#: sabnzbd/skintext.py
+msgid "Remove Feed"
+msgstr ""
+
+#. Config->RSS button to open the filters of a feed
+#: sabnzbd/skintext.py
+msgid "Filters"
+msgstr ""
+
+#. Config->RSS, button to add another feed URL
+#: sabnzbd/skintext.py
+msgid "Add URL"
+msgstr ""
+
+#. Config->RSS, tooltip of button to remove a feed URL
+#: sabnzbd/skintext.py
+msgid "Remove URL"
+msgstr ""
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
@@ -4116,8 +4206,13 @@ msgstr "Download erzwingen"
 
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
-msgid "Edit"
-msgstr "Bearbeiten"
+msgid "Edit Feed"
+msgstr ""
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
+msgstr ""
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4138,6 +4233,17 @@ msgstr "Typ"
 #: sabnzbd/skintext.py
 msgid "Filter"
 msgstr "Filter"
+
+#. Config->RSS feed option
+#: sabnzbd/skintext.py
+msgid "Fetch duplicates"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid ""
+"Fetch the NZB before checking for duplicates. Use for feeds that only remove"
+" items once they are fetched."
+msgstr ""
 
 #. Config->RSS filter-type selection menu
 #: sabnzbd/skintext.py
@@ -4206,6 +4312,12 @@ msgid ""
 msgstr ""
 "Wenn nur die <em>Standard</em>-Kategorie ausgewählt ist, werden die "
 "Benachrichtigungen für Jobs in allen Kategorien aktiviert. "
+
+#: sabnzbd/skintext.py
+msgid ""
+"User-defined email template folder can be set in your configuration file "
+"using <code>email_dir</code>."
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Email Notification On Job Completion"
@@ -4426,7 +4538,7 @@ msgstr "Persönlicher API-Schlüssel"
 msgid "Your personal Pushbullet API key (required)"
 msgstr "Dein Pushbullet API-Schlüssel (erforderlich)"
 
-#. Pushbullet settings
+#. Pushbullet settings - Column: the browser/user-agent of the session
 #: sabnzbd/skintext.py
 msgid "Device"
 msgstr "Gerät"
@@ -4489,7 +4601,7 @@ msgstr "Aktiviere Benachrichtigungs-Skript"
 msgid "Executes a custom script"
 msgstr "Führt ein benutzerdefiniertes Skript aus"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "Welches Skript sollte für die Benachrichtigung ausgeführt werden"
@@ -4526,6 +4638,21 @@ msgstr "Ordner/Pfad"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "Indexer Kategorien/Gruppen"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr "Beispiel"
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"
@@ -4827,6 +4954,47 @@ msgid "Clear search"
 msgstr ""
 
 #: sabnzbd/skintext.py
+msgid ""
+"Search by name, or refine with filters <code>cat:</code>, "
+"<code>status:</code> and <code>priority:</code> (Queue). For example: "
+"<code>my show cat:tv</code>"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Search indexers"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Searching"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Manage indexers"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid ""
+"To search for NZBs, configure an indexer on the Config - Indexers page. To "
+"use the Indexer Search within SABnzbd to find relevant NZBs, you will need "
+"to sign up for an account at one or more indexers. An indexer account is "
+"separate from a Usenet provider account, which is required to download."
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "Password protected"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "All categories"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid ""
+"%s results available, only the 100 latest results for each indexer are "
+"shown."
+msgstr ""
+
+#: sabnzbd/skintext.py
 msgid "Multi-Operations"
 msgstr "Mehrfach-Funktionen"
 
@@ -4871,6 +5039,10 @@ msgid "WARNING:"
 msgstr "WARNUNG:"
 
 #: sabnzbd/skintext.py
+msgid "ERROR:"
+msgstr "FEHLER:"
+
+#: sabnzbd/skintext.py
 msgid "Fetch"
 msgstr "Abrufen"
 
@@ -4907,6 +5079,14 @@ msgid "Extra history columns"
 msgstr "Weitere Spalten bei der Verlaufsliste"
 
 #: sabnzbd/skintext.py
+msgid "Progress"
+msgstr "Fortschritt"
+
+#: sabnzbd/skintext.py
+msgid "Actions"
+msgstr "Aktionen"
+
+#: sabnzbd/skintext.py
 msgid "page"
 msgstr "Seite"
 
@@ -4938,6 +5118,45 @@ msgstr "Freigeben"
 msgid "Orphaned jobs"
 msgstr "Verwaiste Aufträge"
 
+#. Hamburger-menu item and modal title
+#: sabnzbd/skintext.py
+msgid "Active sessions"
+msgstr ""
+
+#. Column: when the session was created
+#: sabnzbd/skintext.py
+msgid "Signed in"
+msgstr ""
+
+#. Column: when the session was last used
+#: sabnzbd/skintext.py
+msgid "Last seen"
+msgstr ""
+
+#. Column: when the session expires
+#: sabnzbd/skintext.py
+msgid "Expires"
+msgstr ""
+
+#. Column: where the session is used from
+#: sabnzbd/skintext.py
+msgid "IP address"
+msgstr ""
+
+#. Accessible name for the icon-only revoke button
+#: sabnzbd/skintext.py
+msgid "Revoke"
+msgstr ""
+
+#. Button: sign out every session
+#: sabnzbd/skintext.py
+msgid "Revoke all sessions"
+msgstr ""
+
+#: sabnzbd/skintext.py
+msgid "This signs out every device, including this one."
+msgstr ""
+
 #: sabnzbd/skintext.py
 msgid "Send back to queue"
 msgstr "Zurück in die Warteschlange schicken"
@@ -4963,8 +5182,8 @@ msgid "Fetch NZB from URL"
 msgstr "NZB aus URL laden"
 
 #: sabnzbd/skintext.py
-msgid "Upload NZB"
-msgstr "NZB hochladen"
+msgid "Drop NZB files here or click to browse"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Optionally specify a filename"
@@ -4998,6 +5217,10 @@ msgstr ""
 "Wenn Sie einen Auftrag wiederholen, sind die Funktionen „Erkennung von "
 "Duplikaten“ und „Abbruch von Aufträgen, die nicht abgeschlossen werden "
 "können“ deaktiviert."
+
+#: sabnzbd/skintext.py
+msgid "More"
+msgstr "Mehr"
 
 #: sabnzbd/skintext.py
 msgid "View Script Log"

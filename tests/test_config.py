@@ -25,14 +25,17 @@ import shutil
 import time
 import zipfile
 
+import configobj
 import pytest
 
 import sabnzbd
 import sabnzbd.cfg
+import sabnzbd.database
 from sabnzbd import config, filesystem
 from sabnzbd.constants import (
     CONFIG_BACKUP_FILES,
     CONFIG_BACKUP_HTTPS,
+    DB_HISTORY_NAME,
     DEF_HTTPS_CERT_FILE,
     DEF_HTTPS_KEY_FILE,
     DEF_INI_FILE,
@@ -41,6 +44,12 @@ from sabnzbd.filesystem import long_path
 from tests.testhelper import SAB_CACHE_DIR, SAB_COMPLETE_DIR, SAB_DATA_DIR
 
 DEF_CHAIN_FILE = "server.chain"
+
+# Stand-in for the SQLite online backup of the history database. This test only
+# fabricates history1.db as a file, while a real snapshot needs a live database
+# and connection pool, so history_db_snapshot is patched to return these bytes.
+# The snapshot itself is tested in tests/test_database.py.
+FAKE_HISTORY_SNAPSHOT = b"fake history database snapshot"
 
 
 class TestOptions:
@@ -51,11 +60,9 @@ class TestOptions:
         test_option = config.Option(self.test_section, self.test_keyword)
         assert test_option.section == self.test_section
         assert test_option.keyword == self.test_keyword
-        assert test_option.section in config.CFG_DATABASE
-        assert test_option.keyword in config.CFG_DATABASE[test_option.section]
-        assert config.CFG_DATABASE[test_option.section][test_option.keyword] == test_option
-        # Reset database
-        config.CFG_DATABASE = {}
+        assert test_option.section in config.CONFIG.database
+        assert test_option.keyword in config.CONFIG.database[test_option.section]
+        assert config.CONFIG.database[test_option.section][test_option.keyword] == test_option
 
     @pytest.mark.xfail(reason="These tests should be added")
     def test_all(self):
@@ -75,9 +82,6 @@ class TestOptions:
         test_option = config.OptionPassword(self.test_section, self.test_keyword, default_val="test_password")
         assert test_option.get_dict() == {self.test_keyword: "test_password"}
         assert test_option.get_dict(for_public_api=True) == {self.test_keyword: "**********"}
-
-        # Reset database
-        config.CFG_DATABASE = {}
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
@@ -106,6 +110,9 @@ class TestConfig:
             with zipfile.ZipFile(fp, "r") as zip:
                 for basename in must_haves:
                     assert zip.getinfo(basename)
+                # The history database is stored as an online snapshot, not a raw file copy
+                if DB_HISTORY_NAME in must_haves:
+                    assert zip.read(DB_HISTORY_NAME) == FAKE_HISTORY_SNAPSHOT
                 # Make sure there's nothing else in the zip
                 assert (zip_len := len(zip.filelist)) == len(must_haves)
 
@@ -177,12 +184,95 @@ class TestConfig:
 
     @pytest.mark.config(
         {
+            "admin_dir": os.path.join(SAB_CACHE_DIR, "test_config_restore_protected"),
+            "local_ranges": ["10.0.0.0/8"],
+        }
+    )
+    def test_config_restore_keeps_protected(self):
+        """Protected settings cannot be changed remotely, so also not by restoring a backup"""
+        admin_dir = sabnzbd.cfg.admin_dir.get_path()
+        ini_path = os.path.join(admin_dir, DEF_INI_FILE)
+        shutil.copyfile(os.path.join(SAB_DATA_DIR, "sabnzbd.basic.ini"), ini_path)
+        config.read_config(ini_path)
+        assert not sabnzbd.cfg.email_dir()
+        assert sabnzbd.cfg.local_ranges() == ["10.0.0.0/8"]
+
+        backup_ini = "[misc]\nemail_dir = %s\nlocal_ranges = 0.0.0.0/0,\ncache_limit = 123M\n" % SAB_COMPLETE_DIR
+        with io.BytesIO() as zip_buffer:
+            with zipfile.ZipFile(zip_buffer, "w") as zip_ref:
+                zip_ref.writestr(DEF_INI_FILE, backup_ini)
+            config.restore_config_backup(zip_buffer.getvalue())
+
+        # Other settings are restored, the protected ones keep their current value
+        assert sabnzbd.cfg.cache_limit() == "123M"
+        assert not sabnzbd.cfg.email_dir()
+        assert sabnzbd.cfg.local_ranges() == ["10.0.0.0/8"]
+        # The backup's protected values never reach the INI on disk
+        ini_on_disk = configobj.ConfigObj(ini_path, encoding="utf-8")
+        assert ini_on_disk["misc"]["cache_limit"] == "123M"
+        assert ini_on_disk["misc"].get("email_dir", "") == ""
+        assert "0.0.0.0/0" not in ini_on_disk["misc"].get("local_ranges", [])
+
+    @pytest.mark.parametrize(
+        "par_option, threads, file_threads",
+        [
+            ("par_option = -t4 -T 2 -N", 4, 2),
+            ("par_option = -T8", 0, 8),
+            ("par_option = -N -v", 0, 0),
+            ("par_option = -t4, -T2", 4, 2),
+            ("par_option = -t3,", 3, 0),
+            ("par_option = ", 0, 0),
+            ("", 0, 0),
+        ],
+    )
+    def test_par_option_conversion(self, tmp_path, par_option, threads, file_threads):
+        ini_path = os.path.join(tmp_path, DEF_INI_FILE)
+        with open(ini_path, "w") as ini:
+            ini.write("[misc]\nconfig_conversion_version = 5\n%s\n" % par_option)
+        config.read_config(ini_path)
+        try:
+            sabnzbd.cfg.config_conversions()
+            assert sabnzbd.cfg.par2_threads() == threads
+            assert sabnzbd.cfg.par2_file_threads() == file_threads
+            assert sabnzbd.cfg.config_conversion_version() == 6
+            assert "par_option" not in configobj.ConfigObj(ini_path, encoding="utf-8")["misc"]
+        finally:
+            sabnzbd.cfg.par2_threads.set(0)
+            sabnzbd.cfg.par2_file_threads.set(0)
+
+    def test_par_option_conversion_without_misc_section(self, tmp_path):
+        ini_path = os.path.join(tmp_path, DEF_INI_FILE)
+        with open(ini_path, "w") as ini:
+            ini.write("[logging]\n")
+        config.read_config(ini_path)
+        sabnzbd.cfg.config_conversion_version.set(5)
+        sabnzbd.cfg.config_conversions()
+        assert sabnzbd.cfg.config_conversion_version() == 6
+        assert sabnzbd.cfg.par2_threads() == 0
+
+    def test_remove_protected_options(self):
+        ini_data = (
+            b"__version__ = 19\n[misc]\nemail_dir = /tmp/templates\nlocal_ranges = 0.0.0.0/0,\n"
+            b"inet_exposure = 5\ncache_limit = 1G\n"
+        )
+        result = config.CONFIG.remove_protected_options(ini_data)
+        assert b"email_dir" not in result
+        assert b"local_ranges" not in result
+        assert b"inet_exposure" not in result
+        assert b"cache_limit = 1G" in result
+        assert b"__version__ = 19" in result
+
+    @pytest.mark.config(
+        {
             "admin_dir": os.path.join(SAB_CACHE_DIR, "test_config_backup"),
             "complete_dir": os.path.join(SAB_COMPLETE_DIR, "test_config_backup"),
         }
     )
-    def test_config_backup(self):
+    def test_config_backup(self, monkeypatch):
         """Combined tests for the config.{create,validate,restore}_config_backup functions"""
+        monkeypatch.setattr(sabnzbd, "CONFIG_BACKUP_HTTPS_OK", [])
+        monkeypatch.setattr(sabnzbd.database, "history_db_snapshot", lambda: FAKE_HISTORY_SNAPSHOT)
+
         # Prepare the basics
         admin_dir = sabnzbd.cfg.admin_dir.get_path()
         sabnzbd.cfg.set_root_folders2()

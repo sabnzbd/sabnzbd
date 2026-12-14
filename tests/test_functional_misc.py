@@ -39,17 +39,13 @@ from tests.testhelper import (
     SABnzbdBaseTest,
     create_and_read_nzb_fp,
     get_api_result,
-    get_url_result,
+    post_url_result,
     wait_for,
 )
 
 
 class TestShowLogging(SABnzbdBaseTest):
-    def test_showlog(self):
-        """Test the output of the filtered-log button"""
-        # Basic URL-fetching, easier than Selenium file download
-        log_result = get_api_result("showlog")
-
+    def _assert_is_the_log(self, log_result: str):
         # Make sure it has basic log stuff
         assert "The log" in log_result
         assert "Full executable path" in log_result
@@ -57,6 +53,15 @@ class TestShowLogging(SABnzbdBaseTest):
         # Make sure sabnzbd.ini was appended
         assert "__encoding__ = utf-8" in log_result
         assert "[misc]" in log_result
+
+    def test_showlog(self):
+        """Test the output of the filtered-log button"""
+        # Basic URL-fetching, easier than driving a browser file download
+        self._assert_is_the_log(get_api_result("showlog"))
+
+    def test_log_page_route(self):
+        """The interface reaches the log through /log as a form POST, not the mode=showlog API-call"""
+        self._assert_is_the_log(post_url_result("log"))
 
 
 class TestQueueRepair(SABnzbdBaseTest):
@@ -99,36 +104,32 @@ class TestQueueRepair(SABnzbdBaseTest):
 class TestSamplePostProc:
     def test_sample_post_proc(self):
         """Make sure we don't break things"""
-        # Set parameters
-        script_params = [
-            "somedir222",
-            "nzbname",
-            "frènch_german_demö",
-            "Index12",
-            "Cat88",
-            "MyGroup",
-            "PP0",
-            "https://example.com/",
-        ]
-        script_call = [sys.executable, "scripts/Sample-PostProc.py", "server"]
-        script_call.extend(script_params)
-
         # Set parameters via env
+        script_env = {
+            "SAB_COMPLETE_DIR": "somedir222",
+            "SAB_FILENAME": "nzbname",
+            "SAB_FINAL_NAME": "frènch_german_demö",
+            "SAB_CAT": "Cat88",
+            "SAB_GROUP": "MyGroup",
+            "SAB_PP_STATUS": "0",
+            "SAB_FAILURE_URL": "https://example.com/",
+            "SAB_VERSION": "frènch_german_demö_version",
+        }
         env = os.environ.copy()
-        env["SAB_VERSION"] = "frènch_german_demö_version"
+        env.update(script_env)
 
         # Run script and check output
-        script_call = subprocess.Popen(script_call, stdout=subprocess.PIPE, env=env)
+        script_call = subprocess.Popen([sys.executable, "scripts/Sample-PostProc.py"], stdout=subprocess.PIPE, env=env)
         script_output, _errs = script_call.communicate(timeout=15)
+        assert script_call.returncode == 0
 
         # This is a bit bad, since we use our own function
         # But in a way it is also a test if the function does its job!
         script_output = sabnzbd.encoding.platform_btou(script_output)
 
         # Check if all parameters are there
-        for param in script_params:
-            assert param in script_output
-        assert env["SAB_VERSION"] in script_output
+        for key, value in script_env.items():
+            assert f"{key} {value}" in script_output
 
 
 class TestExtractPot:
@@ -230,8 +231,8 @@ class TestDaemonizing(SABnzbdBaseTest):
         assert os.path.getsize(error_log_path) < 1024
 
         try:
-            # Let's shut it down and give it some time to do so
-            get_url_result("shutdown", daemon_host, daemon_port)
+            # Let's shut it down via the API and give it some time to do so
+            get_api_result("shutdown", daemon_host, daemon_port)
             wait_for(
                 lambda: not os.path.exists(pid_file),
                 timeout=3,

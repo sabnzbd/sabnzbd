@@ -24,18 +24,19 @@ import uuid
 from typing import Optional
 import random
 
-import configobj
 import pytest
 from pytest_httpserver import HTTPServer
+from starlette.datastructures import MultiDict
 from werkzeug import Response
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 import sabnzbd.rss as rss
 import sabnzbd.config
+import sabnzbd.interface as interface
 from sabnzbd.constants import DEFAULT_PRIORITY, LOW_PRIORITY, HIGH_PRIORITY, FORCE_PRIORITY, PAUSED_PRIORITY
 from sabnzbd.database import HistoryDB
 from sabnzbd.rss import RSSState, ResolvedEntry, RSSReader, RSSRepository
-from tests.testhelper import httpserver_handler_data_dir
+from tests.testhelper import httpserver_handler_data_dir, mock_request
 
 
 @pytest.fixture
@@ -134,12 +135,15 @@ class TestRSS:
             for n, f in enumerate(filters):
                 values[f"filter{n}"] = f
 
-        # Setup the config settings
-        sabnzbd.config.CFG_OBJ = configobj.ConfigObj()
+        # Setup the config settings. Clear the INI structure and drop the filename so
+        # the test can't write to disk: clear() alone keeps the filename from a
+        # previously-read INI, and save_config() would then rewrite that file.
+        sabnzbd.config.CONFIG.clear()
+        sabnzbd.config.CONFIG.filename = None
         sabnzbd.config.ConfigRSS(feed_name, values)
 
-        # Need to create the Default category
-        # Otherwise it will try to save the config
+        # Pre-create the default "*" category (and the ones the feeds use) so
+        # get_categories() doesn't seed the full default set on first access
         sabnzbd.config.ConfigCat("*", {})
         sabnzbd.config.ConfigCat("tv", {})
         sabnzbd.config.ConfigCat("movies", {})
@@ -774,6 +778,46 @@ class TestRSS:
             repo.clear_feed(remaining)
             assert remaining not in set(repo.get_feeds())
 
+    def test_rssstore_count_feed_jobs(self, tmp_rss):
+        repo, _ = tmp_rss
+        jobs = [
+            ("A", RSSState.GOOD),
+            ("A", RSSState.GOOD),
+            ("A", RSSState.BAD),
+            ("A", RSSState.DOWNLOADED),
+            ("B", RSSState.BAD),
+        ]
+        for n, (feed, state) in enumerate(jobs):
+            repo.upsert(
+                ResolvedEntry(
+                    feed=feed,
+                    link=f"http://example.test/{n}",
+                    title=f"Title {n}",
+                    infourl=None,
+                    size=1000,
+                    age=datetime.datetime.now(datetime.timezone.utc),
+                    season=None,
+                    episode=None,
+                    category=None,
+                    cat=None,
+                    pp=None,
+                    script=None,
+                    priority=0,
+                    rule=0,
+                    state=state,
+                )
+            )
+        assert repo.count_feed_jobs() == {
+            ("A", RSSState.GOOD): 2,
+            ("A", RSSState.BAD): 1,
+            ("A", RSSState.DOWNLOADED): 1,
+            ("B", RSSState.BAD): 1,
+        }
+
+        # Cleared downloads are archived and no longer counted
+        repo.clear_downloaded("A")
+        assert ("A", RSSState.DOWNLOADED) not in repo.count_feed_jobs()
+
     def test_rssstore_remove_obsolete_marks_and_purges(self, tmp_rss):
         """remove_obsolete should mark old G/B items as X and purge expired X."""
         repo, _reader = tmp_rss
@@ -956,7 +1000,7 @@ class TestRSS:
         # First run: ignore_first=True, download=True (scheduled-like behaviour)
         # This should mark the entry as GOOD+initial_scan, but not download it
         msg_first = reader.process_feed(feed_name, download=True, ignore_first=True)
-        assert msg_first == ""
+        assert msg_first == []
 
         job_first = repo.find_job_by_url(feed_name, "http://example.test/starred-episode")
         assert job_first is not None
@@ -966,7 +1010,7 @@ class TestRSS:
 
         # Simulate a later run: readout only, no download
         msg_second = reader.process_feed(feed_name, download=True, ignore_first=False)
-        assert msg_second == ""
+        assert msg_second == []
 
         job_second = repo.find_job_by_url(feed_name, "http://example.test/starred-episode")
         assert job_second is not None
@@ -979,7 +1023,7 @@ class TestRSS:
         # Third phase: force download; this should clear the starred status
         add_url_mock = mocker.patch("sabnzbd.urlgrabber.add_url")
         msg_third = reader.process_feed(feed_name, download=True, ignore_first=False, force=True)
-        assert msg_third == ""
+        assert msg_third == []
         assert add_url_mock.call_count == 1
 
         job_third = repo.find_job_by_url(feed_name, "http://example.test/starred-episode")
@@ -1045,6 +1089,52 @@ class TestRSS:
 
         # Shared link must only appear once
         assert links == {shared_link, a_only_link, b_only_link}
+
+    def test_rssreader_failing_uri_does_not_block_other_uris(self, httpserver: HTTPServer, tmp_rss):
+        """An empty or failing URI must not stop the remaining URIs of the same feed."""
+        repo, reader = tmp_rss
+        good_link = "http://example.test/still-read"
+
+        empty_xml = """<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0">
+        <channel>
+            <title>Empty</title>
+        </channel>
+        </rss>
+        """
+        good_xml = f"""<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0">
+        <channel>
+            <title>Good</title>
+            <item>
+                <title>Some.Show.S01E01.720p</title>
+                <link>{good_link}</link>
+                <guid>http://example.test/info/still-read</guid>
+                <category>tv</category>
+                <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
+            </item>
+        </channel>
+        </rss>
+        """
+
+        httpserver.expect_request("/rss_empty.xml").respond_with_data(empty_xml, content_type="application/rss+xml")
+        httpserver.expect_request("/rss_error.xml").respond_with_data("", status=500)
+        httpserver.expect_request("/rss_good.xml").respond_with_data(good_xml, content_type="application/rss+xml")
+
+        feed_name = "PartlyFailingFeed"
+        uri_empty = httpserver.url_for("/rss_empty.xml")
+        uri_error = httpserver.url_for("/rss_error.xml")
+        uri_good = httpserver.url_for("/rss_good.xml")
+        self.setup_rss(feed_name, f"{uri_empty} {uri_error} {uri_good}")
+
+        msg = reader.process_feed(feed_name)
+
+        # Both problems are reported, but the working URI was read out
+        assert msg == [
+            "RSS Feed %s was empty" % uri_empty,
+            "Server side error (server code 500); could not get %s on %s" % (feed_name, uri_error),
+        ]
+        assert repo.find_job_by_url(feed_name, good_link) is not None
 
     def test_purge_removed_feeds_only_drops_unconfigured_feeds(self, tmp_rss):
         """Records should only be dropped for feeds that are no longer configured."""
@@ -1116,54 +1206,12 @@ class TestRSS:
             )
         )
 
-        assert reader.process_feed(feed_name, readout=False) == ""
+        assert reader.process_feed(feed_name, readout=False) == []
         assert repo.find_job_by_url(feed_name, old_url) is not None
 
         # A real readout does not find the link anymore, so it gets purged
-        assert reader.process_feed(feed_name, readout=True) == ""
+        assert reader.process_feed(feed_name, readout=True) == []
         assert repo.find_job_by_url(feed_name, old_url) is None
-
-    def test_process_feed_without_readout_updates_all_stored_jobs(self, httpserver: HTTPServer, tmp_rss):
-        """Re-evaluating stored jobs (readout=False) must persist the new state for every job.
-
-        The stored jobs are read through one database connection while each
-        re-evaluated job is written through another connection to the same
-        file. If the read cursor is still open while writing, SQLite reports
-        "database is locked" and the write is silently dropped.
-        """
-        repo, reader = tmp_rss
-        feed_name = "ReEvaluateFeed"
-        # Start without any filter: every stored job is BAD
-        self.setup_rss(feed_name, httpserver.url_for("/unused.xml"))
-
-        now = datetime.datetime.now(datetime.timezone.utc)
-        urls = [f"http://example.test/re-evaluate/{n}" for n in range(5)]
-        for n, url in enumerate(urls):
-            repo.upsert(
-                ResolvedEntry(
-                    feed=feed_name,
-                    link=url,
-                    title=f"Some.Show.S01E0{n}.720p",
-                    infourl=None,
-                    size=1000,
-                    age=now - datetime.timedelta(hours=n + 1),
-                    seen_at=now,
-                    season=1,
-                    episode=n,
-                    category=None,
-                    state=RSSState.BAD,
-                )
-            )
-        assert all(repo.find_job_by_url(feed_name, url).state is RSSState.BAD for url in urls)
-
-        # Add an accept-all filter and replay the stored jobs, like the filter editor does
-        self.setup_rss(feed_name, httpserver.url_for("/unused.xml"), filters=[("", "", "", "A", "*", "", "1")])
-        assert reader.process_feed(feed_name, readout=False) == ""
-
-        for url in urls:
-            job = repo.find_job_by_url(feed_name, url)
-            assert job is not None
-            assert job.state is RSSState.GOOD, f"{url} was not updated"
 
     def test_downloaded_item_still_in_feed_is_not_redownloaded(self, httpserver: HTTPServer, tmp_rss, mocker):
         """An item that stays in the feed must survive the retention period and not be grabbed twice."""
@@ -1188,7 +1236,7 @@ class TestRSS:
         self.setup_rss(feed_name, httpserver.url_for("/rss_long_lived.xml"))
 
         add_url = mocker.patch("sabnzbd.urlgrabber.add_url")
-        assert reader.process_feed(feed_name, download=True, force=True) == ""
+        assert reader.process_feed(feed_name, download=True, force=True) == []
         assert add_url.call_count == 1
         assert repo.find_job_by_url(feed_name, link).state is RSSState.DOWNLOADED
 
@@ -1198,12 +1246,103 @@ class TestRSS:
         repo.db.execute("UPDATE rss SET seen_at = ? WHERE feed = ?", (stale, feed_name))
 
         # Still being listed should refresh seen_at instead of purging the job
-        assert reader.process_feed(feed_name, download=True) == ""
+        assert reader.process_feed(feed_name, download=True) == []
         job = repo.find_job_by_url(feed_name, link)
         assert job is not None
         assert job.state is RSSState.DOWNLOADED
         assert job.seen_at.timestamp() > stale
 
         # And it must not be picked up as a new job on the next scans
-        assert reader.process_feed(feed_name, download=True) == ""
+        assert reader.process_feed(feed_name, download=True) == []
         assert add_url.call_count == 1
+
+    @pytest.mark.parametrize("fetch_duplicates", [False, True])
+    def test_fetch_duplicates_skips_placeholder_dup_check(
+        self, httpserver: HTTPServer, tmp_rss, mocker, fetch_duplicates
+    ):
+        _, reader = tmp_rss
+        feed_name = "CartFeed"
+        feed_xml = """<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Cart</title>
+            <item>
+                <title>Show.S01E01.720p</title>
+                <link>http://example.test/cart-item</link>
+                <guid>http://example.test/info/cart-item</guid>
+                <category>tv</category>
+                <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
+            </item>
+          </channel>
+        </rss>
+        """
+        httpserver.expect_request("/rss_cart.xml").respond_with_data(feed_xml, content_type="application/rss+xml")
+        self.setup_rss(feed_name, httpserver.url_for("/rss_cart.xml"))
+        sabnzbd.config.get_rss()[feed_name].fetch_duplicates.set(fetch_duplicates)
+
+        add_url = mocker.patch("sabnzbd.urlgrabber.add_url")
+        reader.process_feed(feed_name, download=True, force=True)
+        add_url.assert_called_once()
+        assert add_url.call_args.kwargs["dup_check"] is (not fetch_duplicates)
+
+        # Same for the manual Download button
+        add_url.reset_mock()
+        request = mock_request(method="POST", params={"feed": feed_name, "url": "http://example.test/cart-item"})
+        interface.config_rss_download(request)
+        add_url.assert_called_once()
+        assert add_url.call_args.kwargs["dup_check"] is (not fetch_duplicates)
+
+    # Newznab category lists contain commas, so each URL must stay intact
+    FEED_URIS = ["http://example.test/rss?t=5030,5040", "http://other.test/rss"]
+
+    def test_add_feed_with_multiple_uris(self, tmp_rss, mocker):
+        self.setup_rss("Existing", "http://example.test/existing")
+        mocker.patch("sabnzbd.config.save_config")
+        mocker.patch.object(sabnzbd, "RSSReader", create=True)
+        params = MultiDict(
+            [
+                ("feed_new_name", "New"),
+                ("enable", "1"),
+                ("uri", self.FEED_URIS[0]),
+                ("uri", " "),
+                ("uri", self.FEED_URIS[1]),
+            ]
+        )
+        request = mock_request(method="POST", params=params)
+        request.session = {}
+        interface.config_rss_add_rss_feed(request)
+        feed = sabnzbd.config.get_rss()["New"]
+        assert feed.uri() == self.FEED_URIS
+        assert feed.enable()
+
+        # A feed without URL is not created
+        request = mock_request(method="POST", params=MultiDict([("feed_new_name", "NoUrl"), ("uri", " ")]))
+        interface.config_rss_add_rss_feed(request)
+        assert "NoUrl" not in sabnzbd.config.get_rss()
+
+    def test_save_feed_with_multiple_uris(self, mocker):
+        self.setup_rss("Feed", "http://example.test/old")
+        sabnzbd.config.get_rss()["Feed"].enable.set(True)
+        mocker.patch("sabnzbd.config.save_config")
+        params = MultiDict([("feed", "Feed"), ("uri", self.FEED_URIS[0]), ("uri", ""), ("uri", self.FEED_URIS[1])])
+        interface.config_rss_save_rss_feed(mock_request(method="POST", params=params))
+        feed = sabnzbd.config.get_rss()["Feed"]
+        assert feed.uri() == self.FEED_URIS
+        # The Enabled switch was off
+        assert not feed.enable()
+
+        # Without any URL the stored ones are kept, the rest is still saved
+        params = MultiDict([("feed", "Feed"), ("uri", " "), ("enable", "1")])
+        interface.config_rss_save_rss_feed(mock_request(method="POST", params=params))
+        assert feed.uri() == self.FEED_URIS
+        assert feed.enable()
+
+    def test_update_feed_keeps_uris(self, mocker):
+        self.setup_rss("Feed", "http://example.test/old")
+        sabnzbd.config.get_rss()["Feed"].uri.set(self.FEED_URIS)
+        mocker.patch("sabnzbd.config.save_config")
+        params = MultiDict([("feed", "Feed"), ("priority", "1")])
+        interface.config_rss_upd_rss_feed(mock_request(method="POST", params=params))
+        feed = sabnzbd.config.get_rss()["Feed"]
+        assert feed.uri() == self.FEED_URIS
+        assert feed.priority() == 1

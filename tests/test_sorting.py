@@ -26,7 +26,6 @@ import shutil
 import sys
 from random import choice, choices, randint, sample
 from string import ascii_letters
-from unittest import mock
 
 import pyfakefs
 import pytest
@@ -36,7 +35,7 @@ from sabnzbd import sorting
 from sabnzbd.constants import GUESSIT_PART_INDICATORS, IGNORED_MOVIE_FOLDERS
 from sabnzbd.filesystem import get_ext, globber
 from sabnzbd.misc import sort_to_opts
-from tests.testhelper import SAB_CACHE_DIR
+from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo
 
 
 class TestSortingFunctions:
@@ -159,6 +158,8 @@ class TestSortingFunctions:
             ("c:\\foo. .\\bar", "c:\\foo\\bar"),
             ("c:\\__\\foo\\bar", "c:\\foo\\bar"),  # No double \\\\ when an entire element is stripped
             ("c:\\...\\foobar", "c:\\foobar"),
+            ("foo\\..\\_.._\\bar", "foo\\bar"),  # Never climb up
+            ("..\\..\\foo", "foo"),
         ],
     )
     def test_strip_path_elements_win(self, path, result):
@@ -191,6 +192,9 @@ class TestSortingFunctions:
             ("foo. _/bar", "foo./bar"),
             ("/foo. ./bar", "/foo. ./bar"),
             ("/__/foo/bar", "/foo/bar"),  # No double // when an entire element is stripped
+            ("foo/../_.._/./bar", "foo/bar"),  # Never climb up
+            ("../../foo", "foo"),
+            ("/foo/_.._/_.._/bar", "/foo/bar"),
         ],
     )
     def test_strip_path_elements_unix(self, path, result):
@@ -474,7 +478,7 @@ class TestSortingFunctions:
             assert return_files == [base_dir + "\\TEST\\" + dvd + "\\FILE"]
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
+@pytest.mark.usefixtures("clean_cache_dir", "warm_up_guessit")
 class TestSortingSorter:
     @pytest.mark.parametrize(
         "s_class, jobname, sort_string, result_path, result_setname",
@@ -1291,10 +1295,7 @@ class TestSortingSorter:
         """Run the renamer against assorted season packs in the data dir"""
         # Mock a minimal nzo
         job_dir = os.path.join(SAB_CACHE_DIR, "".join(choices(ascii_letters, k=randint(4, 12))), job_name)
-        nzo = mock.Mock()
-        nzo.final_name = job_name
-        nzo.download_path = job_dir
-        nzo.nzo_info = {}
+        nzo = make_mock_nzo(final_name=job_name, download_path=job_dir)
 
         # Setup a sorter instance
         sorter = sorting.Sorter(

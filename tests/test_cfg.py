@@ -19,10 +19,16 @@
 tests.test_cfg - Testing functions in cfg.py
 """
 
+import os
+import socket
 import sys
+from unittest import mock
+
 import pytest
 
+import sabnzbd
 import sabnzbd.cfg as cfg
+from sabnzbd.constants import DEF_COMPLETE_DIR, DEF_DOWNLOAD_DIR
 
 
 class TestValidators:
@@ -236,6 +242,37 @@ class TestValidators:
         assert cfg.validate_safedir("", "", "def") == (None, "def")
         assert cfg.validate_safedir("", "C:\\", "") == (None, "C:\\")
 
+    @pytest.fixture
+    def prog_dir(self, tmp_path, monkeypatch):
+        prog_dir = str(tmp_path)
+        monkeypatch.setattr(sabnzbd, "DIR_PROG", prog_dir)
+        monkeypatch.setattr(cfg.complete_dir, "get_path", lambda: os.path.join(prog_dir, DEF_COMPLETE_DIR))
+        monkeypatch.setattr(cfg.download_dir, "get_path", lambda: os.path.join(prog_dir, DEF_DOWNLOAD_DIR))
+        return prog_dir
+
+    def test_validate_download_vs_complete_dir_program_dir(self, prog_dir):
+        assert cfg.validate_download_vs_complete_dir(prog_dir, DEF_DOWNLOAD_DIR, DEF_DOWNLOAD_DIR) == (
+            None,
+            DEF_DOWNLOAD_DIR,
+        )
+        assert cfg.validate_download_vs_complete_dir(prog_dir, "interfaces", DEF_DOWNLOAD_DIR)[1] is None
+        assert cfg.validate_download_vs_complete_dir(prog_dir, prog_dir, DEF_DOWNLOAD_DIR)[1] is None
+
+    def test_validate_category_dir(self, prog_dir):
+        assert cfg.validate_category_dir("", "", "") == (None, "")
+        assert cfg.validate_category_dir("", "movies", "") == (None, "movies")
+        assert cfg.validate_category_dir("", "movies*", "") == (None, "movies*")
+        assert cfg.validate_category_dir("", "../../interfaces", "")[1] is None
+        assert cfg.validate_category_dir("", "../../interfaces*", "")[1] is None
+        assert cfg.validate_category_dir("", os.path.join(prog_dir, "email"), "")[1] is None
+        # Not inside the Temporary Download Folder
+        assert cfg.validate_category_dir("", "../incomplete", "")[1] is None
+        assert cfg.validate_category_dir("", "../incomplete/movies*", "")[1] is None
+        # A folder above the program folder is only a problem without job folders
+        parent_dir = os.path.dirname(prog_dir)
+        assert cfg.validate_category_dir("", parent_dir, "") == (None, parent_dir)
+        assert cfg.validate_category_dir("", parent_dir + "*", "")[1] is None
+
     def test_validate_host(self):
         # valid input
         assert cfg.validate_host("127.0.0.1") == (None, "127.0.0.1")
@@ -245,6 +282,9 @@ class TestValidators:
         assert cfg.validate_host("::") == (None, "::")
 
         # non-valid input. Should return None as second parameter
-        assert not cfg.validate_host("0.0.0.0.")[1]  # Trailing dot
-        assert not cfg.validate_host("kajkdjflkjasd")[1]  # does not resolve
         assert not cfg.validate_host("100")[1]  # just a number
+
+        # Don't depend on the DNS resolver of the machine, some (search domains, wildcard DNS) resolve anything
+        with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror):
+            assert not cfg.validate_host("0.0.0.0.")[1]  # Trailing dot
+            assert not cfg.validate_host("kajkdjflkjasd")[1]  # does not resolve

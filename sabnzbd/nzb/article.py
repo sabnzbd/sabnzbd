@@ -19,9 +19,11 @@
 sabnzbd.article - Article and TryList classes for NZB downloading
 """
 
+import array
 import logging
 import threading
 from typing import Optional
+from weakref import WeakValueDictionary
 
 import sabnzbd
 from sabnzbd.downloader import Server
@@ -39,9 +41,19 @@ class TryList:
     # Pre-define attributes to save memory
     __slots__ = ("try_list",)
 
+    # Articles with the same tried servers share one frozenset.
+    # Weak, so a replaced Server is not kept alive once no article refers to it anymore.
+    _shared_try_lists: WeakValueDictionary[tuple[Server, ...], frozenset[Server]] = WeakValueDictionary()
+
     def __init__(self):
-        # Sets are faster than lists
-        self.try_list: set[Server] = set()
+        # Frozensets are never modified, so they can be shared between objects
+        self.try_list: frozenset[Server] = self._use_shared_try_list()
+
+    @classmethod
+    def _use_shared_try_list(cls, servers: frozenset[Server] = frozenset()) -> frozenset[Server]:
+        """Return the shared frozenset for this combination of servers"""
+        # The key must be another object than the value, otherwise the key keeps the value alive
+        return cls._shared_try_lists.setdefault(tuple(sorted(servers, key=id)), servers)
 
     @synchronized()
     def server_in_try_list(self, server: Server) -> bool:
@@ -56,29 +68,30 @@ class TryList:
     @synchronized()
     def add_to_try_list(self, server: Server):
         """Register server as having been tried already"""
-        # Sets cannot contain duplicate items
-        self.try_list.add(server)
+        if server not in self.try_list:
+            self.try_list = self._use_shared_try_list(self.try_list.union((server,)))
 
     @synchronized()
     def remove_from_try_list(self, server: Server):
         """Remove server from list of tried servers"""
-        # Discard does not require the item to be present
-        self.try_list.discard(server)
+        if server in self.try_list:
+            self.try_list = self._use_shared_try_list(self.try_list.difference((server,)))
 
     @synchronized()
     def reset_try_list(self):
         """Clean the list"""
-        self.try_list = set()
+        self.try_list = self._use_shared_try_list()
 
     def __getstate__(self):
         """Save the servers"""
         return {server.id for server in self.try_list}
 
     def __setstate__(self, servers_ids: list[str]):
-        self.try_list = set()
-        for server in sabnzbd.Downloader.servers:
-            if server.id in servers_ids:
-                self.add_to_try_list(server)
+        self.try_list = self._use_shared_try_list()
+        if servers_ids:
+            for server in sabnzbd.Downloader.servers:
+                if server.id in servers_ids:
+                    self.add_to_try_list(server)
 
 
 ##############################################################################
@@ -90,7 +103,6 @@ ArticleSaver = (
     "bytes",
     "lowest_partnum",
     "decoded",
-    "file_size",
     "data_begin",
     "data_size",
     "on_disk",
@@ -98,6 +110,8 @@ ArticleSaver = (
     "nzf",
     "crc32",
     "decoded_size",
+    "block_size",
+    "block_crcs",
 )
 
 
@@ -117,13 +131,14 @@ class Article(TryList):
         self.fetcher_priority: int = 0
         self.tries: int = 0  # Try count
         self.decoded: bool = False
-        self.file_size: Optional[int] = None
         self.data_begin: Optional[int] = None
         self.data_size: Optional[int] = None
         self.decoded_size: Optional[int] = None  # Size of the decoded article
         self.on_disk: bool = False
         self.failed: bool = False  # Download failed, assembler should skip this article
         self.crc32: Optional[int] = None
+        self.block_size: Optional[int] = None  # The par2 block size block_crcs is split at
+        self.block_crcs: Optional[array.array] = None  # CRC of each piece between multiples of block_size
         self.nzf: sabnzbd.nzb.NzbFile = nzf  # NzbFile reference
         # Share NzbFile lock for file-wide atomicity of try-list ops
         self.lock: threading.RLock = nzf.lock
@@ -197,8 +212,12 @@ class Article(TryList):
     @property
     def can_direct_write(self) -> bool:
         return bool(
-            self.data_size  # decoder sets data_size to 0 when offsets or file_size are outside allowed range
+            self.data_size
             and self.nzf.type == "yenc"
+            # The decoder can only bound an article to a file size known when it was
+            # requested, so check its range against the size as it is now
+            and (file_size := self.nzf.file_size)
+            and self.data_begin + self.data_size <= file_size
             and self.nzf.prepare_filepath()
         )
 

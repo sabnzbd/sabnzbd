@@ -4,13 +4,11 @@
 
 <div class="colmask">
     <div class="padding alt section">
-        <label for="advanced-settings-button" class="form-control advanced-button ">
+        <label for="advanced-settings-button" class="form-control bar-button advanced-button">
             <input type="checkbox" id="advanced-settings-button" name="advanced-settings-button"> $T('button-advanced')
         </label>
     </div>
-    <form action="saveGeneral" method="post" name="fullform" class="fullform" autocomplete="off">
-        <input type="hidden" id="apikey" name="apikey" value="$apikey" />
-        <input type="hidden" id="ajax" name="ajax" value="1" />
+    <form action="$url('config/general/save')" method="post" class="fullform" autocomplete="off">
         <input type="hidden" name="output" value="json" />
         <div class="section">
             <div class="col2">
@@ -36,17 +34,16 @@
                         <span class="desc"><span class="label label-warning">$T('warning').upper()</span> $T('explain-enable_https_warning')</span>
                     </div>
                     <div class="field-pair">
-                        <label class="config" for="web_dir">$T('opt-web_dir')</label>
-                        <select name="web_dir" id="web_dir">
+                        <label class="config" for="web_color">$T('opt-web_color')</label>
+                        <select name="web_color" id="web_color">
                         <!--#for $webline in $web_list#-->
-                            <!--#if $webline.lower() == $web_dir.lower()#-->
+                            <!--#if $webline.lower() == $web_color.lower()#-->
                                 <option value="$webline" selected="selected">$webline</option>
                             <!--#else#-->
                                 <option value="$webline">$webline</option>
                             <!--#end if#-->
                         <!--#end for#-->
                         </select>
-                        <span class="desc">$T('explain-web_dir')&nbsp;&nbsp;<a href="$caller_url">$caller_url</a></span>
                     </div>
                     <div class="field-pair">
                         <label class="config" for="language">$T('opt-language')</label>
@@ -103,7 +100,6 @@
         <div class="section">
             <div class="col2">
                 <h3>$T('security') <a href="$help_uri" target="_blank"><span class="glyphicon glyphicon-question-sign"></span></a></h3>
-                <p><b>$T('restartRequired')</b></p>
             </div><!-- /col2 -->
             <div class="col1">
                 <fieldset>
@@ -127,7 +123,7 @@
                                     <option value="2" <!--#if $inet_exposure == 2 then 'selected="selected"' else ""#-->>$T('inet-api')</option>
                                     <option value="3" <!--#if $inet_exposure == 3 then 'selected="selected"' else ""#-->>$T('inet-fullapi')</option>
                                 </optgroup>
-                                <optgroup label="$T('inet-fullapi') &amp; $T('opt-web_dir')">
+                                <optgroup label="$T('inet-fullapi') &amp; $T('Glitter-interfaceOptions')">
                                     <option value="4" <!--#if $inet_exposure == 4 then 'selected="selected"' else ""#-->>$T('inet-ui')</option>
                                     <option value="5" <!--#if $inet_exposure == 5 then 'selected="selected"' else ""#-->>$T('inet-ui') - $T('inet-external_login')</option>
                                 </optgroup>
@@ -223,9 +219,7 @@
         </div><!-- /section -->
     </form>
 
-    <form action="uploadConfig" method="post" name="fullform" class="fullform" autocomplete="off" enctype="multipart/form-data">
-        <input type="hidden" name="apikey" value="$apikey" />
-        <input type="hidden" name="ajax" value="1" />
+    <form action="$url('config/general/upload_config')" method="post" class="fullform" autocomplete="off" enctype="multipart/form-data">
         <input type="hidden" name="output" value="json" />
         <div class="section">
             <div class="col2">
@@ -241,7 +235,10 @@
                     <div class="field-pair">
                         <label class="config" for="config_backup_file">$T('restore-backup')</label>
                         <input type="file" accept=".zip" name="config_backup_file" id="config_backup_file" />
-                        <span class="desc">$T('restartRequired')</span>
+                        <span class="desc">
+                            $T('restartRequired')<br>
+                            $T('explain-restore_backup_limits')
+                        </span>
                     </div>
                     <div class="field-pair">
                         <button class="btn btn-default saveButton"><span class="glyphicon glyphicon-open"></span> $T('restore-backup')</button>
@@ -252,7 +249,7 @@
     </form>
 </div><!-- /colmask -->
 
-<div class="modal fade" id="modal_qr">
+<div class="modal fade" id="modal_qr" tabindex="-1" role="dialog" aria-modal="true" aria-label="$T('explain-qr-code')">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-body">
@@ -275,15 +272,14 @@ jQuery(document).ready(function(){
     jQuery('#language').on('change', function() {
         // Show message
         hideOrShowTranslate()
-        // Re-load page on submit
-        jQuery('.fullform').submit(function() {
-            // Skip the fancy stuff, just submit
-            this.submit()
-        })
-        // No JSON response
-        jQuery('#ajax').val('')
+        // Reload the page after saving, so the new language is applied everywhere
+        jQuery(this).parents('form').attr('data-reload-on-save', '')
     })
     hideOrShowTranslate()
+    jQuery('#web_color').on('change', function() {
+        // Reload the page after saving, so the new colour scheme is applied
+        jQuery(this).parents('form').attr('data-reload-on-save', '')
+    })
 
     // Highlight in case user is not safe
     // So when exposed to internet and no password, no external limit or no username/password
@@ -312,17 +308,16 @@ jQuery(document).ready(function(){
     safeCheck.on('change', checkSafety)
 
     // Click functions
-    jQuery('#apikey, #nzbkey').click(function () { jQuery(this).select() });
+    jQuery('#apikey_display, #nzbkey').click(function () { jQuery(this).select() });
 
     jQuery('#generate_new_apikey').click(function () {
       if (confirm("$T('confirm')")) {
         $.ajax({
           type: "POST",
-          url: "../../api",
-          data: {mode:'config', name:'set_apikey', apikey: jQuery('#apikey').val()},
+          url: "$url('api')",
+          data: { mode: 'config', name: 'set_apikey' },
           success: function(msg){
-            jQuery('#apikey').val(msg);
-            document.location = document.location;
+            jQuery('#apikey_display').val(msg.apikey);
           }
         });
       }
@@ -331,11 +326,10 @@ jQuery(document).ready(function(){
       if (confirm("$T('confirm')")) {
         $.ajax({
           type: "POST",
-          url: "../../api",
-          data: { mode:'config', name:'set_nzbkey', apikey: jQuery('#apikey').val() },
-          success: function(msg){
-            jQuery('#nzbkey').val(msg);
-            document.location = document.location;
+          url: "$url('api')",
+          data: { mode: 'config', name: 'set_nzbkey' },
+          success: function(msg) {
+            jQuery('#nzbkey').val(msg.nzbkey);
           }
         });
       }
@@ -366,8 +360,8 @@ jQuery(document).ready(function(){
         // Submit request and then restart
         $.ajax({
             type: "POST",
-            url: "../../api",
-            data: { mode: 'config', name: 'regenerate_certs', apikey: jQuery('#apikey').val() },
+            url: "$url('api')",
+            data: { mode: 'config', name: 'regenerate_certs' },
             success: function(msg) {
                 do_restart()
             }
@@ -404,8 +398,8 @@ jQuery(document).ready(function(){
     jQuery('#create_backup').click(function () {
         $.ajax({
           type: "POST",
-          url: "../../api",
-          data: {mode:'config', name:'create_backup', output:'json', apikey: jQuery('#apikey').val()},
+          url: "$url('api')",
+          data: { mode: 'config', name: 'create_backup', output: 'json' },
           success: function(data) {
               if(data.value.result) {
                   alert("$T('backup'):\n" + data.value.message)

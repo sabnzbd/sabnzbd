@@ -42,7 +42,6 @@ from sabnzbd.config import (
 from sabnzbd.constants import (
     DEF_HOST,
     DEF_PORT,
-    DEF_STD_WEB_DIR,
     DEF_ADMIN_DIR,
     DEF_DOWNLOAD_DIR,
     DEF_NZBBACK_DIR,
@@ -52,10 +51,19 @@ from sabnzbd.constants import (
     DEF_STD_WEB_COLOR,
     DEF_HTTPS_CERT_FILE,
     DEF_HTTPS_KEY_FILE,
-    DEF_MAX_ASSEMBLER_QUEUE,
+    DEF_STD_WEB_DIR,
     DEF_DOWNLOAD_FREE,
 )
-from sabnzbd.filesystem import same_directory, real_path, is_valid_script, is_network_path
+from sabnzbd.filesystem import (
+    same_directory,
+    real_path,
+    is_valid_script,
+    is_network_path,
+    points_into_program_dir,
+    clip_path,
+    globber,
+    setname_from_path,
+)
 
 # Validators currently only are made for string/list-of-strings
 # and return those on success or an error message.
@@ -178,6 +186,13 @@ def validate_url_base(value: str) -> tuple[None, str]:
     return None, value
 
 
+def validate_feed_uris(value: list[str]) -> ValidateResult:
+    """Strip feed URLs and drop empty ones, at least one is required"""
+    if uris := [uri for item in value if (uri := item.strip())]:
+        return None, uris
+    return T("Feed URL required"), None
+
+
 RE_VAL = re.compile(r"[^@ ]+@[^.@ ]+\.[^.@ ]")
 
 
@@ -242,6 +257,24 @@ def validate_host(value: str) -> ValidateResult:
     return T("Invalid server address."), None
 
 
+def list_color_schemes() -> list[str]:
+    """Names of the color schemes available for the web interface"""
+    colorschemes_dir = os.path.join(
+        sabnzbd.DIR_INTERFACES, DEF_STD_WEB_DIR, "templates", "static", "stylesheets", "colorschemes"
+    )
+    return sorted(setname_from_path(colorscheme) for colorscheme in globber(colorschemes_dir))
+
+
+def validate_color_scheme(value: str) -> ValidateResult:
+    """Only accept color schemes that exist, return them with their exact name"""
+    if not sabnzbd.DIR_INTERFACES:
+        return None, value
+    for color_scheme in list_color_schemes():
+        if color_scheme.lower() == (value or "").lower():
+            return None, color_scheme
+    return T("Unknown color scheme"), None
+
+
 def validate_script(value: str) -> ValidateResult:
     """Check if value is a valid script"""
     if not sabnzbd.__INITIALIZED__ or (value and is_valid_script(value)):
@@ -283,9 +316,24 @@ def validate_safedir(root: str, value: str, default: str) -> ValidateResult:
         return T("Queue not empty, cannot change folder."), None
 
 
+def validate_category_dir(root: str, value: str, default: str) -> ValidateResult:
+    """Category folders are relative to the Completed Download Folder"""
+    if value:
+        path = real_path(complete_dir.get_path(), value.removesuffix("*"))
+        if same_directory(download_dir.get_path(), path):
+            return T("Category folder cannot be a subfolder of the Temporary Download Folder."), None
+        if points_into_program_dir(path, without_job_folder=value.endswith("*")):
+            return T("Folder %s is inside the program folder, this is not allowed") % clip_path(path), None
+    return None, value
+
+
 def validate_download_vs_complete_dir(root: str, value: str, default: str):
     """Make sure download_dir and complete_dir are not identical
     or that download_dir is not a subfolder of complete_dir"""
+    # Downloads should never be able to overwrite code or templates
+    if points_into_program_dir(path := real_path(root, value or default)):
+        return T("Folder %s is inside the program folder, this is not allowed") % clip_path(path), None
+
     # Check what new value we are trying to set
     if default == DEF_COMPLETE_DIR:
         check_download_dir = download_dir.get_path()
@@ -316,6 +364,16 @@ def validate_scriptdir_not_appdir(root: str, value: str, default: str) -> tuple[
         sabnzbd.misc.helpful_warning(
             T(
                 "Do not use a folder in the application folder as your Scripts Folder, it might be emptied during updates."
+            )
+        )
+    # A system bin folder holds executables like sh, which makes any of them a runnable "script"
+    if value and real_path(root, value).lower().endswith((f"{os.sep}bin", f"{os.sep}sbin")):
+        sabnzbd.misc.helpful_warning(
+            T(
+                "Your Scripts Folder is set to a system 'bin' folder. "
+                "This is unusual and usually indicates that someone used a recent exploit "
+                "to gain access to this system and run commands on it. "
+                "See: https://sabnzbd.org/5-1-vulnerabilities"
             )
         )
     return None, value
@@ -369,14 +427,13 @@ autobrowser = OptionBool("misc", "auto_browser", True)
 language = OptionStr("misc", "language", "en")
 enable_https_verification = OptionBool("misc", "enable_https_verification", True)
 web_host = OptionStr("misc", "host", DEF_HOST, validation=validate_host)
-web_port = OptionStr("misc", "port", DEF_PORT)
+web_port = OptionNumber("misc", "port", DEF_PORT, minval=0, maxval=65535)
 https_port = OptionStr("misc", "https_port")
 username = OptionStr("misc", "username")
 password = OptionPassword("misc", "password")
 bandwidth_max = OptionStr("misc", "bandwidth_max")
 cache_limit = OptionStr("misc", "cache_limit")
-web_dir = OptionStr("misc", "web_dir", DEF_STD_WEB_DIR)
-web_color = OptionStr("misc", "web_color", DEF_STD_WEB_COLOR)
+web_color = OptionStr("misc", "web_color", DEF_STD_WEB_COLOR, validation=validate_color_scheme)
 https_cert = OptionDir("misc", "https_cert", DEF_HTTPS_CERT_FILE, create=False)
 https_key = OptionDir("misc", "https_key", DEF_HTTPS_KEY_FILE, create=False)
 https_chain = OptionDir("misc", "https_chain", create=False)
@@ -429,7 +486,6 @@ sfv_check = OptionBool("misc", "sfv_check", True)
 script_can_fail = OptionBool("misc", "script_can_fail", False)
 enable_recursive = OptionBool("misc", "enable_recursive", True)
 flat_unpack = OptionBool("misc", "flat_unpack", False)
-par_option = OptionStr("misc", "par_option")
 pre_check = OptionBool("misc", "pre_check", False)
 nice = OptionStr("misc", "nice", validation=clean_nice_ionice_parameters)
 win_process_prio = OptionNumber("misc", "win_process_prio", 3)
@@ -488,8 +544,9 @@ date_sort_string = OptionStr("misc", "date_sort_string", public=False)
 date_categories = OptionList("misc", "date_categories", ["tv"], public=False)
 
 ##############################################################################
-# Config - Scheduling and RSS
+# Config - Indexer Search, Scheduling and RSS
 ##############################################################################
+enable_nzbsearch = OptionBool("misc", "enable_nzbsearch", True)
 schedules = OptionList("misc", "schedlines")
 rss_rate = OptionNumber("misc", "rss_rate", 60, minval=15, maxval=24 * 60)
 
@@ -513,7 +570,6 @@ backup_for_duplicates = OptionBool("misc", "backup_for_duplicates", False)
 wait_for_dfolder = OptionBool("misc", "wait_for_dfolder", False)
 rss_filenames = OptionBool("misc", "rss_filenames", False)
 api_logging = OptionBool("misc", "api_logging", True)
-html_login = OptionBool("misc", "html_login", True)
 disable_archive = OptionBool("misc", "disable_archive", False)
 warn_dupl_jobs = OptionBool("misc", "warn_dupl_jobs", False)
 
@@ -528,8 +584,12 @@ no_penalties = OptionBool("misc", "no_penalties", False)
 x_frame_options = OptionBool("misc", "x_frame_options", True)
 allow_old_ssl_tls = OptionBool("misc", "allow_old_ssl_tls", False)
 enable_season_sorting = OptionBool("misc", "enable_season_sorting", True)
-verify_xff_header = OptionBool("misc", "verify_xff_header", True)
+verify_xff_header = OptionBool("misc", "verify_xff_header", True, protect=True)
 direct_write = OptionBool("misc", "direct_write", True)
+direct_decode = OptionBool("misc", "direct_decode", True)
+par2_quick_verify = OptionBool("misc", "par2_quick_verify", True)
+par2_threads = OptionNumber("misc", "par2_threads", 0, minval=0)
+par2_file_threads = OptionNumber("misc", "par2_file_threads", 0, minval=0)
 
 # Text values
 rss_odd_titles = OptionList("misc", "rss_odd_titles", ["nzbindex.nl/", "nzbindex.com/", "nzbclub.com/"])
@@ -548,10 +608,10 @@ ipv6_servers = OptionBool("misc", "ipv6_servers", True)
 url_base = OptionStr("misc", "url_base", "", validation=validate_url_base)
 host_whitelist = OptionList("misc", "host_whitelist", validation=all_lowercase)
 local_ranges = OptionList("misc", "local_ranges", protect=True)
+xff_trusted_hosts = OptionList("misc", "xff_trusted_hosts", protect=True)
 max_url_retries = OptionNumber("misc", "max_url_retries", 10, minval=1)
 downloader_sleep_time = OptionNumber("misc", "downloader_sleep_time", 10, minval=0)
 receive_threads = OptionNumber("misc", "receive_threads", 2, minval=1)
-assembler_max_queue_size = OptionNumber("misc", "assembler_max_queue_size", DEF_MAX_ASSEMBLER_QUEUE, minval=1)
 switchinterval = OptionNumber("misc", "switchinterval", 0.005, minval=0.001)
 ssdp_broadcast_interval = OptionNumber("misc", "ssdp_broadcast_interval", 15, minval=1, maxval=600)
 ext_rename_ignore = OptionList("misc", "ext_rename_ignore", validation=lower_case_ext)
@@ -570,7 +630,8 @@ email_account = OptionStr("misc", "email_account")
 email_pwd = OptionPassword("misc", "email_pwd")
 email_endjob = OptionNumber("misc", "email_endjob", 0, 0, 2)
 email_full = OptionBool("misc", "email_full", False)
-email_dir = OptionDir("misc", "email_dir")
+# Templates are executed by Cheetah, so only allow setting it through the INI file
+email_dir = OptionDir("misc", "email_dir", protect=True)
 email_rss = OptionBool("misc", "email_rss", False)
 email_cats = OptionList("misc", "email_cats", ["*"])
 
@@ -774,6 +835,12 @@ def new_direct_write():
     sabnzbd.ArticleCache.change_direct_write(bool(direct_write()))
 
 
+def new_storage_dir():
+    """Callback for download directory changes"""
+    if sabnzbd.__INITIALIZED__:
+        sabnzbd.WriteMonitor.reset()
+
+
 def guard_restart():
     """Callback for config options requiring a restart"""
     sabnzbd.RESTART_REQ = True
@@ -862,15 +929,9 @@ def config_conversions():
         logging.info("Config conversion set 2")
         config_conversion_version.set(2)
 
-    # Switch to par2cmdline-turbo on Windows
     if config_conversion_version() < 3:
+        # Only cleared par_option, which no longer exists
         logging.info("Config conversion set 3")
-        if sabnzbd.WINDOWS and par_option():
-            # Just empty it, so we don't pass the wrong parameters
-            logging.warning(T("The par2 application was switched, any custom par2 parameters were removed"))
-            par_option.set("")
-
-        # Done
         config_conversion_version.set(3)
 
     # Convert Certificate Validation
@@ -895,6 +956,20 @@ def config_conversions():
 
         # Done
         config_conversion_version.set(5)
+
+    # Move the thread counts out of the removed par2 command line parameters
+    if config_conversion_version() < 6:
+        logging.info("Config conversion set 6")
+        par_option = sabnzbd.config.CONFIG.get("misc", {}).pop("par_option", "")
+        if isinstance(par_option, list):
+            par_option = " ".join(par_option)
+        if threads := re.search(r"(?:^|\s)-t\s*(\d+)", par_option):
+            par2_threads.set(int(threads.group(1)))
+        if file_threads := re.search(r"(?:^|\s)-T\s*(\d+)", par_option):
+            par2_file_threads.set(int(file_threads.group(1)))
+
+        # Done
+        config_conversion_version.set(6)
 
     # Make sure we store the new values
     save_config()

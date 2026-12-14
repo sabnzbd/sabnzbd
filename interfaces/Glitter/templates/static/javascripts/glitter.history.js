@@ -150,7 +150,6 @@ function HistoryListModel(parent) {
         data.append("nzbfile", $(form.nzbFile)[0].files[0]);
         data.append("value", $('#modal-retry-job input[name="retry_job_id"]').val());
         data.append("password", $('#retry_job_password').val());
-        data.append("apikey", apiKey);
 
         // Add
         $.ajax({
@@ -165,7 +164,7 @@ function HistoryListModel(parent) {
         });
 
         $("#modal-retry-job").modal("hide");
-        $('.btn-file em').html(glitterTranslate.chooseFile + '&hellip;')
+        $('#modal-retry-job .btn-file em').html(glitterTranslate.chooseFile + '&hellip;')
         form.reset()
     }
 
@@ -636,16 +635,24 @@ function HistoryModel(parent, data) {
                 // Expand the rest of the text and hide the button
                 $(this).siblings('.history-status-hidden').slideDown()
                 $(this).hide()
-            } else {
-               // Info in modal
-                $('#history-script-log .modal-body').load($(this).attr('href'), function(result) {
-                    // Set title and then remove it
-                    $('#history-script-log .modal-title').text($(this).find("h3").text())
-                    $(this).find("h3, title").remove()
-                    $('#history-script-log').modal('show');
-                });
             }
             return false;
         })
+    }
+
+    // Load the full script output into the modal
+    // Set as text, not via .load(), since the script output is untrusted
+    // and .load() would insert it as HTML and execute any markup in it
+    self.showScriptLog = function() {
+        callAPI({
+            mode: 'scriptlog',
+            value: self.id
+        }).done(function(result) {
+            var modal = $('#history-script-log');
+            modal.find('.modal-body pre').text(result);
+            modal.find('.modal-title').text(self.historyStatus.name());
+            modal.modal('show');
+        });
+        return false;
     }
 }

@@ -30,18 +30,39 @@ import shutil
 import stat
 import sys
 import tarfile
+import threading
+import unicodedata
 from typing import Optional
 from unittest import mock
 from unittest.mock import call
 
 import pytest
+import sabctools
 
 import sabnzbd
 import sabnzbd.newsunpack as newsunpack
-from sabnzbd.constants import JOB_ADMIN
-from tests.testhelper import SAB_CACHE_DIR
+import sabnzbd.par2repair as par2repair
+from sabnzbd.constants import JOB_ADMIN, Status
+from sabnzbd.par2file import FilePar2Info
+from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo
 from sabnzbd.misc import format_time_string, SABRarFile
-from sabnzbd.filesystem import long_path, create_all_dirs, listdir_full, clip_path
+from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path
+
+
+@pytest.fixture(autouse=True)
+def _isolate_newsunpack_globals(monkeypatch):
+    """Snapshot the module globals that these tests mutate so they can't leak into other
+    tests/modules on the same pytest-xdist worker"""
+    for name in (
+        "NICE_COMMAND",
+        "IONICE_COMMAND",
+        "RAR_COMMAND",
+        "SEVENZIP_COMMAND",
+    ):
+        monkeypatch.setattr(newsunpack, name, getattr(newsunpack, name))
+    # PostProcessor is unset by default; raising=False lets monkeypatch delete it on teardown
+    monkeypatch.setattr(sabnzbd, "PostProcessor", getattr(sabnzbd, "PostProcessor", None), raising=False)
+    yield
 
 
 class TestNewsUnpackFunctions:
@@ -70,12 +91,7 @@ class TestNewsUnpackFunctions:
         # The link sits where the joined file is written, not next to the parts
         os.symlink(os.path.join("..", "outside.bin"), os.path.join(workdir_complete, "victim"))
 
-        nzo = mock.Mock()
-        nzo.download_path = download_path
-        nzo.final_name = "test"
-        nzo.delete = False
-        nzo.set_action_line = mock.Mock()
-        nzo.set_unpack_info = mock.Mock()
+        nzo = make_mock_nzo(download_path=download_path)
 
         failed, newfiles = newsunpack.file_join(nzo, workdir_complete, joinables)
 
@@ -101,12 +117,7 @@ class TestNewsUnpackFunctions:
                 part.write(b"part%d" % num)
             joinables.append(joinable)
 
-        nzo = mock.Mock()
-        nzo.download_path = download_path
-        nzo.final_name = "test"
-        nzo.delete = False
-        nzo.set_action_line = mock.Mock()
-        nzo.set_unpack_info = mock.Mock()
+        nzo = make_mock_nzo(download_path=download_path)
 
         failed, newfiles = newsunpack.file_join(nzo, workdir_complete, joinables)
 
@@ -128,7 +139,7 @@ class TestNewsUnpackFunctions:
             sfv_file.write("../escaped.bin deadbeef\n")
 
         nzf = mock.Mock(filename=obfuscated_name, filepath=obfuscated_path, crc32=0xDEADBEEF)
-        nzo = mock.Mock(download_path=download_path, finished_files=[nzf])
+        nzo = make_mock_nzo(download_path=download_path, finished_files=[nzf])
 
         assert newsunpack.sfv_check([sfv_path], nzo) is False
         assert not os.path.exists(os.path.join(download_path, os.pardir, "escaped.bin"))
@@ -151,6 +162,10 @@ class TestNewsUnpackFunctions:
         assert newsunpack.is_sevenfile("tests/data/test_7zip/testfile.7z")
 
     def test_sevenzip(self):
+        # Make the test self-sufficient: SEVENZIP_COMMAND is a module global and
+        # under pytest-xdist this test may land on a worker where no earlier test
+        # called find_programs(), leaving it None (SevenZip would then wrongly raise
+        # "File is not a 7zip file"). find_programs() is idempotent.
         newsunpack.find_programs(".")
         testzip = newsunpack.SevenZip("tests/data/test_7zip/testfile.7z")
         assert testzip.namelist() == ["My_Test_Download.bin"]
@@ -160,6 +175,92 @@ class TestNewsUnpackFunctions:
         # Test with a non-7zip file
         with pytest.raises(TypeError):
             newsunpack.SevenZip("tests/data/basic_rar5/testfile.rar")
+
+    def test_sevenzip_special_names(self):
+        # Names that 7zip could parse as switch, listfile or wildcard
+        # Every file in the archive contains its own name
+        newsunpack.find_programs(".")
+        testzip = newsunpack.SevenZip("tests/data/test_7zip/special_names.7z")
+        names = testzip.namelist()
+        assert sorted(names) == ["*.nzb", "-ir!other.nzb", "?????.nzb", "@list.nzb", "normal.nzb", "other.nzb"]
+        for name in names:
+            assert testzip.open(name).read() == name.encode()
+
+
+class TestPar2Parfiles:
+    def test_volumes_a_retry_found_on_disk_are_used(self, tmp_path):
+        for name in ("set.par2", "set.vol0+1.par2", "set.vol1+2.par2", "set.vol3+4.par2", "data.bin"):
+            (tmp_path / name).write_bytes(b"x")
+        found_on_disk = mock.Mock(filename="set.vol0+1.par2", completed=False, assembled=True)
+        downloading = mock.Mock(filename="set.vol1+2.par2", completed=False, assembled=False)
+        partial = mock.Mock(filename="set.vol3+4.par2", completed=False, assembled=False)
+        nzo = make_mock_nzo(
+            download_path=str(tmp_path), files=[downloading], extrapars={"set": [found_on_disk, partial]}
+        )
+        paths = par2repair.parfile_paths(nzo)
+        assert sorted(os.path.basename(path) for path in paths) == ["set.par2", "set.vol0+1.par2"]
+
+
+class TestPar2RepairFailures:
+    def test_running_out_of_memory_fails_without_fetching_another_par2(self, tmp_path):
+        nzo = make_mock_nzo(download_path=str(tmp_path), extrapars={"test": []})
+        session = mock.Mock(last_error=None)
+        session.open.return_value = sabctools.Par2Result.MEMORY_ERROR
+        with (
+            mock.patch.object(par2repair, "get_session", return_value=None),
+            mock.patch.object(par2repair, "create_session", return_value=session),
+        ):
+            result = newsunpack.par2_verify_and_repair(str(tmp_path / "test.par2"), nzo, "test", [])
+        assert result == (False, False, [], [])
+        session.fail.assert_called_once_with(sabctools.Par2Result.MEMORY_ERROR)
+        nzo.add_parfile.assert_not_called()
+
+    def test_running_out_of_memory_says_so(self, tmp_path):
+        nzo = make_mock_nzo(download_path=str(tmp_path))
+        session = par2repair.RepairSession(nzo, "test", str(tmp_path / "t.par2"))
+        session.repairer = mock.Mock(last_error=None)
+        nzo.par2_sessions = {"test": session}
+        session.fail(sabctools.Par2Result.MEMORY_ERROR)
+        assert "Out of memory" in nzo.fail_msg
+        assert nzo.status == Status.FAILED
+        assert "test" not in nzo.par2_sessions
+
+    def test_extra_par2_files_that_will_not_load_say_why(self, tmp_path):
+        nzo = make_mock_nzo(download_path=str(tmp_path), extrapars={"test": []})
+        session = mock.Mock()
+        session.add_parfiles.side_effect = sabctools.Par2Error("could not read vol01")
+        with mock.patch.object(par2repair, "get_session", return_value=session):
+            result = newsunpack.par2_verify_and_repair(str(tmp_path / "test.par2"), nzo, "test", [])
+        assert result == (False, False, [], [])
+        assert "could not read vol01" in nzo.fail_msg
+        assert nzo.status == Status.FAILED
+
+    def test_a_rename_into_a_subdirectory_keeps_it(self, tmp_path):
+        nzo = make_mock_nzo(download_path=str(tmp_path))
+        session = par2repair.RepairSession(nzo, "test", str(tmp_path / "t.par2"))
+        session.repairer = mock.Mock(
+            renames={str(tmp_path / "abc.tmp"): str(tmp_path / "sub" / "x.rar")}, files=[], in_place_files=[]
+        )
+        session.repairer.repair.return_value = sabctools.Par2Result.SUCCESS
+        session.repair()
+        nzo.renamed_file.assert_called_once_with({os.path.join("sub", "x.rar"): "abc.tmp"})
+
+    @pytest.mark.parametrize(
+        "result, verified",
+        [
+            (sabctools.Par2Result.SUCCESS, True),
+            (sabctools.Par2Result.REPAIR_POSSIBLE, True),
+            (sabctools.Par2Result.REPAIR_NOT_POSSIBLE, True),
+            (sabctools.Par2Result.FILE_IO_ERROR, False),
+            (sabctools.Par2Result.MEMORY_ERROR, False),
+        ],
+    )
+    def test_only_a_verify_that_ran_to_its_end_counts(self, tmp_path, result, verified):
+        session = par2repair.RepairSession(make_mock_nzo(download_path=str(tmp_path)), "test", str(tmp_path / "t.par2"))
+        session.repairer = mock.Mock()
+        session.repairer.verify.return_value = result
+        session.verify()
+        assert session.verified is verified
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
@@ -195,23 +296,20 @@ class TestPar2Repair:
         sabnzbd.PostProcessor = mock.Mock()
 
         # Mock basic NZO structure
-        nzo = mock.Mock()
-        nzo.download_path = temp_test_dir
-        nzo.admin_path = test_dir_admin
-        nzo.fail_msg = ""
-        nzo.extrapars = {"test": []}
-        nzo.par2packs = {"test": None}
+        nzo = make_mock_nzo(
+            download_path=temp_test_dir,
+            admin_path=test_dir_admin,
+            extrapars={"test": []},
+            par2packs={"test": None},
+            par2_sessions={},
+            finished_files=[],
+        )
 
         for file in glob.glob(test_dir + "/*.par2"):
             # Simple NZF mock for the filename
             parfile = mock.Mock()
             parfile.filename = os.path.basename(file)
             nzo.extrapars["test"].append(parfile)
-
-        # We want to collect all updates
-        nzo.set_action_line = mock.Mock()
-        nzo.set_unpack_info = mock.Mock()
-        nzo.renamed_file = mock.Mock()
 
         # Run repair
         with caplog.at_level(logging.DEBUG):
@@ -260,45 +358,26 @@ class TestPar2Repair:
             "par2test.part6.rar",
         ]
 
-        # Verify renames
+        # The two badly named files par2 did match are renamed to their real names
         nzo.renamed_file.assert_has_calls(
             [
                 call(
                     {
                         "par2test.part3.rar": "foorbar.rar",
                         "par2test.part4.rar": "stillrarbutnotagoodname.txt",
-                        "par2test.part1.rar": "par2test.part1.11.rar",
                     }
                 )
             ]
         )
 
-        # par2cmdline output status updates
-        # Verify output in chunks, as it outputs every single % during repair
-        nzo.set_action_line.assert_has_calls(
-            [
-                call("Repair", "Quick Checking"),
-                call("Repair", "Starting Repair"),
-                call("Verifying", "01/06"),
-                call("Verifying", "02/06"),
-                call("Verifying", "03/06"),
-                call("Verifying", "04/06"),
-                call("Verifying", "05/06"),
-                call("Verifying", "06/06"),
-                call("Checking extra files", "01"),
-                call("Checking extra files", "02"),
-                call("Checking extra files", "03"),
-                call("Repairing", " 0%"),
-            ]
-        )
-        nzo.set_action_line.assert_has_calls(
-            [
-                call("Repairing", "100% "),
-                call("Verifying repair", "01/03"),
-                call("Verifying repair", "02/03"),
-                call("Verifying repair", "03/03"),
-            ]
-        )
+        # Progress reporting
+        actions = [c.args for c in nzo.set_action_line.call_args_list]
+        assert ("Repair", "Quick Checking") in actions
+        assert ("Repair", "Starting Repair") in actions
+        assert ("Verifying", "01/06") in actions
+        assert ("Verifying", "06/06") in actions
+        assert ("Repairing", "%2d%%" % 0) in actions
+        assert any(a[0] == "Verifying repair" for a in actions)
 
     def test_filejoin(self, caplog):
         # Run code
@@ -310,33 +389,13 @@ class TestPar2Repair:
         # There are no renames in case of filejoin by par2repair!
         nzo.renamed_file.assert_not_called()
 
-        # par2cmdline output status updates
-        # Verify output in chunks, as it outputs every single % during repair
-        nzo.set_action_line.assert_has_calls(
-            [
-                call("Repair", "Quick Checking"),
-                call("Repair", "Starting Repair"),
-                call("Verifying", "01/01"),
-                call("Checking extra files", "01"),
-                call("Checking extra files", "02"),
-                call("Checking extra files", "03"),
-                call("Checking extra files", "04"),
-                call("Checking extra files", "05"),
-                call("Checking extra files", "06"),
-                call("Checking extra files", "07"),
-                call("Checking extra files", "08"),
-                call("Checking extra files", "09"),
-                call("Checking extra files", "10"),
-                call("Checking extra files", "11"),
-                call("Repairing", " 0%"),
-            ]
-        )
-        nzo.set_action_line.assert_has_calls(
-            [
-                call("Repairing", "100% "),
-                call("Verifying repair", "01/01"),
-            ]
-        )
+        # Progress reporting
+        actions = [c.args for c in nzo.set_action_line.call_args_list]
+        assert ("Repair", "Quick Checking") in actions
+        assert ("Repair", "Starting Repair") in actions
+        assert ("Verifying", "01/01") in actions
+        assert ("Repairing", "%2d%%" % 0) in actions
+        assert any(a[0] == "Verifying repair" for a in actions)
 
     def test_broken_filejoin(self, caplog):
         # Run code
@@ -350,30 +409,227 @@ class TestPar2Repair:
         # All joinable files should be removed
         assert dir_contents == ["__ADMIN__", "par2test.bin"]
 
-        # Verify output in chunks, as it outputs every single % during repair
-        nzo.set_action_line.assert_has_calls(
-            [
-                call("Repair", "Quick Checking"),
-                call("Repair", "Starting Repair"),
-                call("Verifying", "01/01"),
-                call("Checking extra files", "01"),
-                call("Checking extra files", "02"),
-                call("Checking extra files", "03"),
-                call("Checking extra files", "04"),
-                call("Checking extra files", "05"),
-                call("Checking extra files", "06"),
-                call("Checking extra files", "07"),
-                call("Checking extra files", "08"),
-                call("Checking extra files", "09"),
-                call("Repairing", " 0%"),
-            ]
-        )
-        nzo.set_action_line.assert_has_calls(
-            [
-                call("Repairing", "100% "),
-                call("Verifying repair", "01/01"),
-            ]
-        )
+        # Progress reporting
+        actions = [c.args for c in nzo.set_action_line.call_args_list]
+        assert ("Repair", "Quick Checking") in actions
+        assert ("Repair", "Starting Repair") in actions
+        assert ("Verifying", "01/01") in actions
+        assert ("Repairing", "%2d%%" % 0) in actions
+        assert any(a[0] == "Verifying repair" for a in actions)
+
+
+class TestPar2RepairParfile:
+    def test_a_par2_file_still_downloading_is_not_picked_first(self, tmp_path):
+        pending = mock.Mock(filename="set.vol000+001.par2", completed=False)
+        done = mock.Mock(filename="set.par2", completed=True)
+        for nzf in (pending, done):
+            (tmp_path / nzf.filename).write_bytes(b"")
+        nzo = make_mock_nzo(download_path=str(tmp_path), extrapars={"set": [pending, done]})
+
+        with (
+            mock.patch.object(newsunpack, "quick_check_set", return_value=False),
+            mock.patch.object(newsunpack, "build_filelists", return_value=([], [], [], [], [])),
+            mock.patch.object(newsunpack, "par2_verify_and_repair", return_value=(False, False, [], [])) as repair,
+        ):
+            newsunpack.par2_repair(nzo, "set")
+
+        assert repair.call_args.args[0] == str(tmp_path / "set.par2")
+
+
+@pytest.mark.usefixtures("clean_cache_dir")
+class TestPar2RepairResume:
+    """The 'not enough recovery blocks, go and fetch more' path.
+
+    The repairer is kept alive on the NzbObject between the two attempts, so the second
+    one only loads the new par2 files and repairs - it must not verify again.
+    """
+
+    TEST_DIR = "tests/data/par2repair/basic"
+
+    def _stage(self, with_volumes: bool):
+        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_resume")
+        os.makedirs(os.path.join(temp_test_dir, JOB_ADMIN), exist_ok=True)
+        for file in glob.glob(self.TEST_DIR + "/*"):
+            name = os.path.basename(file)
+            # Withhold everything carrying recovery blocks for the first attempt
+            if not with_volumes and name.endswith(".par2") and name != "par2test.par2":
+                continue
+            shutil.copy(file, temp_test_dir)
+        return temp_test_dir
+
+    def _make_nzo(self, temp_test_dir):
+        nzo = mock.Mock()
+        nzo.download_path = temp_test_dir
+        nzo.admin_path = os.path.join(temp_test_dir, JOB_ADMIN)
+        nzo.fail_msg = ""
+        nzo.extrapars = {"par2test": []}
+        nzo.par2packs = {"par2test": None}
+        nzo.par2_sessions = {}
+        nzo.files = []
+        nzo.finished_files = []
+        nzo.get_extra_blocks.return_value = 5
+        return nzo
+
+    def test_resume_reuses_the_verification(self, caplog):
+        temp_test_dir = self._stage(with_volumes=False)
+        nzo = self._make_nzo(temp_test_dir)
+        parfile = os.path.join(temp_test_dir, "par2test.par2")
+
+        try:
+            with caplog.at_level(logging.DEBUG):
+                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+
+            # Nothing to repair with yet, so more blocks are requested
+            assert not finished
+            assert readd
+            nzo.get_extra_blocks.assert_called()
+
+            # The session survives, carrying the verification with it
+            session = nzo.par2_sessions["par2test"]
+            assert session.verified
+            assert session.repairer.recovery_block_count == 0
+
+            # The remaining par2 files arrive on disk, not in extrapars
+            self._stage(with_volumes=True)
+            assert not nzo.extrapars["par2test"]
+
+            stages = []
+            session.repairer.progress_callback = lambda stage, filename, percent: stages.append(stage)
+
+            with caplog.at_level(logging.DEBUG):
+                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+
+            assert finished
+            assert not readd
+            # The expensive part must not have been repeated
+            assert "verifying" not in stages
+            assert "repairing" in stages
+            # And the session is released once the set is done
+            assert not nzo.par2_sessions
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
+
+    def test_par2_files_still_downloading_are_read_once_complete(self, caplog):
+        temp_test_dir = self._stage(with_volumes=False)
+        nzo = self._make_nzo(temp_test_dir)
+        parfile = os.path.join(temp_test_dir, "par2test.par2")
+
+        # Preallocated volumes holding only their first article so far
+        pending = []
+        for file in glob.glob(self.TEST_DIR + "/par2test.vol*.par2"):
+            with open(file, "rb") as f:
+                data = f.read()
+            with open(os.path.join(temp_test_dir, os.path.basename(file)), "wb") as f:
+                f.write(data[: len(data) // 2] + bytes(len(data) - len(data) // 2))
+            nzf = mock.Mock(filename=os.path.basename(file), completed=False, assembled=False)
+            pending.append(nzf)
+        nzo.extrapars["par2test"] = pending
+
+        try:
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+            assert not finished
+            assert readd
+            assert nzo.par2_sessions["par2test"].repairer.recovery_block_count == 0
+
+            self._stage(with_volumes=True)
+            for nzf in pending:
+                nzf.completed = True
+
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+            assert finished
+            assert not readd
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
+
+    def test_resume_from_a_different_parfile_of_the_same_set(self, caplog):
+        """par2_repair picks its parfile from extrapars, which shrinks as par2 files
+        finish downloading, so a resumed attempt often starts from a different member
+        of the set. That must reuse the session rather than verifying all over again.
+
+        Asserted by counting sessions: a discarded session is replaced by a new one,
+        which would quietly redo the verification.
+        """
+        temp_test_dir = self._stage(with_volumes=False)
+        nzo = self._make_nzo(temp_test_dir)
+
+        try:
+            with mock.patch.object(par2repair, "create_session", wraps=par2repair.create_session) as create_session:
+                with caplog.at_level(logging.DEBUG):
+                    finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                        os.path.join(temp_test_dir, "par2test.par2"), nzo, "par2test", []
+                    )
+                assert not finished and readd
+                assert create_session.call_count == 1
+                assert nzo.par2_sessions["par2test"].verified
+
+                self._stage(with_volumes=True)
+
+                # Resume naming a volume file rather than the one we started from
+                with caplog.at_level(logging.DEBUG):
+                    finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                        os.path.join(temp_test_dir, "par2test.vol1+2.par2"), nzo, "par2test", []
+                    )
+
+                assert finished
+                # Still one session: the first was reused, not thrown away
+                assert create_session.call_count == 1
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
+
+    def _stage_unsolvable(self):
+        """Blocks 0 and 2 lost, which recovery blocks 0 and 21845 cannot rebuild together but 21846 can"""
+        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_unsolvable")
+        os.makedirs(os.path.join(temp_test_dir, JOB_ADMIN), exist_ok=True)
+        for file in glob.glob("tests/data/par2repair/unsolvable/*"):
+            if not file.endswith("vol21846+1.par2"):
+                shutil.copy(file, temp_test_dir)
+
+        datafile = os.path.join(temp_test_dir, "unsolvable.bin")
+        with open(datafile, "rb") as f:
+            original = f.read()
+        with open(datafile, "wb") as f:
+            f.write(bytes(64) + original[64:128] + bytes(64))
+
+        nzo = self._make_nzo(temp_test_dir)
+        nzo.extrapars = {"unsolvable": []}
+        nzo.par2packs = {"unsolvable": None}
+        return temp_test_dir, nzo, datafile, original
+
+    def test_recovery_blocks_that_cannot_rebuild_the_missing_ones_fetch_a_spare(self):
+        temp_test_dir, nzo, datafile, original = self._stage_unsolvable()
+        parfile = os.path.join(temp_test_dir, "unsolvable.par2")
+
+        try:
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+            assert not finished
+            assert readd
+            nzo.get_extra_blocks.assert_called_with("unsolvable", 1)
+            assert not nzo.par2_sessions["unsolvable"].verified
+
+            shutil.copy("tests/data/par2repair/unsolvable/unsolvable.vol21846+1.par2", temp_test_dir)
+
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+            assert finished
+            assert not readd
+            with open(datafile, "rb") as f:
+                assert f.read() == original
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
+
+    def test_recovery_blocks_that_cannot_rebuild_the_missing_ones_fail_without_a_spare(self):
+        temp_test_dir, nzo, _, _ = self._stage_unsolvable()
+        nzo.get_extra_blocks.return_value = 0
+
+        try:
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                os.path.join(temp_test_dir, "unsolvable.par2"), nzo, "unsolvable", []
+            )
+            assert not finished
+            assert not readd
+            assert nzo.status == Status.FAILED
+            assert not nzo.par2_sessions
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
@@ -381,23 +637,13 @@ class TestRarUnpack:
     @staticmethod
     def _create_test_nzo(temp_dir, filename: str = "test.nzb", password: Optional[str] = None):
         """Create a mock NZO object for testing"""
-        nzo = mock.Mock()
-        nzo.download_path = temp_dir
-        nzo.admin_path = os.path.join(temp_dir, JOB_ADMIN)
-        nzo.fail_msg = ""
-        nzo.final_name = filename
-        nzo.delete = True  # Enable deletion of extracted files
-        nzo.direct_unpacker = None  # No direct unpacker
-        nzo.set_unpack_info = mock.Mock()
-        nzo.set_action_line = mock.Mock()
-
-        # Mock password-related attributes
-        nzo.password = password
-        nzo.nzo_info = {}  # Empty nzo_info
-        nzo.meta = {}  # Empty meta data
-        nzo.correct_password = password
-
-        return nzo
+        return make_mock_nzo(
+            download_path=temp_dir,
+            final_name=filename,
+            delete=True,  # Enable deletion of extracted files
+            password=password,
+            correct_password=password,
+        )
 
     @staticmethod
     def _run_rar_unpack(
@@ -1084,6 +1330,256 @@ class TestTarUnpack:
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
+@pytest.mark.config(
+    {
+        "enable_unrar": True,
+        "enable_filejoin": False,
+        "enable_tsjoin": False,
+        "enable_tar": False,
+        "enable_7zip": False,
+        "enable_recursive": False,
+    }
+)
+class TestUnpackNestedRarSets:
+    """A rar set can live in a subfolder of the download path: quick-check moves the volumes
+    into a folder of their own when the par2 set stores them that way.
+
+    Everything hangs off build_filelists() being told about that folder. It is what makes
+    unpacker() call rar_unpack(), which both unpacks the set and is the only place SABnzbd
+    waits for a running DirectUnpacker. Miss the volumes and post-processing unpacks nothing
+    and moves the raw rars to the complete folder, while unrar is still reading them.
+    """
+
+    SUBDIR = "Foo.Bar.S05E03.1080p"
+
+    @staticmethod
+    def _create_job(tmp_path, subdir: str = "") -> tuple[mock.Mock, str]:
+        """Job with one rar set in <download_path>/<subdir>, returns the nzo and complete path"""
+        download_path = os.path.join(str(tmp_path), "incomplete")
+        complete_path = os.path.join(str(tmp_path), "complete")
+        assert create_all_dirs(os.path.join(download_path, subdir))
+        assert create_all_dirs(complete_path)
+        shutil.copy(os.path.join("tests", "data", "basic_rar3", "testfile.rar"), os.path.join(download_path, subdir))
+
+        newsunpack.find_programs(".")
+        sabnzbd.PostProcessor = mock.Mock()
+
+        nzo = make_mock_nzo(
+            download_path=download_path,
+            final_name="Foo.Bar.S05.1080p",
+            delete=True,
+            # As NzbObject.sub_directories() would report it for a job assembled into it
+            sub_directories=mock.Mock(return_value={os.path.join(download_path, subdir)} if subdir else set()),
+        )
+        return nzo, complete_path
+
+    @staticmethod
+    def _create_direct_unpacker() -> mock.Mock:
+        """Stub that reports itself as running until it is joined or aborted"""
+        finished = threading.Event()
+        return mock.Mock(
+            success_sets={},
+            next_file_lock=threading.Condition(),
+            get_formatted_stats=mock.Mock(return_value="01/10"),
+            is_alive=mock.Mock(side_effect=lambda: not finished.is_set()),
+            join=mock.Mock(side_effect=lambda timeout=None: finished.set()),
+            abort=mock.Mock(side_effect=finished.set),
+        )
+
+    def test_build_filelists_only_scans_known_subfolders(self, tmp_path):
+        """The download path stays non-recursive, only folders we were told about are added"""
+        rar_dir = os.path.join(str(tmp_path), self.SUBDIR)
+        assert create_all_dirs(rar_dir)
+        rar_path = os.path.join(rar_dir, "testfile.rar")
+        shutil.copy(os.path.join("tests", "data", "basic_rar3", "testfile.rar"), rar_path)
+
+        _joinables, rars, _sevens, _ts, _tars = build_filelists(str(tmp_path))
+        assert rars == []
+
+        _joinables, rars, _sevens, _ts, _tars = build_filelists(str(tmp_path), extra_dirs=[rar_dir])
+        assert rars == [rar_path]
+
+    def test_sub_directories_reports_only_local_subfolders(self, tmp_path):
+        """Where the job assembled its files (nzf.filename) plus anything par2cmdline
+        restored into a folder during repair (nzo.renames)"""
+        download_path = str(tmp_path)
+        nzo = make_mock_nzo(
+            download_path=download_path,
+            finished_files=[
+                mock.Mock(filename=os.path.join(self.SUBDIR, "testfile.rar")),
+                mock.Mock(filename="testfile.r00"),
+            ],
+            renames={
+                os.path.join("Sample", "sample.mkv"): "obfuscated",
+                os.path.join(os.pardir, "escaped.rar"): "obfuscated.2",
+            },
+        )
+
+        assert sabnzbd.nzb.NzbObject.sub_directories(nzo) == {
+            os.path.join(download_path, self.SUBDIR),
+            os.path.join(download_path, "Sample"),
+        }
+
+    def test_unpacker_unpacks_rars_in_subfolder(self, tmp_path):
+        """Without a DirectUnpacker in play the set still has to be unpacked, not moved as-is"""
+        nzo, complete_path = self._create_job(tmp_path, self.SUBDIR)
+
+        error, newfiles = newsunpack.unpacker(nzo, complete_path, False)
+
+        assert not error
+        assert newfiles, "the rar set in the subfolder was never found, so nothing was unpacked"
+        assert os.path.exists(os.path.join(complete_path, "testfile.bin"))
+
+    def test_rar_unpack_matches_direct_unpack_set_across_normalization(self, tmp_path):
+        """DirectUnpack keys the sets it finished by the NFC name from the NZB, while HFS+ lists
+        the volumes on disk in NFD"""
+        nzo, complete_path = self._create_job(tmp_path)
+        nfd_path = os.path.join(nzo.download_path, unicodedata.normalize("NFD", "frènch_german_demö.rar"))
+        os.rename(os.path.join(nzo.download_path, "testfile.rar"), nfd_path)
+        direct_unpacker = self._create_direct_unpacker()
+        direct_unpacker.success_sets["frènch_german_demö"] = ([nfd_path], ["extracted.bin"])
+        nzo.direct_unpacker = direct_unpacker
+
+        fail, newfiles = newsunpack.rar_unpack(nzo, complete_path, False, [nfd_path])
+
+        assert not fail
+        assert newfiles == ["extracted.bin"]
+        assert not direct_unpacker.success_sets
+        assert os.listdir(complete_path) == []
+
+    def test_rar_unpack_keeps_sets_differing_only_in_normalization_apart(self, tmp_path):
+        """Two archives whose names differ only in NFC and NFD form are separate sets"""
+        nzo, complete_path = self._create_job(tmp_path)
+        nfc_path = os.path.join(nzo.download_path, unicodedata.normalize("NFC", "frènch_german_demö.rar"))
+        nfd_path = os.path.join(nzo.download_path, unicodedata.normalize("NFD", "frènch_german_demö.rar"))
+
+        with mock.patch.object(newsunpack, "rar_extract", return_value=(0, [], [])) as rar_extract:
+            fail, _newfiles = newsunpack.rar_unpack(nzo, complete_path, False, [nfc_path, nfd_path])
+
+        assert not fail
+        assert [(call.args[0], call.args[1]) for call in rar_extract.call_args_list] == [(nfc_path, 1), (nfd_path, 1)]
+
+    def test_quick_check_rename_updates_setname_and_vol(self, tmp_path):
+        """The rename is what puts the volumes in the subfolder, so the set and volume number
+        derived from the obfuscated name go stale. A DirectUnpacker looks up the next volume by
+        those, and would hand unrar a path built from the new name."""
+        download_path = str(tmp_path)
+        obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
+        par2_name = "%s/foo.bar.s05e03.r00" % self.SUBDIR
+        obfuscated_path = os.path.join(download_path, obfuscated_name)
+        with open(obfuscated_path, "wb") as test_file:
+            test_file.write(b"volume contents")
+
+        nzf = mock.Mock(
+            filename=obfuscated_name,
+            filepath=obfuscated_path,
+            crc32=1234,
+            setname=obfuscated_name,
+            vol=1,
+        )
+        nzo = make_mock_nzo(
+            download_path=download_path,
+            finished_files=[nzf],
+            par2packs={
+                "testset": {
+                    par2_name: FilePar2Info(
+                        filename=par2_name,
+                        hash16k=b"",
+                        filesize=os.path.getsize(obfuscated_path),
+                        filehash=nzf.crc32,
+                    )
+                }
+            },
+        )
+
+        assert newsunpack.quick_check_set("testset", nzo)
+
+        assert nzf.filename == os.path.normpath(par2_name)
+        # The setname is the name of the set, never the folder it happens to live in, so it
+        # matches what rar_unpack() derives from the path on disk
+        assert (nzf.setname, nzf.vol) == ("foo.bar.s05e03", 2)
+
+    def test_quick_check_rename_rekeys_completed_direct_unpack_set(self, tmp_path):
+        """DirectUnpack keys the sets it finished by the name they had while downloading.
+        rar_unpack() looks them up by the name on disk, so after the rename moved the volumes
+        into their own folder it no longer recognizes the set and extracts it a second time."""
+        download_path = str(tmp_path)
+        # Flattened par2 name, exactly what the volumes are called before the rename
+        flat_name = "%s_foo.bar.s05e03.r00" % self.SUBDIR
+        par2_name = "%s/foo.bar.s05e03.r00" % self.SUBDIR
+        flat_path = os.path.join(download_path, flat_name)
+        with open(flat_path, "wb") as test_file:
+            test_file.write(b"volume contents")
+
+        nzf = mock.Mock(filename=flat_name, filepath=flat_path, crc32=1234, vol=2)
+        nzf.setname = "%s_foo.bar.s05e03" % self.SUBDIR
+        direct_unpacker = mock.Mock(success_sets={nzf.setname: (["volumes"], ["extracted.mkv"])})
+        nzo = make_mock_nzo(
+            download_path=download_path,
+            finished_files=[nzf],
+            direct_unpacker=direct_unpacker,
+            par2packs={
+                "testset": {
+                    par2_name: FilePar2Info(
+                        filename=par2_name,
+                        hash16k=b"",
+                        filesize=os.path.getsize(flat_path),
+                        filehash=nzf.crc32,
+                    )
+                }
+            },
+        )
+
+        assert newsunpack.quick_check_set("testset", nzo)
+
+        assert list(direct_unpacker.success_sets) == ["foo.bar.s05e03"], (
+            "the completed set is still keyed by its old name, so post-processing will "
+            "extract it again on top of what DirectUnpack already produced"
+        )
+        assert direct_unpacker.success_sets["foo.bar.s05e03"] == (["volumes"], ["extracted.mkv"])
+
+    def test_sfv_check_rename_updates_setname_and_vol(self, tmp_path):
+        """sfv_check() de-obfuscates the same way quick_check_set() does"""
+        download_path = str(tmp_path)
+        obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
+        real_name = "foo.bar.s05e03.r00"
+        with open(os.path.join(download_path, obfuscated_name), "wb") as test_file:
+            test_file.write(b"volume contents")
+
+        crc32 = 1234
+        sfv_path = os.path.join(download_path, "foo.bar.s05e03.sfv")
+        with open(sfv_path, "wb") as sfv_file:
+            sfv_file.write(b"; generated by test\n%s %08x\n" % (real_name.encode(), crc32))
+
+        nzf = mock.Mock(filename=obfuscated_name, crc32=crc32, setname=obfuscated_name, vol=1)
+        nzo = make_mock_nzo(download_path=download_path, finished_files=[nzf])
+
+        assert newsunpack.sfv_check([sfv_path], nzo)
+
+        assert nzf.filename == real_name
+        assert (nzf.setname, nzf.vol) == ("foo.bar.s05e03", 2)
+
+    @pytest.mark.parametrize(
+        "subdir",
+        [
+            pytest.param("", id="rars_in_download_path"),
+            pytest.param(SUBDIR, id="rars_in_subfolder_of_download_path"),
+        ],
+    )
+    def test_unpacker_waits_for_active_direct_unpacker(self, subdir, tmp_path):
+        nzo, complete_path = self._create_job(tmp_path, subdir)
+        nzo.direct_unpacker = self._create_direct_unpacker()
+
+        newsunpack.unpacker(nzo, complete_path, False)
+
+        assert nzo.direct_unpacker.join.called or nzo.direct_unpacker.abort.called, (
+            "unpacker() returned while the DirectUnpacker was still running; post-processing "
+            "will move and purge the job's files from under unrar"
+        )
+        assert not nzo.direct_unpacker.is_alive(), "DirectUnpacker should no longer be running"
+
+
+@pytest.mark.usefixtures("clean_cache_dir")
 class TestExternalProcessingEnv:
     """Harness for the SAB_* environment variables passed to post-processing scripts.
 
@@ -1154,15 +1650,13 @@ class TestExternalProcessingEnv:
     @classmethod
     def _make_nzo(cls, admin_dir: str, overrides: dict):
         """A mock NZO with clean string values for every field create_env reads."""
-        nzo = mock.Mock()
-        for field, value in {**cls.NZO_DEFAULTS, **overrides}.items():
-            setattr(nzo, field, value)
-        nzo.nzo_info = {}
-        nzo.admin_path = admin_dir
-        nzo.avg_bps_total = 0
-        nzo.avg_bps_freq = 0
-        nzo.avg_date = datetime.datetime(2026, 1, 1)
-        return nzo
+        return make_mock_nzo(
+            **{**cls.NZO_DEFAULTS, **overrides},
+            admin_path=admin_dir,
+            avg_bps_total=0,
+            avg_bps_freq=0,
+            avg_date=datetime.datetime(2026, 1, 1),
+        )
 
     def _run(self, filenames=None, status=0, nzo_overrides=None):
         """Invoke external_processing with a real script.

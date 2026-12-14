@@ -1,6 +1,7 @@
 # -*- mode: python -*-
 import os
 import sys
+from fnmatch import fnmatch
 
 from PyInstaller.building.api import EXE, COLLECT, PYZ
 from PyInstaller.building.build_main import Analysis
@@ -13,7 +14,7 @@ from builder.common import EXTRA_FILES, EXTRA_FOLDERS, RELEASE_VERSION, RELEASE_
 extra_pyinstaller_files = []
 
 # Add hidden imports
-extra_hiddenimports = ["Cheetah.DummyTransaction", "cheroot.ssl.builtin", "certifi"]
+extra_hiddenimports = ["Cheetah.DummyTransaction", "certifi"]
 extra_hiddenimports.extend(collect_submodules("apprise"))
 extra_hiddenimports.extend(collect_submodules("babelfish.converters"))
 extra_hiddenimports.extend(collect_submodules("guessit.data"))
@@ -22,7 +23,7 @@ extra_hiddenimports.extend(collect_submodules("guessit.data"))
 if sys.platform == "darwin":
     extra_hiddenimports.extend(["objc", "PyObjCTools"])
     # macOS folders
-    EXTRA_FOLDERS += ["macos/par2/", "macos/unrar/", "macos/7zip/"]
+    EXTRA_FOLDERS += ["macos/unrar/", "macos/7zip/"]
     # Add NZB-icon file
     extra_pyinstaller_files.append(("builder/macos/image/nzbfile.icns", "."))
     # Version information is set differently on macOS
@@ -41,7 +42,7 @@ else:
 
     # Windows
     extra_hiddenimports.extend(["win32timezone", "winrt.windows.foundation.collections"])
-    EXTRA_FOLDERS += ["win/par2/", "win/unrar/", "win/7zip/"]
+    EXTRA_FOLDERS += ["win/unrar/", "win/7zip/"]
     EXTRA_FILES += ["portable.cmd"]
 
     # Detailed instructions are in the PyInstaller documentation
@@ -100,9 +101,21 @@ pyi_analysis = Analysis(
     ["SABnzbd.py"],
     datas=extra_pyinstaller_files,
     hiddenimports=extra_hiddenimports,
-    excludes=["ujson", "FixTk", "tcl", "tk", "_tkinter", "tkinter", "Tkinter", "pydoc", "pydoc_data.topics"],
+    excludes=["FixTk", "tcl", "tk", "_tkinter", "tkinter", "Tkinter", "pydoc", "pydoc_data.topics"],
     module_collection_mode={"apprise.plugins": "py"},
+    optimize=1,
 )
+
+if sys.platform == "win32":
+    # Remove unwanted files from the bundle
+    # Patterns are matched against the destination path in the bundle (first item of each entry)
+    unwanted_files = ["Pythonwin/*", "api-ms-win*.dll", "ucrtbase.dll"]
+
+    def keep(entry):
+        return not any(fnmatch(entry[0], pattern) for pattern in unwanted_files)
+
+    pyi_analysis.binaries = list(filter(keep, pyi_analysis.binaries))
+    pyi_analysis.datas = list(filter(keep, pyi_analysis.datas))
 
 pyz = PYZ(pyi_analysis.pure)
 
@@ -128,9 +141,9 @@ exe = EXE(
     codesign_identity=codesign_identity,
 )
 
-coll = COLLECT(exe, pyi_analysis.binaries, pyi_analysis.datas, name="SABnzbd")
+exes = [exe]
 
-# We need to run again for the console-app
+# We need to run again for the console-app, both end up in the same folder
 if sys.platform == "win32":
     console_exe = EXE(
         pyz,
@@ -145,12 +158,9 @@ if sys.platform == "win32":
         version=version_info_console,
     )
 
-    console_coll = COLLECT(
-        console_exe,
-        pyi_analysis.binaries,
-        pyi_analysis.datas,
-        name="SABnzbd-console",
-    )
+    exes.append(console_exe)
+
+coll = COLLECT(*exes, pyi_analysis.binaries, pyi_analysis.datas, name="SABnzbd")
 
 # Build the APP on macOS
 if sys.platform == "darwin":

@@ -30,8 +30,8 @@ import datetime
 import zipfile
 import tempfile
 
-import cherrypy._cpreqbody
-from typing import Optional
+from typing import Optional, Any
+from starlette.datastructures import UploadFile
 
 import sabnzbd
 from sabnzbd.nzb import (
@@ -44,7 +44,7 @@ from sabnzbd.nzb import (
     NzbFile,
     SkippedNzbFile,
 )
-from sabnzbd.encoding import utob, correct_cherrypy_encoding
+from sabnzbd.encoding import utob
 from sabnzbd.filesystem import (
     get_filename,
     get_ext,
@@ -58,14 +58,14 @@ import rarfile
 
 
 def add_nzbfile(
-    nzbfile: str | cherrypy._cpreqbody.Part,
+    nzbfile: str | UploadFile,
     pp: Optional[int | str] = None,
     script: Optional[str] = None,
     cat: Optional[str] = None,
     catdir: Optional[str] = None,
     priority: Optional[int | str] = DEFAULT_PRIORITY,
     nzbname: Optional[str] = None,
-    nzo_info=None,
+    nzo_info: Optional[dict[str, Any]] = None,
     url: Optional[str] = None,
     keep: Optional[bool] = None,
     reuse: Optional[str] = None,
@@ -82,7 +82,7 @@ def add_nzbfile(
     if isinstance(nzbfile, str):
         # File coming from queue repair or local file-path
         path = nzbfile
-        filename = os.path.basename(path)
+        filename = get_filename(path)
         keep_default = True
         if not sabnzbd.WINDOWS:
             # If windows client sends file to Unix server backslashes may
@@ -91,13 +91,11 @@ def add_nzbfile(
         logging.info("Attempting to add %s [%s]", filename, path)
     else:
         # File from file-upload object
-        # CherryPy mangles unicode-filenames: https://github.com/cherrypy/cherrypy/issues/1766
-        filename = correct_cherrypy_encoding(nzbfile.filename)
+        filename = nzbfile.filename
         logging.info("Attempting to add %s", filename)
         keep_default = False
         try:
-            # We have to create a copy, because we can't re-use the CherryPy temp-file
-            # Just to be sure we add the extension to detect file type later on
+            # We have to create a temp file copy; just to be sure we add the extension to detect file type later on
             nzb_temp_file, path = tempfile.mkstemp(suffix=get_ext(filename))
             os.write(nzb_temp_file, nzbfile.file.read())
             os.close(nzb_temp_file)
@@ -172,6 +170,7 @@ def process_nzb_archive_file(
     Accepts archive files with ONLY nzb/nfo/folder files in it.
     """
     nzo_ids = []
+    added_nzos: list[NzbObject] = []
     if catdir is None:
         catdir = cat
     filename, cat = name_to_cat(filename, catdir)
@@ -249,7 +248,12 @@ def process_nzb_archive_file(
                     if nzo:
                         # We can only use existing nzo_id once
                         nzo_id = None
-                        nzo_ids.append(sabnzbd.NzbQueue.add(nzo))
+                        added_nzos.append(nzo)
+                        nzo_ids.append(sabnzbd.NzbQueue.add(nzo, save=False))
+
+        # One queue-admin save for the whole archive
+        if added_nzos:
+            sabnzbd.NzbQueue.save(added_nzos)
 
         # Close the pointer to the compressed file
         zf.close()

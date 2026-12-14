@@ -20,9 +20,11 @@ sabnzbd.nzb.file - NzbFile class for representing files in NZB downloads
 """
 
 import datetime
+import itertools
 import logging
 import os
 import threading
+from operator import attrgetter
 from typing import Optional, Any
 
 import sabctools
@@ -30,7 +32,6 @@ from sabnzbd.nzb.article import TryList, Article
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import (
     sanitize_filename,
-    get_filename,
     remove_file,
     get_new_id,
     save_data,
@@ -68,7 +69,9 @@ NzbFileSaver = (
     "import_finished",
     "crc32",
     "assembled",
+    "direct_written",
     "md5of16k",
+    "file_size",
 )
 
 
@@ -76,13 +79,14 @@ class NzbFile(TryList):
     """Representation of one file consisting of multiple articles"""
 
     # Pre-define attributes to save memory
-    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index")
+    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated")
 
     def __init__(self, date, subject, raw_article_db, file_bytes, nzo):
         """Setup object"""
         super().__init__()
         self.lock: threading.RLock = threading.RLock()
         self.file_lock: threading.RLock = threading.RLock()
+        self.preallocated: bool = False
 
         self.date: datetime.datetime = date
         self.type: Optional[str] = None
@@ -109,7 +113,10 @@ class NzbFile(TryList):
 
         self.crc32: Optional[int] = None
         self.assembled: bool = False
+        # Cleared once an article is packed at a running offset
+        self.direct_written: bool = True
         self.md5of16k: Optional[bytes] = None
+        self.file_size: Optional[int] = None
         self.assembler_next_index: int = 0
 
         # Add first article to decodetable, this way we can check
@@ -182,7 +189,11 @@ class NzbFile(TryList):
             else:
                 article.failed = True
         # Only on fully loaded files we can know if it's really done
-        return self.import_finished and not self.articles
+        if self.import_finished and not self.articles:
+            # Popping never shrinks a dict, clear it to release its table
+            self.articles.clear()
+            return True
+        return False
 
     def set_par2(self, setname, vol, blocks):
         """Designate this file as a par2 file"""
@@ -190,6 +201,56 @@ class NzbFile(TryList):
         self.setname = setname
         self.vol = vol
         self.blocks = int_conv(blocks)
+
+    def apply_par2_file_size(self, old_filename: Optional[str] = None):
+        """Take the size of the file from par2 rather than yEnc, when a set describes it,
+        and drop a par2 size that only described the old filename"""
+        if self.assembled:
+            return
+        with self.file_lock:
+            if self.assembled:
+                return
+            par2_size = self.nzo.par2_file_size(self.filename)
+            if par2_size or (old_filename and self.nzo.par2_file_size(old_filename)):
+                if self.file_size != par2_size:
+                    self.file_size = par2_size
+                    self.preallocated = False
+
+    @synchronized()
+    def lost_blocks(self, blocksize: int, blockcount: int, filesize: int) -> int:
+        """Par2 blocks the failed articles of a file still downloading may have destroyed.
+
+        Each article lies at its index times the part size when every article that arrived lies
+        there and the part count fits the file, otherwise each run of failed articles is sized from
+        its yEnc-encoded bytes, a little over the data it held, as the most blocks it could touch.
+        """
+        last = len(self.decodetable) - 1
+        part_size = 0
+        in_place = self.import_finished
+        failed_indexes = []
+        for index, article in enumerate(self.decodetable):
+            if article.failed:
+                failed_indexes.append(index)
+            elif in_place and (begin := article.data_begin) is not None and article.data_size:
+                if not part_size:
+                    part_size = article.data_size
+                in_place = begin == index * part_size and (
+                    article.data_size == part_size or (index == last and begin + article.data_size == filesize)
+                )
+
+        if in_place and part_size and -(-filesize // part_size) == len(self.decodetable):
+            lost = set()
+            for index in failed_indexes:
+                start = index * part_size
+                end = min(start + part_size, filesize)
+                lost.update(range(start // blocksize, (end - 1) // blocksize + 1))
+            return len(lost)
+
+        lost = 0
+        for failed, run in itertools.groupby(self.decodetable, key=attrgetter("failed")):
+            if failed:
+                lost += -(-sum(article.bytes for article in run) // blocksize) + 1
+        return min(lost, blockcount)
 
     @synchronized()
     def finalize_crc32(self) -> None:
@@ -243,9 +304,9 @@ class NzbFile(TryList):
             with self.nzo.lock:
                 if not self.filepath:
                     self.nzo.verify_nzf_filename(self)
-                    filename = sanitize_filename(self.filename)
-                    self.filepath = self.nzo.get_unique_filepath(filename)
-                    self.filename = get_filename(self.filepath)
+                    # Par2 can name a file inside a sub-directory of the job, write it there
+                    filename = sanitize_filename(self.filename, allow_subdirs=True)
+                    self.filename, self.filepath = self.nzo.get_unique_filepath(filename)
         return self.filepath
 
     @property
@@ -280,6 +341,9 @@ class NzbFile(TryList):
         offset = 0
         for article in self.decodetable[: self.assembler_next_index]:
             if not article.on_disk:
+                # A failed article was never written, so it takes no room
+                if article.failed:
+                    continue
                 break
             if article.data_size:
                 offset = article.data_begin + article.decoded_size
@@ -369,10 +433,12 @@ class NzbFile(TryList):
         self.lock = threading.RLock()
         self.file_lock = threading.RLock()
         self.assembler_next_index = 0
+        self.preallocated = False
         if isinstance(self.articles, list):
             # Converted from list to dict
             self.articles = {x: x for x in self.articles}
-        for article in self.articles:
+        # Also the finished articles, which are no longer in self.articles
+        for article in self.decodetable:
             article.lock = self.lock
         super().__setstate__(dict_.get("try_list", []))
 

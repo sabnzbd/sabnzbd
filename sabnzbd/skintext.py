@@ -110,6 +110,7 @@ SKIN_TEXT = {
     "or": TT("or"),
     "host": TT("Host"),
     "cancel": TT("Cancel"),
+    "close": TT("Close"),
     "login": TT("Log in"),
     "logout": TT("Log out"),
     "rememberme": TT("Remember me"),
@@ -142,6 +143,7 @@ SKIN_TEXT = {
     "cmenu-sorting": TT("Sorting"),  #: Main menu item
     "cmenu-special": TT("Special"),  #: Main menu item
     "cmenu-search": TT("Search"),  #: Main menu item
+    "cmenu-nzbsearch": TT("Indexers"),  #: Config menu item for the newznab indexer search
     # Main page
     "shutdownOK?": TT("Are you sure you want to shutdown SABnzbd?"),
     "link-pause": TT("Pause"),  #: Pause downloading
@@ -247,7 +249,6 @@ SKIN_TEXT = {
     "explain-Restart": TT(
         "This will restart SABnzbd.<br />Use it when you think the program has a stability problem.<br />Downloading will be paused before the restart and resume afterwards."
     ),
-    "explain-needNewLogin": TT("<br />If authentication is enabled, you will need to login again."),
     "button-advanced": TT("Advanced"),
     "button-restart": TT("Restart"),
     "explain-orphans": TT(
@@ -257,9 +258,8 @@ SKIN_TEXT = {
         'The "Repair" button will restart SABnzbd and do a complete<br />reconstruction of the queue content, preserving already downloaded files.<br />This will modify the queue order.'
     ),
     "confirmWithoutSavingPrompt": TT("Changes have not been saved, and will be lost."),
-    "explain-sessionExpire": TT("When your IP address changes or SABnzbd is restarted the session will expire."),
+    "explain-sessionExpire": TT("Stay logged in on this browser instead of being signed out when you close it."),
     "opt-enable_7zip": TT("Enable 7zip"),
-    "explain-getpar2turbo": TT("Speed up repairs by installing par2cmdline-turbo, it is available for many platforms."),
     "version": TT("Version"),
     "uptime": TT("Uptime"),
     "backup": TT("Backup"),  #: Indicates that server is Backup server in Status page
@@ -272,8 +272,7 @@ SKIN_TEXT = {
     "explain-host": TT("Host SABnzbd should listen on."),
     "opt-port": TT("SABnzbd Port"),
     "explain-port": TT("Port SABnzbd should listen on."),
-    "opt-web_dir": TT("Web Interface Theme"),
-    "explain-web_dir": TT("Choose a theme."),
+    "opt-web_color": TT("Web Interface Theme"),
     "opt-web_username": TT("SABnzbd Username"),
     "explain-web_username": TT("Optional authentication username."),
     "opt-web_password": TT("SABnzbd Password"),
@@ -299,6 +298,18 @@ SKIN_TEXT = {
     "tuning": TT("Tuning"),
     "opt-rss_rate": TT("RSS Checking Interval"),
     "explain-rss_rate": TT("Checking interval (in minutes, at least 15). Not active when you use the Scheduler!"),
+    "explain-nzbsearch": TT(
+        "SABnzbd can search one or more Indexers to find relevant NZBs. An indexer is a website that indexes Usenet content in order to help you find NZBs. "
+        "To use the Indexer Search within SABnzbd to find relevant NZBs, you will need to sign up for an account at one or more indexers. "
+        "An indexer account is separate from a Usenet provider account, which is required to download. "
+        "Every enabled indexer is searched simultaneously and the results are combined. "
+    ),
+    "srch-enable": TT("Enable Indexer Search"),
+    "srch-host": TT("Indexer URL"),
+    "srch-apikey": TT("API Key"),
+    "srch-testing": TT("Testing indexer..."),
+    "srch-testFailed": TT("Test failed"),
+    "button-test": TT("Test"),  #: Button to test an indexer connection
     "opt-bandwidth_max": TT("Maximum line speed"),
     "opt-bandwidth_perc": TT("Percentage of line speed"),
     "explain-bandwidth_perc": TT("Which percentage of the linespeed should SABnzbd use, e.g. 50"),
@@ -311,6 +322,9 @@ SKIN_TEXT = {
         "Create a backup of the configuration file and databases in the Backup Folder.<br>"
         "If the Backup Folder is not set, the backup will be created in the Completed Download Folder.<br>"
         "Recurring backups can be configured on the Scheduling page."
+    ),
+    "explain-restore_backup_limits": TT(
+        "Some security related settings will not be restored, in order to prevent abuse."
     ),
     "opt-cleanup_list": TT("Cleanup List"),
     "explain-cleanup_list": TT(
@@ -383,8 +397,6 @@ SKIN_TEXT = {
     "explain-dirscan_speed": TT("Number of seconds between scans for .nzb files."),
     "opt-script_dir": TT("Scripts Folder"),
     "explain-script_dir": TT("Folder containing user scripts."),
-    "opt-email_dir": TT("Email Templates Folder"),
-    "explain-email_dir": TT("Folder containing user-defined email templates."),
     "opt-password_file": TT("Password file"),
     "explain-password_file": TT("File containing all passwords to be tried on encrypted RAR files."),
     "systemFolders": TT("System Folders"),
@@ -457,10 +469,10 @@ SKIN_TEXT = {
     "explain-pre_script": TT("Used before an NZB enters the queue."),
     "opt-end_queue_script": TT("On queue finish script"),
     "explain-end_queue_script": TT("Executed after the queue finishes downloading."),
-    "opt-par_option": TT("Extra PAR2 Parameters"),
     "opt-nice": TT("Nice Parameters"),
     "opt-ionice": TT("IONice Parameters"),
     "opt-win_process_prio": TT("External process priority"),
+    "explain-process_priority": TT("Applies to external programs (unrar, 7zip and scripts)."),  #: Config->Switches
     "win_process_prio-high": TT("High"),
     "win_process_prio-normal": TT("Normal"),
     "win_process_prio-low": TT("Low"),
@@ -518,7 +530,7 @@ SKIN_TEXT = {
     "swtag-naming": TT("Naming"),
     "swtag-quota": TT("Quota"),
     "opt-quota_size": TT("Size"),  #: Size of the download quota
-    "explain-quota_size": TT("How much can be downloaded this month (K/M/G)"),
+    "explain-quota_size": TT("How much can be downloaded this Quota period (K/M/G)"),
     "opt-quota_day": TT("Reset day"),  #: Reset day of the download quota
     "explain-quota_day": TT(
         "On which day of the month or week (1=Monday) does your ISP reset the quota? (Optionally with hh:mm)"
@@ -607,18 +619,32 @@ SKIN_TEXT = {
     "sch-restart": TT("Restart"),  #:Config->Scheduling
     "sch-create_backup": TT("Create backup"),  #:Config->Scheduling
     # Config->RSS
-    "explain-RSS": TT(
-        'The checkbox next to the feed name should be ticked for the feed to be enabled and be automatically checked for new items.<br />When a feed is added, it will only pick up new items and not anything already in the RSS feed unless you press "Force Download".'
+    "rss-noFeeds": TT(
+        "No feeds yet. Add a feed and SABnzbd will automatically download new items that match its filters."
+    ),
+    "explain-rss-enable": TT("Automatically check this feed for new items."),
+    "explain-rss-urls": TT("Add more URLs to combine several feeds into one."),
+    "explain-rss-newFeed": TT(
+        'Only items that appear after adding the feed are downloaded. Use "Force Download" to also get the items already in the feed.'
     ),
     "feed": TT("Feed"),  #: Config->RSS, tab header
-    "addMultipleFeeds": TT("Seperate multiple URLs by a comma"),  #: Config->RSS, placeholder (cannot be too long)
+    "button-addFeed": TT("Add Feed"),  #: Config->RSS button
+    "button-delFeed": TT("Remove Feed"),  #: Config->RSS button
+    "rss-filters": TT("Filters"),  #: Config->RSS button to open the filters of a feed
+    "rss-addUrl": TT("Add URL"),  #: Config->RSS, button to add another feed URL
+    "rss-removeUrl": TT("Remove URL"),  #: Config->RSS, tooltip of button to remove a feed URL
     "button-preFeed": TT("Read Feed"),  #: Config->RSS button
     "button-forceFeed": TT("Force Download"),  #: Config->RSS button
-    "rss-edit": TT("Edit"),  #: Config->RSS edit button
+    "rss-edit": TT("Edit Feed"),  #: Config->RSS edit button
+    "rss-incorrectFilter": TT("Incorrect filter"),  #: Config->RSS shown for a filter that cannot be used
     "rss-nextscan": TT("Next scan at"),  #: Config->RSS when will be the next RSS scan
     "rss-order": TT("Order"),  #: Config->RSS table column header
     "rss-type": TT("Type"),  #: Config->RSS table column header
     "rss-filter": TT("Filter"),  #: Config->RSS table column header
+    "rss-fetchDuplicates": TT("Fetch duplicates"),  #: Config->RSS feed option
+    "explain-rss-fetchDuplicates": TT(
+        "Fetch the NZB before checking for duplicates. Use for feeds that only remove items once they are fetched."
+    ),
     "rss-accept": TT("Accept"),  #: Config->RSS filter-type selection menu
     "rss-reject": TT("Reject"),  #: Config->RSS filter-type selection menu
     "rss-must": TT("Requires"),  #: Config->RSS filter-type selection menu
@@ -637,6 +663,9 @@ SKIN_TEXT = {
     # Config->Notifications
     "defaultNotifiesAll": TT(
         "If only the <em>Default</em> category is selected, notifications are enabled for jobs in all categories."
+    ),
+    "explain-email_dir": TT(
+        "User-defined email template folder can be set in your configuration file using <code>email_dir</code>."
     ),
     "opt-email_endjob": TT("Email Notification On Job Completion"),
     "email-never": TT("Never"),  #: When to send email
@@ -712,7 +741,8 @@ SKIN_TEXT = {
     "opt-nscript_script": TT("Script"),  #: Notification Script settings
     "opt-nscript_parameters": TT("Parameters"),  #: Notification Script settings
     "explain-nscript_enable": TT("Executes a custom script"),  #: Notification Scriptsettings
-    "explain-nscript_script": TT("Which script should we execute for notification?"),  #: Notification Scriptsettings
+    "explain-nscript_script": TT("Which script should we execute for notification?"),  #: Notification Script settings
+    "explain-nscript_parameters": TT("Optional"),  #: Notification Script settings
     # Config->Cat
     "explain-catTags": TT(
         'Indexers can supply a category inside the NZB which SABnzbd will try to match to the categories defined below. Additionally, you can add terms to "Indexer Categories / Groups" to match more categories. Use commas to separate terms. Wildcards in the terms are supported. <br>More information can be found on the Wiki.'
@@ -722,6 +752,9 @@ SKIN_TEXT = {
     "catFolderPath": TT("Folder/Path"),
     "catTags": TT("Indexer Categories / Groups"),
     # Config->Sorting
+    "sort-example": TT("Example"),  #: Config->Sorting, label of an example in the help
+    "sort-resolution": TT("Resolution"),  #: Config->Sorting, label of the resolution in the sorting examples
+    "sort-validProperties": TT("Valid properties"),  #: Config->Sorting, label of the list of valid properties
     "sort-legenda": TT("Pattern Key"),
     "button-clear": TT("Clear"),
     "movieSort": TT("Movie Sorting"),
@@ -825,6 +858,19 @@ SKIN_TEXT = {
     "Glitter-searchExplain": TT(
         "Search by name, or refine with filters <code>cat:</code>, <code>status:</code> and <code>priority:</code> (Queue). For example: <code>my show cat:tv</code>"
     ),  #: Explains the queue/history search box, shown as a tooltip
+    "Glitter-nzbsearchTitle": TT("Search indexers"),
+    "Glitter-nzbsearchSearching": TT("Searching"),
+    "Glitter-nzbsearchManageIndexers": TT("Manage indexers"),
+    "Glitter-nzbsearchNoIndexers": TT(
+        "To search for NZBs, configure an indexer on the Config - Indexers page. "
+        "To use the Indexer Search within SABnzbd to find relevant NZBs, you will need to sign up for an account at one or more indexers. "
+        "An indexer account is separate from a Usenet provider account, which is required to download."
+    ),
+    "Glitter-nzbsearchPassword": TT("Password protected"),
+    "Glitter-nzbsearchAllCategories": TT("All categories"),
+    "Glitter-nzbsearchResultsLimited": TT(
+        "%s results available, only the 100 latest results for each indexer are shown."
+    ),
     "Glitter-multiOperations": TT("Multi-Operations"),
     "Glitter-multiSelect": TT("Hold shift key to select a range"),
     "Glitter-selectJob": TT("Select job"),
@@ -850,6 +896,9 @@ SKIN_TEXT = {
     "Glitter-dateFormat": TT("Date format"),
     "Glitter-showExtraQueueColumn": TT("Extra queue columns"),
     "Glitter-showExtraHistoryColumn": TT("Extra history columns"),
+    "Glitter-progress": TT("Progress"),
+    "Glitter-actions": TT("Actions"),
+    "Glitter-result": TT("Result"),
     "Glitter-page": TT("page"),
     "Glitter-loading": TT("Loading"),
     "Glitter-articles": TT("articles"),
@@ -858,6 +907,15 @@ SKIN_TEXT = {
     "Glitter-showActiveConnections": TT("Show active connections"),
     "Glitter-unblockServer": TT("Unblock"),
     "Glitter-orphanedJobs": TT("Orphaned jobs"),
+    "Glitter-activeSessions": TT("Active sessions"),  #: Hamburger-menu item and modal title
+    "Glitter-sessionSignedIn": TT("Signed in"),  #: Column: when the session was created
+    "Glitter-sessionLastSeen": TT("Last seen"),  #: Column: when the session was last used
+    "Glitter-sessionExpires": TT("Expires"),  #: Column: when the session expires
+    "Glitter-sessionIP": TT("IP address"),  #: Column: where the session is used from
+    "Glitter-sessionDevice": TT("Device"),  #: Column: the browser/user-agent of the session
+    "Glitter-sessionRevoke": TT("Revoke"),  #: Accessible name for the icon-only revoke button
+    "Glitter-sessionRevokeAll": TT("Revoke all sessions"),  #: Button: sign out every session
+    "Glitter-sessionRevokeAllConfirm": TT("This signs out every device, including this one."),
     "Glitter-backToQueue": TT("Send back to queue"),
     "Glitter-purgeOrphaned": TT("Delete All"),
     "Glitter-retryAllOrphaned": TT("Retry all"),
@@ -866,8 +924,8 @@ SKIN_TEXT = {
     ),
     "Glitter-deleteJobAndFolders": TT("Remove NZB & Delete Files"),
     "Glitter-addFromURL": TT("Fetch NZB from URL"),
-    "Glitter-addFromFile": TT("Upload NZB"),
     "Glitter-chooseFile": TT("Browse"),
+    "Glitter-dropFiles": TT("Drop NZB files here or click to browse"),
     "Glitter-addnzbFilename": TT("Optionally specify a filename"),
     "Glitter-submit": TT("Submit"),
     "Glitter-removeSelected": TT("Remove all selected files"),

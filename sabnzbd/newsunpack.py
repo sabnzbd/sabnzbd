@@ -31,11 +31,13 @@ import io
 import shutil
 import functools
 import rarfile
+import sabctools
 from typing import BinaryIO, Optional, Any
 from contextlib import suppress
 
 import sabnzbd
-from sabnzbd.encoding import correct_unknown_encoding, ubtou
+import sabnzbd.par2repair as par2repair
+from sabnzbd.encoding import correct_unknown_encoding, ubtou, unicode_nfc_normalize
 from sabnzbd.misc import (
     format_time_string,
     find_on_path,
@@ -46,13 +48,11 @@ from sabnzbd.misc import (
     run_command,
     build_and_run_command,
     format_time_left,
-    is_none,
     SABRarFile,
 )
 from sabnzbd.filesystem import (
     make_script_path,
     real_path,
-    globber,
     globber_full,
     renamer,
     clip_path,
@@ -64,6 +64,7 @@ from sabnzbd.filesystem import (
     TS_RE,
     build_filelists,
     get_filename,
+    get_filepath,
     SEVENMULTI_RE,
     is_size,
     get_basename,
@@ -72,7 +73,7 @@ from sabnzbd.filesystem import (
     get_unique_filename,
     points_outside,
 )
-from sabnzbd.nzb import NzbObject
+from sabnzbd.nzb import NzbObject, NzbFile
 import sabnzbd.cfg as cfg
 from sabnzbd.constants import Status
 
@@ -81,20 +82,14 @@ RAR_V3_RE = re.compile(r"\.(?P<ext>part\d*)$", re.I)
 RAR_EXTRACTFROM_RE = re.compile(r"^Extracting\sfrom\s(.+)")
 RAR_EXTRACTED_RE = re.compile(r"^(Extracting|Creating|...)\s+(.*?)\s+OK\s*$")
 SEVENZIP_PATH_RE = re.compile("^Path = (.+)")
-PAR2_TARGET_RE = re.compile(r'^(?:File|Target): "(.+)" -')
-PAR2_BLOCK_FOUND_RE = re.compile(r'File: "([^"]+)" - found \d+ of \d+ data blocks from "([^"]+)"')
-PAR2_IS_MATCH_FOR_RE = re.compile(r'File: "([^"]+)" - is a match for "([^"]+)"')
-PAR2_FILENAME_RE = re.compile(r'"([^"]+)"')
 
 # Constants
 SEVENZIP_ID = b"7z\xbc\xaf'\x1c"
-PAR2_COMMAND = None
 RAR_COMMAND = None
 NICE_COMMAND = None
 SEVENZIP_COMMAND = None
 IONICE_COMMAND = None
 RAR_PROBLEM = False
-PAR2_TURBO = True
 RAR_VERSION = 0
 SEVENZIP_VERSION = ""
 
@@ -111,30 +106,19 @@ def find_programs(curdir: str):
 
     if sabnzbd.MACOS:
         if sabnzbd.MACOSARM64:
-            # ARM64 version of unrar
+            # ARM64 versions
             sabnzbd.newsunpack.RAR_COMMAND = check(curdir, "macos/unrar/arm64/unrar")
+            sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "macos/7zip/arm64/7zz")
         else:
-            # Regular x64 version
+            # Regular x64 versions
             sabnzbd.newsunpack.RAR_COMMAND = check(curdir, "macos/unrar/unrar")
-
-        # The par2 and 7zip binary are universal2
-        sabnzbd.newsunpack.PAR2_COMMAND = check(curdir, "macos/par2/par2")
-        sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "macos/7zip/7zz")
+            sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "macos/7zip/7zz")
 
     if sabnzbd.WINDOWS:
-        if sabnzbd.WINDOWSARM64:
-            # ARM64 version of par2
-            sabnzbd.newsunpack.PAR2_COMMAND = check(curdir, "win/par2/arm64/par2.exe")
-        else:
-            # Regular x64 version
-            sabnzbd.newsunpack.PAR2_COMMAND = check(curdir, "win/par2/par2.exe")
-
         # UnRAR has no arm64 version, so we skip it also for 7zip
         sabnzbd.newsunpack.RAR_COMMAND = check(curdir, "win/unrar/UnRAR.exe")
         sabnzbd.newsunpack.SEVENZIP_COMMAND = check(curdir, "win/7zip/7za.exe")
     else:
-        if not sabnzbd.newsunpack.PAR2_COMMAND:
-            sabnzbd.newsunpack.PAR2_COMMAND = find_on_path("par2")
         if not sabnzbd.newsunpack.RAR_COMMAND:
             sabnzbd.newsunpack.RAR_COMMAND = find_on_path(
                 (
@@ -176,9 +160,6 @@ def find_programs(curdir: str):
         # Run check on 7zip
         sabnzbd.newsunpack.SEVENZIP_VERSION = sevenzip_check(sabnzbd.newsunpack.SEVENZIP_COMMAND)
 
-        # Run check on par2-multicore
-        sabnzbd.newsunpack.PAR2_TURBO = par2_turbo_check(sabnzbd.newsunpack.PAR2_COMMAND)
-
     # Set the path for rarfile
     rarfile.UNRAR_TOOL = sabnzbd.newsunpack.RAR_COMMAND
 
@@ -215,26 +196,13 @@ def external_processing(
 ) -> tuple[str, int]:
     """Run a user postproc script, return console output and exit value"""
     complete_dir = clip_path(complete_dir)
-    failure_url = nzo.nzo_info.get("failure", "")
-    # Items can be bool or null, causing POpen to fail
-    command = [
-        str(extern_proc),
-        str(complete_dir),
-        str(nzo.filename),
-        str(nzo.final_name),
-        "",
-        str(nzo.cat),
-        str(nzo.group),
-        str(status),
-        str(failure_url),
-    ]
 
     # Add path to original NZB
     nzb_paths = globber_full(nzo.admin_path, "*.gz")
 
     # Fields not in the NZO directly
     extra_env_fields = {
-        "failure_url": failure_url,
+        "failure_url": nzo.nzo_info.get("failure", ""),
         "complete_dir": complete_dir,
         "pp_status": status,
         "download_time": nzo.nzo_info.get("download_time", ""),
@@ -249,7 +217,7 @@ def external_processing(
         extra_env_fields["pythonunbuffered"] = True
 
     try:
-        p = build_and_run_command(command, env=create_env(nzo, extra_env_fields))
+        p = build_and_run_command([extern_proc], env=create_env(nzo, extra_env_fields))
         sabnzbd.PostProcessor.external_process = p
 
         # Follow the output, so we can abort it
@@ -272,6 +240,53 @@ def external_processing(
     return output, ret
 
 
+def rename_deobfuscated_nzf(nzo: NzbObject, nzf: NzbFile, new_filename: str):
+    """Apply a de-obfuscation rename to the bookkeeping that was derived from the old name.
+    The rar set and volume number are re-derived, a running DirectUnpacker matches on those
+    to find the next volume. A set it already completed is keyed by the old name too, so
+    re-key it or rar_unpack() no longer recognizes it as done and extracts it a second time.
+    """
+    old_setname = nzf.setname
+    nzf.filename = new_filename
+    nzf.setname, nzf.vol = sabnzbd.directunpacker.analyze_rar_filename(new_filename)
+
+    if nzo.direct_unpacker and nzf.setname and nzf.setname != old_setname:
+        if success_set := nzo.direct_unpacker.success_sets.pop(old_setname, None):
+            logging.debug("DirectUnpack set %s was renamed to %s", old_setname, nzf.setname)
+            nzo.direct_unpacker.success_sets[nzf.setname] = success_set
+
+
+def wait_for_direct_unpacker(nzo: NzbObject):
+    """Wait for the DirectUnpacker of this job to finish, aborting it if it seems stuck.
+    It reads the volumes straight from the download folder, so it has to be done before
+    post-processing starts renaming, moving or removing any of the job's files.
+    """
+    if not nzo.direct_unpacker or not nzo.direct_unpacker.is_alive():
+        return
+
+    wait_count = 0
+    last_stats = nzo.direct_unpacker.get_formatted_stats()
+    while nzo.direct_unpacker.is_alive():
+        logging.debug("DirectUnpacker still alive for %s: %s", nzo.final_name, last_stats)
+
+        # Bump the file-lock in case it's stuck
+        with nzo.direct_unpacker.next_file_lock:
+            nzo.direct_unpacker.next_file_lock.notify()
+
+        # Returns as soon as it is done
+        nzo.direct_unpacker.join(timeout=2)
+
+        # Did something change? Might be stuck
+        if last_stats == nzo.direct_unpacker.get_formatted_stats():
+            wait_count += 1
+            if wait_count > 60:
+                # We abort after 2 minutes of no changes
+                nzo.direct_unpacker.abort()
+        else:
+            wait_count = 0
+        last_stats = nzo.direct_unpacker.get_formatted_stats()
+
+
 def unpacker(
     nzo: NzbObject,
     workdir_complete: str,
@@ -292,11 +307,15 @@ def unpacker(
     depth += 1
 
     if depth == 1:
+        # Never unpack while the DirectUnpacker is still working on the same files.
+        # Also makes sure we pick up whatever it left behind in the download folder.
+        wait_for_direct_unpacker(nzo)
+
         # First time, ignore anything in workdir_complete
-        xjoinables, xrars, xsevens, xts, xtars = build_filelists(nzo.download_path)
+        xjoinables, xrars, xsevens, xts, xtars = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
     else:
         xjoinables, xrars, xsevens, xts, xtars = build_filelists(
-            nzo.download_path, workdir_complete, check_both=nzo.delete
+            nzo.download_path, workdir_complete, check_both=nzo.delete, extra_dirs=nzo.sub_directories()
         )
 
     force_rerun = False
@@ -367,7 +386,12 @@ def unpacker(
 
     # Double-check that we didn't miss any files in workdir
     # But only if dele=True, otherwise of course there will be files left
-    if rerun and nzo.delete and depth == 1 and any(build_filelists(nzo.download_path)):
+    if (
+        rerun
+        and nzo.delete
+        and depth == 1
+        and any(build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories()))
+    ):
         force_rerun = True
         # Clear lists to force re-scan of files
         xjoinables, xrars, xsevens, xts, xtars = ([], [], [], [], [])
@@ -554,38 +578,26 @@ def rar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, rars: li
         if workdir_complete and rarpath.startswith(nzo.download_path):
             extraction_path = workdir_complete
         else:
-            extraction_path = os.path.split(rarpath)[0]
+            extraction_path = get_filepath(rarpath)
 
         # Is the direct-unpacker still running? We wait for it
-        if nzo.direct_unpacker:
-            wait_count = 0
-            last_stats = nzo.direct_unpacker.get_formatted_stats()
-            while nzo.direct_unpacker.is_alive():
-                logging.debug("DirectUnpacker still alive for %s: %s", nzo.final_name, last_stats)
-
-                # Bump the file-lock in case it's stuck
-                with nzo.direct_unpacker.next_file_lock:
-                    nzo.direct_unpacker.next_file_lock.notify()
-
-                # Returns as soon as it is done
-                nzo.direct_unpacker.join(timeout=2)
-
-                # Did something change? Might be stuck
-                if last_stats == nzo.direct_unpacker.get_formatted_stats():
-                    wait_count += 1
-                    if wait_count > 60:
-                        # We abort after 2 minutes of no changes
-                        nzo.direct_unpacker.abort()
-                else:
-                    wait_count = 0
-                last_stats = nzo.direct_unpacker.get_formatted_stats()
+        wait_for_direct_unpacker(nzo)
 
         # Did we already direct-unpack it? Not when recursive-unpacking
-        if nzo.direct_unpacker and rar_set in nzo.direct_unpacker.success_sets:
+        direct_unpack_set = None
+        if nzo.direct_unpacker:
+            nfc_rar_set = unicode_nfc_normalize(rar_set)
+            direct_unpack_set = next(
+                (name for name in nzo.direct_unpacker.success_sets if unicode_nfc_normalize(name) == nfc_rar_set),
+                None,
+            )
+        if direct_unpack_set is not None:
             logging.info("Set %s completed by DirectUnpack", rar_set)
             fail = 0
             success = True
-            rars, newfiles = nzo.direct_unpacker.success_sets.pop(rar_set)
+            _volumes, newfiles = nzo.direct_unpacker.success_sets.pop(direct_unpack_set)
+            # The volumes it listed can have been renamed since, so clean up what is there now
+            rars = rar_sets[rar_set]
         else:
             logging.info("Extracting rarfile %s (belonging to %s) to %s", rarpath, rar_set, extraction_path)
             try:
@@ -798,7 +810,7 @@ def rar_extract_core(
                 logging.debug("unrar recovery result: %s" % line)
 
             elif line.startswith("Cannot find volume") and not inrecovery:
-                filename = os.path.basename(line[19:])
+                filename = get_filename(line[19:])
                 msg = T("Unpacking failed, unable to find %s") % filename
                 nzo.fail_msg = msg
                 nzo.set_unpack_info("Unpack", msg, setname)
@@ -891,7 +903,7 @@ def rar_extract_core(
                 # In case of flat-unpack, UnRar still prints the whole path (?!)
                 unpacked_file = m.group(2)
                 if cfg.flat_unpack():
-                    unpacked_file = os.path.basename(unpacked_file)
+                    unpacked_file = get_filename(unpacked_file)
                 extracted.append(real_path(extraction_path, unpacked_file))
         elif line.endswith("[R]etry, [A]bort "):
             fail = 1
@@ -905,7 +917,12 @@ def rar_extract_core(
             if requires_kill:
                 p.kill()
             else:
-                p.wait()
+                p.terminate()
+            try:
+                p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
             logging.debug("UNRAR output: \n%s", "\n".join(lines))
             return fail, [], []
 
@@ -957,7 +974,7 @@ def unseven(nzo: NzbObject, workdir_complete: str, one_folder: bool, sevens: lis
         if workdir_complete and seven_path.startswith(nzo.download_path):
             extraction_path = workdir_complete
         else:
-            extraction_path = os.path.split(seven_path)[0]
+            extraction_path = get_filepath(seven_path)
 
         res, new_files_set = seven_extract(nzo, seven_path, seven_set, extraction_path, one_folder)
         if res:
@@ -1087,7 +1104,7 @@ def tar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, tars: li
             if workdir_complete and tar_path.startswith(nzo.download_path):
                 extraction_path = workdir_complete
             else:
-                extraction_path = os.path.split(tar_path)[0]
+                extraction_path = get_filepath(tar_path)
 
             res, new_files_set = tar_extract(nzo, tar_path, extraction_path, one_folder)
             if res:
@@ -1121,7 +1138,7 @@ def tar_extract(nzo: NzbObject, tar_path: str, extraction_path: str, one_folder:
         if member is not None and member.isreg():
             member = member.replace(mode=member.mode & ~UNWANTED_FILE_PERMISSIONS)
             if one_folder:
-                member = member.replace(name=os.path.basename(member.name))
+                member = member.replace(name=get_filename(member.name))
             if not cfg.overwrite_files():
                 member = member.replace(
                     name=os.path.relpath(get_unique_filename(os.path.join(path, member.name)), path)
@@ -1150,8 +1167,8 @@ def tar_extract(nzo: NzbObject, tar_path: str, extraction_path: str, one_folder:
 ##############################################################################
 def par2_repair(nzo: NzbObject, setname: str) -> tuple[bool, bool]:
     """Try to repair a set, return readd and correctness"""
-    # Check which of the files exists
-    for new_par in nzo.extrapars[setname]:
+    # Check which of the files exists, preferring those that finished downloading
+    for new_par in sorted(nzo.extrapars[setname], key=lambda nzf: not nzf.completed):
         test_parfile = os.path.join(nzo.download_path, new_par.filename)
         if os.path.exists(test_parfile):
             parfile_nzf = new_par
@@ -1200,7 +1217,7 @@ def par2_repair(nzo: NzbObject, setname: str) -> tuple[bool, bool]:
 
             joinables, _, _, _, _ = build_filelists(nzo.download_path, check_rar=False)
 
-            finished, readd, used_joinables, used_for_repair = par2cmdline_verify(parfile, nzo, setname, joinables)
+            finished, readd, used_joinables, used_for_repair = par2_verify_and_repair(parfile, nzo, setname, joinables)
 
             if finished:
                 result = True
@@ -1260,291 +1277,89 @@ def par2_repair(nzo: NzbObject, setname: str) -> tuple[bool, bool]:
     return readd, result
 
 
-def par2cmdline_verify(
+def par2_verify_and_repair(
     parfile: str, nzo: NzbObject, setname: str, joinables: list[str]
 ) -> tuple[bool, bool, list[str], list[str]]:
-    """Run par2 on par-set"""
-    used_joinables = []
-    used_for_repair = []
-    # set the current nzo status to "Verifying...". Used in History
-    nzo.status = Status.VERIFYING
-    start = time.time()
+    """Verify and repair a par2 set through sabctools.
+    Returns (finished, readd, used_joinables, used_for_repair).
+    """
+    session = par2repair.get_session(nzo, setname)
+    resuming = session is not None
 
-    # Build command and add extra options
-    command = [str(PAR2_COMMAND), "r", parfile]
-    if options := cfg.par_option().strip().split():
-        for option in options:
-            command.insert(2, option)
+    if not resuming:
+        session = par2repair.create_session(nzo, setname, parfile)
+        nzo.set_action_line(T("Repair"), T("Starting Repair"))
 
-    # Append the wildcard for this set
-    parfolder = os.path.split(parfile)[0]
-    if len(nzo.extrapars) == 1 or len(globber(parfolder, setname + "*")) < 2:
-        # Support bizarre naming conventions
-        wildcard = "*"
-    else:
-        # Normal case, everything is named after set
-        wildcard = setname + "*"
-    command.append(os.path.join(parfolder, wildcard))
-
-    # We need to check for the bad par2cmdline that skips blocks
-    # Or the one that complains about basepath
-    par2text = run_command([command[0], "-h"])
-    if "No data skipping" in par2text:
-        logging.info("Detected par2cmdline version that skips blocks, adding -N parameter")
-        command.insert(2, "-N")
-    if "Set the basepath" in par2text:
-        logging.info("Detected par2cmdline version that needs basepath, adding -B<path> parameter")
-        command.insert(2, "-B")
-        command.insert(3, parfolder)
-
-    # Run the external command
-    p = build_and_run_command(command)
-    sabnzbd.PostProcessor.external_process = p
-
-    # Set up our variables
-    lines = []
-    renames = {}
-    reconstructed = []
-
-    finished = False
-    readd = False
-
-    verifynum = 0
-    verifytotal = 0
-    verified = 0
-    perc = 0
-
-    in_verify = False
-    in_extra_files = False
-    in_verify_repaired = False
-
-    # Loop over the output, whee
-    while 1:
-        line = p.stdout.readline()
-        if not line:
-            break
-
-        # Skip empty lines
-        line = line.strip()
-        if not line:
-            continue
-
-        if not line.startswith(("Repairing:", "Scanning:", "Loading:", "Solving:", "Constructing:")):
-            lines.append(line)
-
-        if line.startswith(("Invalid option specified", "Invalid thread option", "Cannot specify recovery file count")):
-            msg = T("[%s] PAR2 received incorrect options, check your Config->Switches settings") % setname
-            nzo.set_unpack_info("Repair", msg)
-            nzo.status = Status.FAILED
-            logging.error(msg)
-
-        elif line.startswith("All files are correct"):
-            msg = T("[%s] Verified in %s, all files correct") % (setname, format_time_string(time.time() - start))
-            nzo.set_unpack_info("Repair", msg)
-            logging.info("Verified in %s, all files correct", format_time_string(time.time() - start))
-            finished = True
-
-        elif line.startswith("Repair is required"):
-            msg = T("[%s] Verified in %s, repair is required") % (setname, format_time_string(time.time() - start))
-            nzo.set_unpack_info("Repair", msg)
-            logging.info("Verified in %s, repair is required", format_time_string(time.time() - start))
-            start = time.time()
-            verified = 1
-            # Reset to use them again for verification of repair
-            verifytotal = 0
-            verifynum = 0
-
-        elif line.startswith("Main packet not found") or "The recovery file does not exist" in line:
-            # Initialparfile probably didn't decode properly or bad user parameters
-            # We will try to get another par2 file, but 99% of time it's user parameters
+        result = session.open()
+        if result in (sabctools.Par2Result.MEMORY_ERROR, sabctools.Par2Result.LOGIC_ERROR):
+            session.fail(result)
+            return False, False, [], []
+        if result != sabctools.Par2Result.SUCCESS:
             msg = T("Invalid par2 files or invalid PAR2 parameters, cannot verify or repair")
-            logging.info(msg)
-            logging.info("Extra pars = %s", nzo.extrapars[setname])
+            logging.info("%s (set %s)", msg, setname)
+            par2repair.discard(nzo, setname)
 
-            # Look for the smallest par2file
-            block_table = {}
-            for nzf in nzo.extrapars[setname]:
-                if not nzf.completed:
-                    block_table[nzf.blocks] = nzf
-
+            # Look for the smallest par2 file we have not tried yet
+            block_table = {nzf.blocks: nzf for nzf in nzo.extrapars[setname] if not nzf.completed}
             if block_table:
                 nzf = block_table[min(block_table)]
                 logging.info("Found new par2file %s", nzf.filename)
-
-                # Move from extrapar list to files to be downloaded
-                # and remove it from the extrapars list
                 nzo.add_parfile(nzf)
-                readd = True
-            else:
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Repair", msg, setname)
-                nzo.status = Status.FAILED
+                return False, True, [], []
 
-        elif line.startswith("You need"):
-            # We need more blocks, but are they available?
-            chunks = line.split()
-            needed_blocks = int(chunks[2])
-
-            # Check if we have enough blocks
-            added_blocks = nzo.get_extra_blocks(setname, needed_blocks)
-            if added_blocks:
-                msg = T("Fetching %s blocks...") % str(added_blocks)
-                nzo.set_action_line(T("Fetching"), msg)
-                readd = True
-            else:
-                # Failed
-                msg = T("Repair failed, not enough repair blocks (%s short)") % str(needed_blocks)
-                nzo.fail_msg = msg
-                nzo.set_unpack_info("Repair", msg, setname)
-                nzo.status = Status.FAILED
-
-        elif line.startswith("Repair is possible"):
-            start = time.time()
-            nzo.set_action_line(T("Repairing"), "%2d%%" % 0)
-
-        elif line.startswith(("Repairing:", "Processing:")):
-            # "Processing" is shown when it is only joining files without repairing
-            chunks = line.split()
-            new_perc = float(chunks[-1][:-1])
-            # Only send updates for whole-percentage updates
-            if new_perc - perc > 1:
-                perc = new_perc
-                nzo.set_action_line(T("Repairing"), "%2d%% %s" % (perc, add_time_left(perc, start)))
-                nzo.status = Status.REPAIRING
-
-        elif line.startswith("Repair complete"):
-            msg = T("[%s] Repaired in %s") % (setname, format_time_string(time.time() - start))
-            nzo.set_unpack_info("Repair", msg)
-            logging.info("Repaired in %s", format_time_string(time.time() - start))
-            finished = True
-
-        elif verified and line.endswith(("are missing.", "exist but are damaged.")):
-            # Files that will later be verified after repair
-            chunks = line.split()
-            verifytotal += int(chunks[0])
-
-        elif line.startswith("Verifying repaired files"):
-            in_verify_repaired = True
-
-        elif in_verify_repaired and line.startswith("Target"):
-            verifynum += 1
-            if verifynum <= verifytotal:
-                nzo.set_action_line(T("Verifying repair"), "%02d/%02d" % (verifynum, verifytotal))
-
-        elif "Could not write" in line and "at offset 0:" in line:
-            # If there are joinables, this error will only happen in case of 100% complete files
-            # We can just skip the retry, because par2cmdline will fail in those cases
-            # because it refuses to scan the ".001" file
-            if joinables:
-                finished = True
-                used_joinables = []
-
-        elif " cannot be renamed to " in line:
-            msg = line.strip()
             nzo.fail_msg = msg
             nzo.set_unpack_info("Repair", msg, setname)
             nzo.status = Status.FAILED
-
-        elif "There is not enough space on the disk" in line:
-            # Oops, disk is full!
-            msg = T("Repairing failed, %s") % T("Disk full")
+            return False, False, [], []
+    else:
+        # Back from fetching more recovery blocks
+        logging.info("Resuming repair of %s with additional par2 files", setname)
+        try:
+            session.add_parfiles(par2repair.parfile_paths(nzo))
+        except sabctools.Par2Error as error:
+            logging.info("Could not load the extra par2 files for %s", setname, exc_info=True)
+            msg = T("Repairing failed, %s") % error
             nzo.fail_msg = msg
             nzo.set_unpack_info("Repair", msg, setname)
             nzo.status = Status.FAILED
+            par2repair.discard(nzo, setname)
+            return False, False, [], []
 
-        elif "No details available for recoverable file" in line:
-            msg = line.strip()
-            nzo.fail_msg = msg
-            nzo.set_unpack_info("Repair", msg, setname)
-            nzo.status = Status.FAILED
+    if not session.verified:
+        session.truncate_to_par2_sizes()
+        session.apply_known_blocks()
+        session.verify()
 
-        elif line.startswith("Repair Failed."):
-            # Unknown repair problem
-            msg = T("Repairing failed, %s") % line
-            nzo.fail_msg = msg
-            nzo.set_unpack_info("Repair", msg, setname)
-            nzo.status = Status.FAILED
-            finished = False
+    if not session.repairer.repair_possible:
+        needed_blocks = max(0, session.repairer.missing_block_count - session.repairer.recovery_block_count)
+        if session.fetch_blocks(needed_blocks):
+            return False, True, [], []
 
-        elif not verified:
-            if line.startswith("Scanning:"):
-                pass
+        msg = T("Repair failed, not enough repair blocks (%s short)") % str(needed_blocks)
+        nzo.fail_msg = msg
+        nzo.set_unpack_info("Repair", msg, setname)
+        nzo.status = Status.FAILED
+        par2repair.discard(nzo, setname)
+        return False, False, [], []
 
-            if in_extra_files:
-                if "is a match for" in line or line.find("data blocks from") > 0:
-                    # Baldy named ones
-                    if m_rename := PAR2_IS_MATCH_FOR_RE.search(line):
-                        old_name = m_rename.group(1)
-                        new_name = m_rename.group(2)
-                        logging.debug('PAR2 will rename "%s" to "%s"', old_name, new_name)
-                        renames[new_name] = old_name
+    # repair() clears the state these are derived from
+    used_joinables, used_for_repair = session.files_used(joinables)
 
-                    # Obfuscated and also damaged
-                    if m_block := PAR2_BLOCK_FOUND_RE.search(line):
-                        workdir = os.path.split(parfile)[0]
-                        old_name = m_block.group(1)
-                        new_name = m_block.group(2)
-                        if joinables:
-                            # Find out if a joinable file has been used for joining
-                            for jn in joinables:
-                                if get_filename(jn) == old_name:
-                                    used_joinables.append(jn)
-                                    break
-                            # Special case of joined RAR files, the "of" and "from" must both be RAR files
-                            # This prevents the joined rars files from being seen as an extra rar-set
-                            if ".rar" in old_name.lower() and ".rar" in new_name.lower():
-                                used_joinables.append(os.path.join(workdir, old_name))
-                        else:
-                            logging.debug('PAR2 will reconstruct "%s" from "%s"', new_name, old_name)
-                            reconstructed.append(os.path.join(workdir, old_name))
-                            renames[new_name] = old_name
+    result = session.repair()
 
-                    if m_block or m_rename:
-                        # Show progress
-                        verifynum += 1
-                        nzo.set_action_line(T("Checking extra files"), "%02d" % verifynum)
+    if result == sabctools.Par2Result.SUCCESS:
+        par2repair.discard(nzo, setname)
+        return True, False, used_joinables, used_for_repair
 
-            elif not in_verify:
-                # Total number to verify
-                if m := re.match(r"There are (\d+) recoverable files", line):
-                    verifytotal = int(m.group(1))
+    error = session.last_error
+    if error and error["code"] == sabctools.Par2ErrorCode.RECOVERY_UNSOLVABLE and session.fetch_blocks(1):
+        logging.info("Recovery blocks of %s cannot rebuild the missing blocks, fetching more", setname)
+        # A failed repair needs verifying again before the next one
+        session.verified = False
+        return False, True, [], []
 
-                if line.startswith("Verifying source files:"):
-                    in_verify = True
-                    nzo.status = Status.VERIFYING
-            elif line.startswith("Scanning extra files:"):
-                in_verify = False
-                in_extra_files = True
-                verifynum = 0
-            else:
-                # Target files for verification
-                m = PAR2_TARGET_RE.match(line)
-                if m:
-                    verifynum += 1
-                    nzo.set_action_line(T("Verifying"), "%02d/%02d" % (verifynum, verifytotal))
-
-                    # Remove redundant extra files that are just duplicates of original ones
-                    if "duplicate data blocks" in line:
-                        used_for_repair.append(m.group(1))
-
-    p.wait()
-
-    # Also log what is shown to user in history
-    if nzo.fail_msg:
-        logging.info(nzo.fail_msg)
-
-    logging.debug("par2cmdline output was:\n%s", "\n".join(lines))
-
-    # If successful, add renamed files to the collection
-    if finished and renames:
-        nzo.renamed_file(renames)
-
-    # If successful and files were reconstructed, remove incomplete original files
-    if finished and reconstructed:
-        # Use 'used_joinables' as a vehicle to get rid of the files
-        used_joinables.extend(reconstructed)
-
-    return finished, readd, used_joinables, used_for_repair
+    session.fail(result)
+    return False, False, [], []
 
 
 def create_env(nzo: Optional[NzbObject] = None, extra_env_fields: dict[str, Any] = {}) -> Optional[dict[str, Any]]:
@@ -1577,7 +1392,6 @@ def create_env(nzo: Optional[NzbObject] = None, extra_env_fields: dict[str, Any]
             "program_dir": sabnzbd.DIR_PROG,
             "api_key": cfg.api_key(),
             "api_url": f"{sabnzbd.BROWSER_URL}/api",
-            "par2_command": sabnzbd.newsunpack.PAR2_COMMAND,
             "rar_command": sabnzbd.newsunpack.RAR_COMMAND,
             "7zip_command": sabnzbd.newsunpack.SEVENZIP_COMMAND,
             "version": sabnzbd.__version__,
@@ -1625,9 +1439,9 @@ def rar_volumelist(rarfile_path: str, password: str, known_volumes: list[str]) -
         zf_volumes = []
 
     # Remove duplicates
-    zf_volumes_base = [os.path.basename(vol) for vol in zf_volumes]
+    zf_volumes_base = [get_filename(vol) for vol in zf_volumes]
     for known_volume in known_volumes:
-        if os.path.basename(known_volume) not in zf_volumes_base:
+        if get_filename(known_volume) not in zf_volumes_base:
             # Long-path notation just to be sure
             zf_volumes.append(long_path(known_volume))
     return zf_volumes
@@ -1709,7 +1523,7 @@ def quick_check_set(setname: str, nzo: NzbObject) -> bool:
                         create_local_directories=True,
                     )
                     renames[file] = nzf.filename
-                    nzf.filename = file
+                    rename_deobfuscated_nzf(nzo, nzf, file)
                     result &= True
                     found = True
                     found_paths.add(nzf.filepath)
@@ -1766,16 +1580,6 @@ def sevenzip_check(sevenzip: str) -> str:
         except Exception:
             pass
     return ""
-
-
-def par2_turbo_check(par2_path: str) -> bool:
-    """Detect if we have the turbo par2 variant"""
-    try:
-        if "par2cmdline-turbo" in run_command([par2_path, "-V"]):
-            return True
-    except Exception:
-        pass
-    return False
 
 
 def is_sfv_file(myfile: str) -> bool:
@@ -1888,7 +1692,7 @@ def sfv_check(sfvs: list[str], nzo: NzbObject) -> bool:
                         create_local_directories=True,
                     )
                     renames[file] = nzf.filename
-                    nzf.filename = file
+                    rename_deobfuscated_nzf(nzo, nzf, file)
                     result &= True
                     found = True
                     break
@@ -1941,29 +1745,9 @@ def pre_queue(nzo: NzbObject, pp: Optional[int], cat: str) -> list[Any]:
     """Run pre-queue script (if any) and process results.
     pp and cat are supplied separate since they can change.
     """
-
-    def fix(p: Any) -> str:
-        # If added via API, some items can still be "None" (as a string)
-        if is_none(p):
-            return ""
-        return str(p)
-
     values = [1, nzo.final_name_with_password, pp, cat, nzo.script, nzo.priority, None]
     script_path = make_script_path(cfg.pre_script())
     if script_path:
-        # Basic command-line parameters
-        command = [
-            script_path,
-            nzo.final_name_with_password,
-            pp,
-            cat,
-            nzo.script,
-            nzo.priority,
-            str(nzo.bytes),
-            " ".join(nzo.groups),
-        ]
-        command = [fix(arg) for arg in command]
-
         # Fields not in the NZO directly
         show_analysis = sabnzbd.sorting.BasicAnalyzer(nzo.final_name)
         extra_env_fields = {
@@ -1982,7 +1766,7 @@ def pre_queue(nzo: NzbObject, pp: Optional[int], cat: str) -> list[Any]:
         }
 
         try:
-            p = build_and_run_command(command, env=create_env(nzo, extra_env_fields))
+            p = build_and_run_command([script_path], env=create_env(nzo, extra_env_fields))
         except Exception:
             logging.debug("Failed script %s, Traceback: ", script_path, exc_info=True)
             return values
@@ -2052,7 +1836,8 @@ class SevenZip:
 
     def open(self, name: str) -> BinaryIO:
         """Read named file from 7Zip and return data"""
-        command = [SEVENZIP_COMMAND, "e", "-p", "-y", "-so", self.path, name]
+        # Names come from the archive: prevent parsing as switch (--) or wildcard (-spd)
+        command = [SEVENZIP_COMMAND, "e", "-p", "-y", "-so", "-spd", "--", self.path, name]
         # Ignore diagnostic output, otherwise it will be appended to content
         with build_and_run_command(command, text_mode=False, stderr=subprocess.DEVNULL) as p:
             data = io.BytesIO(p.stdout.read())

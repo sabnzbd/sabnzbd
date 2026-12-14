@@ -8,7 +8,7 @@
 # 
 msgid ""
 msgstr ""
-"Project-Id-Version: SABnzbd-5.1.0\n"
+"Project-Id-Version: SABnzbd-5.2.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
 "Last-Translator: mauron, 2026\n"
 "Language-Team: Turkish (https://app.transifex.com/sabnzbd/teams/111101/tr/)\n"
@@ -35,11 +35,6 @@ msgstr "Web arayüzünün başlatılması başarısız oldu"
 
 #. Warning message
 #: SABnzbd.py
-msgid "Cannot find web template: %s, trying standard template"
-msgstr "Web şablonu bulunamadı: %s, standart şablon denenecek"
-
-#. Warning message
-#: SABnzbd.py
 msgid ""
 "Unable to link to OpenSSL, optimized SSL connection functions will not be "
 "used."
@@ -54,11 +49,6 @@ msgid ""
 msgstr ""
 "SABCTools devre dışı bırakıldı: hiçbir doğru sürüm bulunamadı! (v%s bulundu,"
 " v%s bekleniyordu)"
-
-#. Error message
-#: SABnzbd.py
-msgid "par2 binary... NOT found!"
-msgstr "par2 ikilisi... bulunamadı!"
 
 #. Warning message
 #: SABnzbd.py
@@ -193,6 +183,14 @@ msgid "Test Notification"
 msgstr "Deneme Bildirimi"
 
 #: sabnzbd/api.py
+msgid "Indexer URL is not set."
+msgstr "Dizinleyici URL ayarlanmamış."
+
+#: sabnzbd/api.py
+msgid "Connected"
+msgstr "Bağlantı kuruldu"
+
+#: sabnzbd/api.py
 msgid "The hostname is not set."
 msgstr "Makine ismi ayarlanmamış."
 
@@ -268,17 +266,6 @@ msgstr "Sunucu kullanıcı ismi ve parola gerektiriyor."
 msgid "Connection Successful!"
 msgstr "Bağlantı Başarılı!"
 
-#: sabnzbd/api.py, sabnzbd/interface.py
-msgid "Authentication failed, check username/password."
-msgstr ""
-"Kimlik doğrulaması başarısız oldu, kullanıcı ismi/parola kontrolü yapın."
-
-#: sabnzbd/api.py
-msgid "Too many connections, please pause downloading or try again later"
-msgstr ""
-"Çok fazla bağlantı, lütfen indirmeyi duraklatın veya daha sonra tekrar "
-"deneyin"
-
 #. Warning message
 #: sabnzbd/api.py
 msgid ""
@@ -306,12 +293,12 @@ msgid "Default"
 msgstr "Varsayılan"
 
 #. Error message
-#: sabnzbd/assembler.py
+#: sabnzbd/assembler.py, sabnzbd/decoder.py
 msgid "Disk full! Forcing Pause"
 msgstr "Disk dolu! Duraklatma Zorlanıyor"
 
 #. Error message
-#: sabnzbd/assembler.py
+#: sabnzbd/assembler.py, sabnzbd/decoder.py
 msgid "Disk error on creating file %s"
 msgstr "%s dosyasının oluşturulmasında disk hatası"
 
@@ -358,7 +345,7 @@ msgstr ""
 msgid "Unwanted extension is in rar file %s"
 msgstr "İstenmeyen uzantı %s rar dosyasındadır"
 
-#: sabnzbd/assembler.py, sabnzbd/nzb/object.py
+#: sabnzbd/assembler.py, sabnzbd/nzb/object.py, sabnzbd/postproc.py
 msgid "Aborted, unwanted extension detected"
 msgstr "İptal edildi, istenmeyen uzantı tespit edildi"
 
@@ -398,6 +385,10 @@ msgid "Incorrect parameter"
 msgstr "Yanlış parametre"
 
 #: sabnzbd/cfg.py
+msgid "Feed URL required"
+msgstr "Besleme URL'i gerekli"
+
+#: sabnzbd/cfg.py
 msgid "%s is not a valid email address"
 msgstr "%s geçerli bir e-posta adresi değil"
 
@@ -408,6 +399,10 @@ msgstr "Sunucu adresine ihtiyaç var"
 #: sabnzbd/cfg.py, sabnzbd/newswrapper.py
 msgid "Invalid server address."
 msgstr "Geçersiz sunucu adresi."
+
+#: sabnzbd/cfg.py
+msgid "Unknown color scheme"
+msgstr "Bilinmeyen renk düzeni"
 
 #: sabnzbd/cfg.py
 msgid "%s is not a valid script"
@@ -437,6 +432,16 @@ msgstr "Kuyruk boş değil, dizin değiştirilemez."
 
 #: sabnzbd/cfg.py
 msgid ""
+"Category folder cannot be a subfolder of the Temporary Download Folder."
+msgstr "Kategori dizini Geçici İndirme Dizini'nin bir alt dizini olamaz."
+
+#. Error message
+#: sabnzbd/cfg.py, sabnzbd/postproc.py
+msgid "Folder %s is inside the program folder, this is not allowed"
+msgstr "%s dizini program dizininin içindedir, buna izin verilmez"
+
+#: sabnzbd/cfg.py
+msgid ""
 "The Completed Download Folder cannot be the same or a subfolder of the "
 "Temporary Download Folder"
 msgstr ""
@@ -455,8 +460,15 @@ msgstr ""
 #. Warning message
 #: sabnzbd/cfg.py
 msgid ""
-"The par2 application was switched, any custom par2 parameters were removed"
-msgstr "par2 uygulaması değiştirildi, tüm özel par2 parametreleri kaldırıldı"
+"Your Scripts Folder is set to a system 'bin' folder. This is unusual and "
+"usually indicates that someone used a recent exploit to gain access to this "
+"system and run commands on it. See: https://sabnzbd.org/5-1-vulnerabilities"
+msgstr ""
+"Betikler dizininiz sistem ikili 'bin' dizini olarak ayarlanmıştır. Bu "
+"alışılagelmiş bir durum değildir ve genelde birisinin yakın geçmişteki bir "
+"açığı kullanarak bu sisteme erişim sağladığına ve üzerinde komut "
+"çalıştırdığına işaret eder. Şu sayfaya bakın: "
+"https://sabnzbd.org/5-1-vulnerabilities"
 
 #. Warning message
 #: sabnzbd/config.py
@@ -614,20 +626,8 @@ msgid "Fatal error in Downloader"
 msgstr "İndirici'de ölümcül hata"
 
 #: sabnzbd/downloader.py
-msgid "Too many connections to server %s [%s]"
-msgstr "%s [%s] sunucusuna çok fazla bağlantı"
-
-#: sabnzbd/downloader.py
-msgid ""
-"Login from too many different IP addresses to server %s [%s] - "
-"https://sabnzbd.org/multiple-adresses"
-msgstr ""
-"%s [%s] sunucusuna çok fazla farklı IP adreslerinden oturum açılışı yapıldı "
-"- https://sabnzbd.org/multiple-adresses"
-
-#: sabnzbd/downloader.py
-msgid "Failed login for server %s [%s]"
-msgstr "%s [%s] sunucusunda oturum açılışı başarısız oldu"
+msgid "Server %s reported: %s"
+msgstr "%s sunucusu şunu bildirdi: %s"
 
 #. Error message
 #: sabnzbd/downloader.py
@@ -814,12 +814,21 @@ msgstr ""
 "https://sabnzbd.org/wiki/advanced/direct-write"
 
 #: sabnzbd/interface.py
-msgid "Refused connection from:"
-msgstr "Şuradan bağlantı reddedildi:"
-
-#: sabnzbd/interface.py
 msgid "Refused connection with hostname \"%s\" from:"
 msgstr "Şuradan \"%s\" makine ismi ile bağlantı reddedildi:"
+
+#: sabnzbd/interface.py
+msgid ""
+"API Key incorrect, Use the api key from Config->General in your 3rd party "
+"program:"
+msgstr ""
+"API anahtarı yanlış, 3. taraf programınızda Yapılandırma->Genel'den api "
+"anahtarını kullanın:"
+
+#. Warning message
+#: sabnzbd/interface.py, sabnzbd/security.py
+msgid "Refused connection from:"
+msgstr "Şuradan bağlantı reddedildi:"
 
 #: sabnzbd/interface.py
 msgid ""
@@ -830,21 +839,28 @@ msgstr ""
 "programınıza girin:"
 
 #: sabnzbd/interface.py
-msgid ""
-"API Key incorrect, Use the api key from Config->General in your 3rd party "
-"program:"
-msgstr ""
-"API anahtarı yanlış, 3. taraf programınızda Yapılandırma->Genel'den api "
-"anahtarını kullanın:"
+msgid "Too many failed login attempts, try again later."
+msgstr "Çok fazla oturum açma teşebbüssü, daha sonra tekrar deneyin."
 
+#. Warning message
 #: sabnzbd/interface.py
-msgid "User logged in to the web interface"
-msgstr "Kullanıcı web arayüzünde oturum açtı"
+msgid "Login attempt refused, too many failures from %s"
+msgstr ""
+"Oturum açma teşebbüsü reddedildi, %s unsurundan çok fazla başarısız girişim."
 
 #. Notification
 #: sabnzbd/interface.py, sabnzbd/notifier.py
 msgid "User logged in"
 msgstr "Kullanıcı oturum açtı"
+
+#: sabnzbd/interface.py
+msgid "User logged in to the web interface"
+msgstr "Kullanıcı web arayüzünde oturum açtı"
+
+#: sabnzbd/interface.py
+msgid "Authentication failed, check username/password."
+msgstr ""
+"Kimlik doğrulaması başarısız oldu, kullanıcı ismi/parola kontrolü yapın."
 
 #. Warning message
 #: sabnzbd/interface.py
@@ -899,19 +915,6 @@ msgstr "kapalı"
 #: sabnzbd/interface.py
 msgid "Undefined server!"
 msgstr "Tanımlanmamış sunucu!"
-
-#: sabnzbd/interface.py
-msgid ""
-"Category folder cannot be a subfolder of the Temporary Download Folder."
-msgstr "Kategori dizini Geçici İndirme Dizini'nin bir alt dizini olamaz."
-
-#: sabnzbd/interface.py, sabnzbd/skintext.py
-msgid "ERROR:"
-msgstr "HATA:"
-
-#: sabnzbd/interface.py
-msgid "Back"
-msgstr "Geri"
 
 #. Warning message
 #: sabnzbd/internetspeed.py
@@ -1076,6 +1079,26 @@ msgstr ""
 msgid "Failed to read the password file %s"
 msgstr "%s parola dosyasının okunması başarısız oldu"
 
+#. Warning message
+#: sabnzbd/misc.py
+msgid "Ignoring invalid entry in local_ranges: %s"
+msgstr ""
+"local_ranges yani yerel alanlardaki geçersiz unsur görmezden geliniyor:%s"
+
+#. Warning message
+#: sabnzbd/misc.py
+msgid ""
+"%s in local_ranges is not a private network, list it in xff_trusted_hosts to"
+" trust it"
+msgstr ""
+"local_ranges yani yerel alanlardaki %s, özel bir ağ değildir, ona güvenmek "
+"için xff_trusted_hosts unsurunda onu listeleyin"
+
+#. Warning message
+#: sabnzbd/misc.py
+msgid "Ignoring invalid network in the forwarded-header trust list: %s"
+msgstr "İletilen başlık güven listesindeki geçersiz ağ dikkate alınmıyor: %s"
+
 #. Error message
 #: sabnzbd/misc.py
 msgid "[%s] The command in build_command is undefined."
@@ -1219,7 +1242,7 @@ msgstr "[%s] Hızlı Kontrol Tamam"
 msgid "Starting Repair"
 msgstr "Tamire Başlanıyor"
 
-#: sabnzbd/newsunpack.py
+#: sabnzbd/newsunpack.py, sabnzbd/par2repair.py
 msgid "Repairing failed, %s"
 msgstr "Tamir başarısız oldu, %s"
 
@@ -1234,66 +1257,22 @@ msgid "Error \"%s\" while running par2_repair on set %s"
 msgstr "\"%s\" hatası, %s kümesi üzerinde par2_repair çalıştırılırken"
 
 #: sabnzbd/newsunpack.py
-msgid ""
-"[%s] PAR2 received incorrect options, check your Config->Switches settings"
-msgstr ""
-"[%s] PAR2 yanlış seçenekler aldı, Yapılandırma-> Anahtarlar ayarlarınızı "
-"kontrol edin"
-
-#: sabnzbd/newsunpack.py
-msgid "[%s] Verified in %s, all files correct"
-msgstr "[%s] %s içinde kontrol edildi, tüm dosyalar doğru"
-
-#: sabnzbd/newsunpack.py
-msgid "[%s] Verified in %s, repair is required"
-msgstr "[%s] %s içinde kontrol edildi, tamir gerekli"
-
-#: sabnzbd/newsunpack.py
 msgid "Invalid par2 files or invalid PAR2 parameters, cannot verify or repair"
 msgstr ""
 "Geçersiz par2 dosyaları veya geçersiz PAR2 parametreleri, kontrol veya tamir"
 " edilemez"
 
 #: sabnzbd/newsunpack.py
-msgid "Fetching %s blocks..."
-msgstr "%s blok alınıyor..."
-
-#: sabnzbd/newsunpack.py
-msgid "Fetching"
-msgstr "Alınıyor"
-
-#: sabnzbd/newsunpack.py
 msgid "Repair failed, not enough repair blocks (%s short)"
 msgstr "Tamir başarısız oldu, kafi derecede tamir bloku yok (%s eksik)"
 
 #: sabnzbd/newsunpack.py
-msgid "Repairing"
-msgstr "Tamir ediliyor"
-
-#: sabnzbd/newsunpack.py
-msgid "[%s] Repaired in %s"
-msgstr "[%s] %s içinde tamir edildi"
-
-#: sabnzbd/newsunpack.py
-msgid "Verifying repair"
-msgstr "Tamir kontrol ediliyor"
-
-#. Notification
-#: sabnzbd/newsunpack.py, sabnzbd/notifier.py
-msgid "Disk full"
-msgstr "Disk dolu"
-
-#: sabnzbd/newsunpack.py
-msgid "Checking extra files"
-msgstr "Ekstra dosyalar kontrol ediliyor"
-
-#: sabnzbd/newsunpack.py
-msgid "Verifying"
-msgstr "Kontrol ediliyor"
-
-#: sabnzbd/newsunpack.py
 msgid "Trying SFV verification"
 msgstr "SFV doğrulaması deneniyor"
+
+#: sabnzbd/newsunpack.py, sabnzbd/par2repair.py
+msgid "Verifying"
+msgstr "Kontrol ediliyor"
 
 #: sabnzbd/newsunpack.py, sabnzbd/skintext.py
 msgid "left"
@@ -1368,6 +1347,11 @@ msgstr "İş tamamlandı"
 #: sabnzbd/notifier.py
 msgid "Job failed"
 msgstr "İş başarısız oldu"
+
+#. Notification
+#: sabnzbd/notifier.py, sabnzbd/par2repair.py
+msgid "Disk full"
+msgstr "Disk dolu"
 
 #. Notification
 #: sabnzbd/notifier.py, sabnzbd/postproc.py
@@ -1592,6 +1576,11 @@ msgstr "%s yüklenirken hata, bozuk dosya tespit edildi"
 msgid "NZB added to queue"
 msgstr "NZB kuyruğa ilave edildi"
 
+#. Warning message
+#: sabnzbd/nzbsearch.py
+msgid "Indexer %s search failed: %s"
+msgstr ""
+
 #: sabnzbd/panic.py
 msgid "Problem with"
 msgstr "Şununla sorun"
@@ -1616,6 +1605,30 @@ msgstr ""
 msgid ""
 "If you get this error message again, please try a different number.<br>"
 msgstr "Bu hata mesajını tekrar alırsanız, lütfen başka bir sayı deneyin.<br>"
+
+#: sabnzbd/panic.py
+msgid ""
+"\n"
+"    SABnzbd is not allowed to use port %s on %s.<br>\n"
+"    Low port numbers are reserved for privileged processes on most systems,\n"
+"    so the port itself is available but cannot be claimed.<br>\n"
+"    <br>\n"
+"    Either run SABnzbd with the privileges needed for that port, or restart it\n"
+"    with a port number of 1024 or higher."
+msgstr ""
+"\n"
+"SABnzbd'nin %s bağlantı noktasını %s üzerinde kullanma izni yoktur. <br>\n"
+"Düşük bağlantı noktaları, sistemlerin çoğunluğunda imtiyazlı süreçler için ayrılmıştır, yani bağlantı noktası mevcuttur ama talep edilemezler.<br>\n"
+"<br>\n"
+"Ya SABnzbd'yi bu bağlantı noktası için ihtiyaç duyulan izinlerle çalıştırın ya da onu 1024 veya daha yüksek bir bağlantı noktası sayısı ile tekrar başlatın."
+
+#: sabnzbd/panic.py
+msgid ""
+"To keep using the low port, put a reverse proxy in front of SABnzbd "
+"instead.<br>"
+msgstr ""
+"Düşük bağlantı noktasını kullanmaya devam etmek için bunun yerine "
+"SABnzbd'nin önüne ters bir vekil sunucu koyun.<br>"
 
 #: sabnzbd/panic.py
 msgid ""
@@ -1705,18 +1718,49 @@ msgstr ""
 "%s bağlantı noktasına %s üzerinde bağlanılamıyor. Başka bir yazılım bağlantı"
 " noktasını kullanıyor veya SABnzbd zaten çalışıyor."
 
+#: sabnzbd/panic.py
+msgid ""
+"Not allowed to bind to port %s on %s. Low ports need elevated privileges."
+msgstr ""
+"%s bağlantı noktasına %s üzerinde bağlanma izni yoktur. Düşük bağlantı "
+"noktaları yüksek izinler gerektirir."
+
 #. Warning message
 #: sabnzbd/panic.py
 msgid "Cannot launch the browser, probably not found"
 msgstr "Tarayıcı başlatılamıyor, muhtemelen bulunamadı"
 
-#: sabnzbd/panic.py
-msgid "Access denied"
-msgstr "Erişim reddedildi"
+#: sabnzbd/par2repair.py
+msgid "[%s] Verified in %s, all files correct"
+msgstr "[%s] %s içinde kontrol edildi, tüm dosyalar doğru"
 
-#: sabnzbd/panic.py
-msgid "Error %s: You need to provide a valid username and password."
-msgstr "Hata %s: geçerli bir kullanıcı ismi ve parola sağlamanız gerekiyor."
+#: sabnzbd/par2repair.py
+msgid "[%s] Verified in %s, repair is required"
+msgstr "[%s] %s içinde kontrol edildi, tamir gerekli"
+
+#: sabnzbd/par2repair.py
+msgid "Repairing"
+msgstr "Tamir ediliyor"
+
+#: sabnzbd/par2repair.py
+msgid "[%s] Repaired in %s"
+msgstr "[%s] %s içinde tamir edildi"
+
+#: sabnzbd/par2repair.py
+msgid "Out of memory"
+msgstr "Bellek yetersiz"
+
+#: sabnzbd/par2repair.py
+msgid "Fetching"
+msgstr "Alınıyor"
+
+#: sabnzbd/par2repair.py
+msgid "Fetching %s blocks..."
+msgstr "%s blok alınıyor..."
+
+#: sabnzbd/par2repair.py
+msgid "Verifying repair"
+msgstr "Tamir kontrol ediliyor"
 
 #. Warning message
 #: sabnzbd/postproc.py
@@ -1771,10 +1815,6 @@ msgstr "Betiğin çıkış kodu şudur: %s"
 msgid "Ran %s"
 msgstr "%s çalıştırıldı"
 
-#: sabnzbd/postproc.py, sabnzbd/skintext.py
-msgid "More"
-msgstr "Dahası"
-
 #. Error message
 #: sabnzbd/postproc.py
 msgid "Post Processing Failed for %s (%s)"
@@ -1796,6 +1836,11 @@ msgstr "%s temizlenmesi başarısız oldu."
 #: sabnzbd/postproc.py
 msgid "Download Completed"
 msgstr "İndirme Tamamlandı"
+
+#. Error message
+#: sabnzbd/postproc.py
+msgid "Folder %s is outside the Complete folder, this is not allowed"
+msgstr "%s dizini Tamamlanmış dizininin dışındadır, buna izin verilmez"
 
 #. Error message
 #: sabnzbd/postproc.py
@@ -1970,6 +2015,32 @@ msgstr "Mevcut olmayan %s sunucu için zamanlama"
 #: sabnzbd/scheduler.py
 msgid "Trying to set status of non-existing server %s"
 msgstr "Mevcut olmayan %s sunucu için durum ayarlanmaya çalışılıyor"
+
+#: sabnzbd/security.py
+msgid ""
+"X-Forwarded-For received while verify_xff_header is off, turn it on and list"
+" %s in xff_trusted_hosts"
+msgstr ""
+"verify_xff_header devre dışı olduğu hâlde X-Forwarded-For alındı, onu "
+"etkinleştirin ve %s unsurunu xff_trusted_hosts unsurunda listeleyin"
+
+#: sabnzbd/security.py
+msgid "X-Forwarded-For received from %s, which is not in xff_trusted_hosts"
+msgstr ""
+"%s unsurundan X-Forwarded-For alındı, ki bu xff_trusted_hosts unsurunda "
+"mevcut değil"
+
+#: sabnzbd/security.py
+msgid "X-Forwarded-For from %s does not name a client address"
+msgstr "%s unsurundan X-Forwarded-For, bir istemci adresi belirtmiyor"
+
+#: sabnzbd/security.py
+msgid ""
+"Forwarded is not supported, configure the proxy to send X-Forwarded-For "
+"instead"
+msgstr ""
+"Forwarded yani iletildi desteklenmiyor, vekil sunucuyu bunun yerine "
+"X-Forwarded-For göndermesi için yapılandırın"
 
 #. PP phase "filejoin"
 #: sabnzbd/skintext.py
@@ -2287,6 +2358,10 @@ msgid "Cancel"
 msgstr "İptal"
 
 #: sabnzbd/skintext.py
+msgid "Close"
+msgstr "Kapat"
+
+#: sabnzbd/skintext.py
 msgid "Log in"
 msgstr "Oturum aç"
 
@@ -2401,6 +2476,11 @@ msgstr "Özel"
 #: sabnzbd/skintext.py
 msgid "Search"
 msgstr "Ara"
+
+#. Config menu item for the newznab indexer search
+#: sabnzbd/skintext.py
+msgid "Indexers"
+msgstr "Dizinleyiciler"
 
 #: sabnzbd/skintext.py
 msgid "Are you sure you want to shutdown SABnzbd?"
@@ -2775,12 +2855,6 @@ msgstr ""
 "evvel duraklatılacak ve sonradan devam edecektir."
 
 #: sabnzbd/skintext.py
-msgid "<br />If authentication is enabled, you will need to login again."
-msgstr ""
-"<br />Eğer kimlik doğrulama etkinleştirilmiş ise, yeniden oturum açmanız "
-"gerekecektir."
-
-#: sabnzbd/skintext.py
 msgid "Advanced"
 msgstr "Gelişmiş"
 
@@ -2809,23 +2883,15 @@ msgstr "Değişiklikler kaydedilmedi ve kaybolacaklardır."
 
 #: sabnzbd/skintext.py
 msgid ""
-"When your IP address changes or SABnzbd is restarted the session will "
-"expire."
+"Stay logged in on this browser instead of being signed out when you close "
+"it."
 msgstr ""
-"Oturum, IP adresiniz değiştiğinde veya SABnzbd tekrar başlatıldığında sona "
-"erecektir."
+"Tarayıcıyı kapattığınızda oturumun sonlanmasından ziyade bu tarayıcıda "
+"oturum açık kalsın"
 
 #: sabnzbd/skintext.py
 msgid "Enable 7zip"
 msgstr "7zip'i Etkinleştir"
-
-#: sabnzbd/skintext.py
-msgid ""
-"Speed up repairs by installing par2cmdline-turbo, it is available for many "
-"platforms."
-msgstr ""
-"Tamirleri süratlendirmek için par2cmdline-turbo'yu kurun, birçok platform "
-"için mevcuttur."
 
 #: sabnzbd/skintext.py
 msgid "Version"
@@ -2875,10 +2941,6 @@ msgstr "SABnzbd'nin dinleyeceği bağlantı noktası (port)."
 #: sabnzbd/skintext.py
 msgid "Web Interface Theme"
 msgstr "Web Arayüz Teması"
-
-#: sabnzbd/skintext.py
-msgid "Choose a theme."
-msgstr "Bir tema seçin."
 
 #: sabnzbd/skintext.py
 msgid "SABnzbd Username"
@@ -2983,6 +3045,50 @@ msgstr ""
 "kullandığınızda faal değildir!"
 
 #: sabnzbd/skintext.py
+msgid ""
+"SABnzbd can search one or more Indexers to find relevant NZBs. An indexer is"
+" a website that indexes Usenet content in order to help you find NZBs. To "
+"use the Indexer Search within SABnzbd to find relevant NZBs, you will need "
+"to sign up for an account at one or more indexers. An indexer account is "
+"separate from a Usenet provider account, which is required to download. "
+"Every enabled indexer is searched simultaneously and the results are "
+"combined. "
+msgstr ""
+"SABnzbd bir veya daha fazla dizinleyicide ilgili NZB dosyaları bulmak için "
+"arama yapabilir. Dizinleyici, NZB dosyalarını bulmanıza yardımcı olmak için "
+"Usenet içeriğini endeksleyen bir İnternet sitesidir. Alakalı NZB dosyaları "
+"bulmak maksadıyla SABnzbd içinden Dizinleyici Araması'nı kullanmak için bir "
+"veya daha fazla dizinleyicide hesap oluşturmanız gerekecektir. Dizinleyici "
+"hesapları, indirme yapmak için gerekli olan Usenet sağlayıcı hesaplarından "
+"ayrıdır. Her etkinleştirilmiş dizinleyicide aramalar aynı anda yapılır ve "
+"sonuçlar birleştirilir."
+
+#: sabnzbd/skintext.py
+msgid "Enable Indexer Search"
+msgstr "Dizinleyici Aramasını Etkinleştir"
+
+#: sabnzbd/skintext.py
+msgid "Indexer URL"
+msgstr "Dizinleyici URL"
+
+#: sabnzbd/skintext.py
+msgid "API Key"
+msgstr "API Anahtarı"
+
+#: sabnzbd/skintext.py
+msgid "Testing indexer..."
+msgstr "Dizinleyici deneniyor…"
+
+#: sabnzbd/skintext.py
+msgid "Test failed"
+msgstr "Deneme başarısız oldu"
+
+#. Button to test an indexer connection
+#: sabnzbd/skintext.py
+msgid "Test"
+msgstr "Dene"
+
+#: sabnzbd/skintext.py
 msgid "Maximum line speed"
 msgstr "Hattın azami hızı"
 
@@ -3023,6 +3129,14 @@ msgstr ""
 "yedeklemesini oluştur.<br>Eğer Yedekleme Dizini ayarlanmamışsa, yedekleme "
 "Tamamlanmış İndirme Dizini'nde oluşturulacaktır. <br>Yinelenen yedeklemeler,"
 " Zamanlaylıcı sayfasında yapılandırılabilirler."
+
+#: sabnzbd/skintext.py
+msgid ""
+"Some security related settings will not be restored, in order to prevent "
+"abuse."
+msgstr ""
+"Suistimalleri önlemek amacıyla, bazı güvenlikle alakalı ayarlar geri "
+"getirilmeyecektir."
 
 #: sabnzbd/skintext.py
 msgid "Cleanup List"
@@ -3104,10 +3218,6 @@ msgid ""
 msgstr ""
 "SABnzbd'yi dilinize tercüme etmemize yardımcı olun!<br/>Şurada tercüme "
 "edilmemiş metinleri ekleyin veya mevcut tercümeleri iyileştirin:"
-
-#: sabnzbd/skintext.py
-msgid "API Key"
-msgstr "API Anahtarı"
 
 #: sabnzbd/skintext.py
 msgid "This key will give 3rd party programs full access to SABnzbd."
@@ -3285,14 +3395,6 @@ msgstr "Betik Dizini"
 #: sabnzbd/skintext.py
 msgid "Folder containing user scripts."
 msgstr "Kullanıcı betiklerini içeren dizin."
-
-#: sabnzbd/skintext.py
-msgid "Email Templates Folder"
-msgstr "E-posta Şablon Dizini"
-
-#: sabnzbd/skintext.py
-msgid "Folder containing user-defined email templates."
-msgstr "Kullanıcı tarafından tanımlanmış e-posta şablonlarını içeren dizin."
 
 #: sabnzbd/skintext.py
 msgid "Password file"
@@ -3560,10 +3662,6 @@ msgid "Executed after the queue finishes downloading."
 msgstr "Kuyruğun indirmesi tamamlandığında çalıştırılır."
 
 #: sabnzbd/skintext.py
-msgid "Extra PAR2 Parameters"
-msgstr "İlave PAR2 Parametreleri"
-
-#: sabnzbd/skintext.py
 msgid "Nice Parameters"
 msgstr "'Nice' Parametreleri"
 
@@ -3574,6 +3672,11 @@ msgstr "'IONice' Parametreleri"
 #: sabnzbd/skintext.py
 msgid "External process priority"
 msgstr "Harici işlem önceliği"
+
+#. Config->Switches
+#: sabnzbd/skintext.py
+msgid "Applies to external programs (unrar, 7zip and scripts)."
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
@@ -3738,8 +3841,8 @@ msgid "Naming"
 msgstr "İsimlendirme"
 
 #: sabnzbd/skintext.py
-msgid "How much can be downloaded this month (K/M/G)"
-msgstr "Bu ay ne kadar indirme yapılabileceği (K/M/G)"
+msgid "How much can be downloaded this Quota period (K/M/G)"
+msgstr "Bu kota süresinde ne kadar indirme yapılabileceği (K/M/G)"
 
 #. Reset day of the download quota
 #: sabnzbd/skintext.py
@@ -3925,7 +4028,7 @@ msgstr ""
 "Bağlantı kopması durumunda, indirme kuyruğu bu sunucuyu atlamak yerine "
 "birkaç dakikalığına duraklatılacaktır"
 
-#. Server optional tickbox
+#. Server optional tickbox - Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Optional"
 msgstr "Seçime Dayalı"
@@ -4017,21 +4120,54 @@ msgstr "Güncel Zamanlayıcılar"
 
 #: sabnzbd/skintext.py
 msgid ""
-"The checkbox next to the feed name should be ticked for the feed to be "
-"enabled and be automatically checked for new items.<br />When a feed is "
-"added, it will only pick up new items and not anything already in the RSS "
-"feed unless you press \"Force Download\"."
+"No feeds yet. Add a feed and SABnzbd will automatically download new items "
+"that match its filters."
 msgstr ""
-"Beslemenin etkinleştirilmesi ve otomatik olarak yeni unsurlar için kontrol "
-"edilmesi için besleme isminin yanındaki kutucuğun işaretlenmesi gerekir.<br "
-"/>Yeni bir besleme eklendiğinde sadece yeni unsurları dikkate alacaktır, "
-"\"İndirmeyi Zorla\" düğmesine basmassanız RSS beslemesinde zaten bulunan "
-"şeyleri dikkate almayacaktır."
+"Henüz hiçbir besleme yok. Bir besleme ekleyin, ardından SABnzbd "
+"süzgeçleriyle eşleşen yeni unsurları otomatik olarak indirecektir."
 
-#. Config->RSS, placeholder (cannot be too long)
 #: sabnzbd/skintext.py
-msgid "Seperate multiple URLs by a comma"
-msgstr "Birden fazla URL'leri virgülle ayırın"
+msgid "Automatically check this feed for new items."
+msgstr "Bu beslemedeki yeni unsurları otomatik olarak kontrol et."
+
+#: sabnzbd/skintext.py
+msgid "Add more URLs to combine several feeds into one."
+msgstr ""
+"Birden fazla beslemeyi bir beslemede birleştirmek için daha fazla URL ekle."
+
+#: sabnzbd/skintext.py
+msgid ""
+"Only items that appear after adding the feed are downloaded. Use \"Force "
+"Download\" to also get the items already in the feed."
+msgstr ""
+"Sadece besleme eklendikten sonra beliren unsurlar indirilir. Beslemede "
+"hâlihazırda mevcut olan unsurları da almak için \"İndirmeyi Zorla\" "
+"kullanın."
+
+#. Config->RSS button
+#: sabnzbd/skintext.py
+msgid "Add Feed"
+msgstr "Besleme Ekle"
+
+#. Config->RSS button
+#: sabnzbd/skintext.py
+msgid "Remove Feed"
+msgstr "Beslemeyi Kaldır"
+
+#. Config->RSS button to open the filters of a feed
+#: sabnzbd/skintext.py
+msgid "Filters"
+msgstr "Süzgeçler"
+
+#. Config->RSS, button to add another feed URL
+#: sabnzbd/skintext.py
+msgid "Add URL"
+msgstr "URL Ekle"
+
+#. Config->RSS, tooltip of button to remove a feed URL
+#: sabnzbd/skintext.py
+msgid "Remove URL"
+msgstr "URL Kaldır"
 
 #. Config->RSS button
 #: sabnzbd/skintext.py
@@ -4045,8 +4181,13 @@ msgstr "İndirmeyi Zorla"
 
 #. Config->RSS edit button
 #: sabnzbd/skintext.py
-msgid "Edit"
-msgstr "Düzenle"
+msgid "Edit Feed"
+msgstr "Beslemeyi Düzenle"
+
+#. Config->RSS shown for a filter that cannot be used
+#: sabnzbd/skintext.py
+msgid "Incorrect filter"
+msgstr ""
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4067,6 +4208,19 @@ msgstr "Tür"
 #: sabnzbd/skintext.py
 msgid "Filter"
 msgstr "Filtre"
+
+#. Config->RSS feed option
+#: sabnzbd/skintext.py
+msgid "Fetch duplicates"
+msgstr "Tekrarlananları getir"
+
+#: sabnzbd/skintext.py
+msgid ""
+"Fetch the NZB before checking for duplicates. Use for feeds that only remove"
+" items once they are fetched."
+msgstr ""
+"NZB dosyasını tekrarlanan unsurları kontrol etmeden önce getir. Unsurları "
+"sadece getirildikten sonra kaldıran beslemeler için kullanın."
 
 #. Config->RSS filter-type selection menu
 #: sabnzbd/skintext.py
@@ -4135,6 +4289,14 @@ msgid ""
 msgstr ""
 "Eğer sadece <em>Varsayılan</em> kategorisi seçildiyse, bildirimler tüm "
 "kategorilerdeki işler için etkinleştirilir."
+
+#: sabnzbd/skintext.py
+msgid ""
+"User-defined email template folder can be set in your configuration file "
+"using <code>email_dir</code>."
+msgstr ""
+"Kullanıcı tarafından belirlenen e-posta şablon dizini, "
+"<code>email_dir</code> kullanarak yapılandırma dosyanızda ayarlanabilir."
 
 #: sabnzbd/skintext.py
 msgid "Email Notification On Job Completion"
@@ -4351,7 +4513,7 @@ msgstr "Kişisel API anahtarı"
 msgid "Your personal Pushbullet API key (required)"
 msgstr "Kişisel Pushbullet API anahtarınız (gerekli)"
 
-#. Pushbullet settings
+#. Pushbullet settings - Column: the browser/user-agent of the session
 #: sabnzbd/skintext.py
 msgid "Device"
 msgstr "Cihaz"
@@ -4413,7 +4575,7 @@ msgstr "Bildirim betiğini etkinleştir"
 msgid "Executes a custom script"
 msgstr "Kişiselleştirilmiş bir betik çalıştırır"
 
-#. Notification Scriptsettings
+#. Notification Script settings
 #: sabnzbd/skintext.py
 msgid "Which script should we execute for notification?"
 msgstr "Bildirim için hangi betiği çalıştırmamız gerekir?"
@@ -4451,6 +4613,21 @@ msgstr "Dizin/Yol"
 #: sabnzbd/skintext.py
 msgid "Indexer Categories / Groups"
 msgstr "İndeksleyici Kategorileri / Gruplar"
+
+#. Config->Sorting, label of an example in the help
+#: sabnzbd/skintext.py
+msgid "Example"
+msgstr ""
+
+#. Config->Sorting, label of the resolution in the sorting examples
+#: sabnzbd/skintext.py
+msgid "Resolution"
+msgstr ""
+
+#. Config->Sorting, label of the list of valid properties
+#: sabnzbd/skintext.py
+msgid "Valid properties"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"
@@ -4752,6 +4929,56 @@ msgid "Clear search"
 msgstr "Aramayı temizle"
 
 #: sabnzbd/skintext.py
+msgid ""
+"Search by name, or refine with filters <code>cat:</code>, "
+"<code>status:</code> and <code>priority:</code> (Queue). For example: "
+"<code>my show cat:tv</code>"
+msgstr ""
+"İsimle arama yapın veya <code>kat:</code>, <code>durum:</code> ve "
+"<code>öncelik</code> (Kuyruk) süzgeçleriyle aramayı daraltın. Mesela: "
+"<code>benim programım kat:tv</code>"
+
+#: sabnzbd/skintext.py
+msgid "Search indexers"
+msgstr "Dizinleyicilerde ara"
+
+#: sabnzbd/skintext.py
+msgid "Searching"
+msgstr "Arama devam ediyor"
+
+#: sabnzbd/skintext.py
+msgid "Manage indexers"
+msgstr "Dizinleyicileri yönet"
+
+#: sabnzbd/skintext.py
+msgid ""
+"To search for NZBs, configure an indexer on the Config - Indexers page. To "
+"use the Indexer Search within SABnzbd to find relevant NZBs, you will need "
+"to sign up for an account at one or more indexers. An indexer account is "
+"separate from a Usenet provider account, which is required to download."
+msgstr ""
+"NZB dosyaları aramak için, Yapılandırma - Dizinleyiciler sayfasında bir "
+"dizinleyici yapılandırın. Alakalı NZB dosyaları bulmak maksadıyla SABnzbd "
+"içinde Dizinleyici Araması'nı kullanmak için bir veya daha fazla "
+"dizinleyicide hesap oluşturmanız gerekecektir. Dizinleyici hesapları, "
+"indirme yapmak için gerekli olan Usenet sağlayıcı hesaplarından ayrıdır."
+
+#: sabnzbd/skintext.py
+msgid "Password protected"
+msgstr "Parolayla korunmuş"
+
+#: sabnzbd/skintext.py
+msgid "All categories"
+msgstr "Tüm kategoriler"
+
+#: sabnzbd/skintext.py
+msgid ""
+"%s results available, only the 100 latest results for each indexer are "
+"shown."
+msgstr ""
+"%s sonuç mevcut, her bir dizinleyici için sadece son 100 sonuç gösteriliyor."
+
+#: sabnzbd/skintext.py
 msgid "Multi-Operations"
 msgstr "Çoklu-İşlemler"
 
@@ -4798,6 +5025,10 @@ msgid "WARNING:"
 msgstr "İKAZ:"
 
 #: sabnzbd/skintext.py
+msgid "ERROR:"
+msgstr "HATA:"
+
+#: sabnzbd/skintext.py
 msgid "Fetch"
 msgstr "Al"
 
@@ -4834,6 +5065,14 @@ msgid "Extra history columns"
 msgstr "Ek tarihçe sütunları"
 
 #: sabnzbd/skintext.py
+msgid "Progress"
+msgstr "İlerleme"
+
+#: sabnzbd/skintext.py
+msgid "Actions"
+msgstr "Eylemler"
+
+#: sabnzbd/skintext.py
 msgid "page"
 msgstr "sayfa"
 
@@ -4865,6 +5104,45 @@ msgstr "Engeli kaldır"
 msgid "Orphaned jobs"
 msgstr "Öksüz işler"
 
+#. Hamburger-menu item and modal title
+#: sabnzbd/skintext.py
+msgid "Active sessions"
+msgstr "Etkin oturumlar"
+
+#. Column: when the session was created
+#: sabnzbd/skintext.py
+msgid "Signed in"
+msgstr "Oturum açıldı"
+
+#. Column: when the session was last used
+#: sabnzbd/skintext.py
+msgid "Last seen"
+msgstr "Son görülme vakti"
+
+#. Column: when the session expires
+#: sabnzbd/skintext.py
+msgid "Expires"
+msgstr "Süre dolumu"
+
+#. Column: where the session is used from
+#: sabnzbd/skintext.py
+msgid "IP address"
+msgstr "IP adresi"
+
+#. Accessible name for the icon-only revoke button
+#: sabnzbd/skintext.py
+msgid "Revoke"
+msgstr "Geri al"
+
+#. Button: sign out every session
+#: sabnzbd/skintext.py
+msgid "Revoke all sessions"
+msgstr "Tüm oturumları iptal et"
+
+#: sabnzbd/skintext.py
+msgid "This signs out every device, including this one."
+msgstr "Bu, bu cihaz dahil her cihazın oturumunu kapatır."
+
 #: sabnzbd/skintext.py
 msgid "Send back to queue"
 msgstr "Kuyruğa geri gönder"
@@ -4890,8 +5168,8 @@ msgid "Fetch NZB from URL"
 msgstr "URL konumundan NZB al"
 
 #: sabnzbd/skintext.py
-msgid "Upload NZB"
-msgstr "NZB Yükle"
+msgid "Drop NZB files here or click to browse"
+msgstr "NZB dosyalarını buraya bırakın veya taramak için tıklayın"
 
 #: sabnzbd/skintext.py
 msgid "Optionally specify a filename"
@@ -4924,6 +5202,10 @@ msgid ""
 msgstr ""
 "Bir işi tekrar denediğinizde, 'Kopya Tespiti' ve 'Tamamlanamayacak işleri "
 "iptal et' devre dışı bırakılır."
+
+#: sabnzbd/skintext.py
+msgid "More"
+msgstr "Dahası"
 
 #: sabnzbd/skintext.py
 msgid "View Script Log"

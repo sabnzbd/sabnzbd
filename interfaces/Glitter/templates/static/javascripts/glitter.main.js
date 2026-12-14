@@ -7,6 +7,7 @@ function ViewModel() {
     self.queue = new QueueListModel(this);
     self.history = new HistoryListModel(this);
     self.filelist = new Fileslisting(this);
+    self.nzbsearch = new NzbSearchModel(this);
 
     // Set status varibales
     self.isRestarting = ko.observable(false);
@@ -51,6 +52,10 @@ function ViewModel() {
     self.allMessages = ko.observableArray([]);
     self.finishaction = ko.observable();
     self.speedHistory = [];
+
+    // Active login sessions (hamburger menu -> Active sessions)
+    self.hasSessionInfo = ko.observable(false);
+    self.sessions = ko.observableArray([]);
 
     // Statusinfo container
     self.hasStatusInfo = ko.observable(false);
@@ -107,11 +112,7 @@ function ViewModel() {
 
     // Dynamic icon
     self.SABIcon = ko.pureComputed(function() {
-        if (self.downloadsPaused()) {
-            return './staticcfg/ico/faviconpaused.ico?v=1.1.0';
-        } else {
-            return './staticcfg/ico/favicon.ico?v=1.1.0';
-        }
+        return './staticcfg/ico/' + (self.downloadsPaused() ? 'faviconpaused' : 'favicon');
     })
 
     // Dynamic queue length check
@@ -425,7 +426,7 @@ function ViewModel() {
     self.openCustomPauseTime = function() {
         // Was it loaded already?
         if (!Date.i18n) {
-            jQuery.getScript('./static/javascripts/date.min.js').then(function() {
+            jQuery.getScript(dateScriptUrl).then(function() {
                 // After loading we start again
                 self.openCustomPauseTime()
             })
@@ -624,15 +625,20 @@ function ViewModel() {
         // Get filename
         var fileName = $(event.target).val().replace(/\\/g, '/').replace(/.*\//, '');
         // Set label
-        if (fileName) $('.btn-file em').text(fileName)
+        if (fileName) $(event.target).closest('.btn-file').find('em').text(fileName)
+    }
+
+    // Add right away when files are picked in the Add NZB modal
+    self.addNZBFromBrowse = function(data, event) {
+        self.addNZB(event.target.form)
     }
 
     // Add NZB form
     self.addNZB = function(form) {
         // Anything?
         if (!$(form.nzbFile)[0].files[0] && !$(form.nzbURL).val()) {
-            $('.btn-file, input[name="nzbURL"]').attr('style', 'border-color: red !important')
-            setTimeout(function() { $('.btn-file, input[name="nzbURL"]').css('border-color', '') }, 2000)
+            $('#modal-add-nzb .btn-file, input[name="nzbURL"]').attr('style', 'border-color: red !important')
+            setTimeout(function() { $('#modal-add-nzb .btn-file, input[name="nzbURL"]').css('border-color', '') }, 2000)
             return false;
         }
 
@@ -642,9 +648,8 @@ function ViewModel() {
 
         // Upload file using the method we also use for drag-and-drop
         if ($(form.nzbFile)[0].files[0]) {
+            // Upload hides the modal and resets the form
             self.addNZBFromFile($(form.nzbFile)[0].files);
-            // Hide modal, upload will reset the form
-            $("#modal-add-nzb").modal("hide");
             // Re-enable the buttons
             submit_buttons.attr("disabled", false)
         } else if ($(form.nzbURL).val()) {
@@ -677,11 +682,19 @@ function ViewModel() {
       $('input[name="nzbURL"]').focus();
     })
 
+    // Load indexer capabilities lazily and focus the query box when Search opens
+    $('#modal-nzbsearch').on('shown.bs.modal', function() {
+      self.nzbsearch.loadCapabilities();
+      $('#modal-nzbsearch .nzbsearch-query input').focus();
+    })
+
     // From the upload or filedrop
     self.addNZBFromFile = function(files, fileindex) {
         // First file
         if (fileindex === undefined) {
             fileindex = 0
+            // Settings are taken from the modal, so close it (also on drag-and-drop)
+            $("#modal-add-nzb").modal("hide")
         }
         var file = files[fileindex]
         fileindex++
@@ -702,7 +715,6 @@ function ViewModel() {
         data.append("priority", $('#modal-add-nzb select[name="Priority"]').val())
         data.append("pp", $('#modal-add-nzb select[name="Processing"]').val())
         data.append("script", $('#modal-add-nzb select[name="Post-processing"]').val())
-        data.append("apikey", apiKey);
 
         // Add this one
         $.ajax({
@@ -725,7 +737,6 @@ function ViewModel() {
                 // Reset the form
                 $('#modal-add-nzb form').trigger('reset');
                 $('#nzbname').val('')
-                $('.btn-file em').html(glitterTranslate.chooseFile + '&hellip;')
             }
         }).fail(function(xhr, status, error) {
             // Update the uploading notification text to show error
@@ -749,6 +760,8 @@ function ViewModel() {
 
         // Show loading text for performance measures
         if (statusPerformance) {
+            // Hide tooltip first, otherwise it stays forever because the button gets hidden
+            $(event.currentTarget).tooltip('hide')
             self.hasPerformanceInfo(false)
         }
 
@@ -788,6 +801,28 @@ function ViewModel() {
             self.hasStatusInfo(true)
             self.hasPerformanceInfo(true)
         });
+    }
+
+    // Load the list of active login sessions
+    self.loadSessions = function() {
+        self.hasSessionInfo(false)
+        callAPI({ mode: 'sessions' }).then(function(data) {
+            self.sessions(data.sessions || [])
+            self.hasSessionInfo(true)
+        })
+    }
+
+    // Revoke a single session
+    self.revokeSession = function(session) {
+        callAPI({ mode: 'sessions', name: 'delete', value: session.id }).then(self.loadSessions)
+    }
+
+    // Revoke every session, this device included
+    self.revokeAllSessions = function() {
+        if (!confirm(glitterTranslate.sessionRevokeAllConfirm)) return;
+        callAPI({ mode: 'sessions', name: 'delete_all' }).then(function() {
+            location.reload()
+        })
     }
 
     // Download a test-NZB
@@ -888,7 +923,7 @@ function ViewModel() {
         callAPI({
             mode: "status",
             name: $(htmlElement.currentTarget).data('action'),
-            value: $("<div/>").html(folder).text()
+            value: folder
         }).then(function() {
             // Refresh
             self.loadStatusInfo(true, true)
@@ -1224,7 +1259,7 @@ function ViewModel() {
             }
         });
         $(document).bind('keydown', 'c', function(e) {
-            window.location.href = './config/';
+            window.location.href = './config';
         });
         $(document).bind('keydown', 's', function(e) {
             // Update the data
