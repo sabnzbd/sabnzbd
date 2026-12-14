@@ -23,7 +23,7 @@ import json
 import os
 import xml.etree.ElementTree as ET
 from dataclasses import fields
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from unittest.mock import Mock
 
 import pytest
@@ -135,7 +135,7 @@ class TestParsing:
             "<rss><channel><item><link>https://example.com/item.nzb</link></item></channel></rss>"
         )
         results, _ = indexer.search("item")
-        assert results[0].age == datetime(1970, 1, 1, tzinfo=timezone.utc)
+        assert results[0].age == datetime(1970, 1, 1, tzinfo=UTC)
 
     @pytest.mark.parametrize(
         ("details_url", "expected"),

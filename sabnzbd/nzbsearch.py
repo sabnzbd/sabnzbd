@@ -32,7 +32,7 @@ import logging
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from email.utils import parsedate_to_datetime
 from threading import Lock
 
@@ -46,7 +46,7 @@ from sabnzbd.misc import get_base_url, int_conv, to_units
 
 SEARCH_LIMIT = 100  # latest results requested per indexer
 DEFAULT_TIMEOUT = 15  # seconds per indexer request; not user-configurable
-UNKNOWN_AGE = datetime(1970, 1, 1, tzinfo=timezone.utc)
+UNKNOWN_AGE = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class IndexerError(Exception):
@@ -189,14 +189,14 @@ class Indexer:
             except (TypeError, ValueError):
                 age = UNKNOWN_AGE
             if age.tzinfo is None:
-                age = age.replace(tzinfo=timezone.utc)
+                age = age.replace(tzinfo=UTC)
             results.append(
                 SearchResult(
                     title=text_from_element(item, "title"),
                     url=link,
                     baselink=self.baselink,
                     size_str=to_units(size, "B"),
-                    age=age.astimezone(timezone.utc),
+                    age=age.astimezone(UTC),
                     category=text_from_element(item, "category"),
                     details_url=details_url,
                     password=attrs.get("password") not in ("", "0", None),

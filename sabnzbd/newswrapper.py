@@ -607,15 +607,11 @@ class NNTP:
             # Allow those pesky virus-scanners to inject their scanning certificates
             if self.nw.server.ssl_verify <= 2:
                 self.nw.server.ssl_context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-                # This flag is only available for Python 3.10 and above
-                if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
-                    self.nw.server.ssl_context.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+                self.nw.server.ssl_context.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
             else:
                 # Make sure it's enabled for Strict mode, also pre-3.13
                 self.nw.server.ssl_context.verify_flags |= ssl.VERIFY_X509_STRICT
-                # This flag is only available for Python 3.10 and above
-                if hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
-                    self.nw.server.ssl_context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+                self.nw.server.ssl_context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
 
             # Only verify hostname when Medium or Strict
             if self.nw.server.ssl_verify <= 1:

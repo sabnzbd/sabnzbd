@@ -28,8 +28,8 @@ import threading
 import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Optional, Any, Generator, Iterable
-from enum import Enum
+from typing import Optional, Any, Generator, Iterable, Self
+from enum import StrEnum
 from dateutil.relativedelta import relativedelta
 from more_itertools import batched
 
@@ -76,7 +76,7 @@ _AGE_UNIT_FIELD = {
 }
 
 
-class RSSState(str, Enum):
+class RSSState(StrEnum):
     """Primary RSS entry state."""
 
     GOOD = "G"  # Matched by filter rules (should be grabbed)
@@ -85,7 +85,7 @@ class RSSState(str, Enum):
     EXPIRED = "X"  # No longer in feed (marked for cleanup)
 
 
-class FeedRuleType(str, Enum):
+class FeedRuleType(StrEnum):
     """Type of RSS feed filter rule"""
 
     ACCEPT = "A"  # Accept on title regex match (positive)
@@ -123,7 +123,7 @@ class ResolvedEntry:
     episode: int
     seen_at: datetime.datetime = field(
         # When last seen in feed and evaluated
-        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
+        default_factory=lambda: datetime.datetime.now(datetime.UTC)
     )
     downloaded_at: Optional[datetime.datetime] = None  # When added to queue
     archived_at: Optional[datetime.datetime] = None  # When expired
@@ -225,12 +225,12 @@ class ResolvedEntry:
         # Try newznab attribute first, this is the correct one
         try:
             # Convert it to format that calc_age understands
-            age = datetime.datetime(*entry["newznab"]["usenetdate_parsed"][:6], tzinfo=datetime.timezone.utc)
+            age = datetime.datetime(*entry["newznab"]["usenetdate_parsed"][:6], tzinfo=datetime.UTC)
         except Exception:
             # Date from feed (usually lags behind)
             try:
                 # Convert it to format that calc_age understands
-                age = datetime.datetime(*entry.published_parsed[:6], tzinfo=datetime.timezone.utc)
+                age = datetime.datetime(*entry.published_parsed[:6], tzinfo=datetime.UTC)
             except Exception:
                 pass
 
@@ -283,7 +283,7 @@ class ResolvedEntry:
             title=item["title"],
             infourl=item["infourl"],
             size=item["size"],
-            age=datetime.datetime.fromtimestamp(item["age"], tz=datetime.timezone.utc).astimezone(),
+            age=datetime.datetime.fromtimestamp(item["age"], tz=datetime.UTC).astimezone(),
             season=item["season"],
             episode=item["episode"],
             category=item["category"],
@@ -295,16 +295,16 @@ class ResolvedEntry:
             state=RSSState(item["state"]),
             initial_scan=bool(item["initial_scan"]),
             downloaded_at=(
-                datetime.datetime.fromtimestamp(item["downloaded_at"], tz=datetime.timezone.utc).astimezone()
+                datetime.datetime.fromtimestamp(item["downloaded_at"], tz=datetime.UTC).astimezone()
                 if item["downloaded_at"]
                 else None
             ),
             archived_at=(
-                datetime.datetime.fromtimestamp(item["archived_at"], tz=datetime.timezone.utc).astimezone()
+                datetime.datetime.fromtimestamp(item["archived_at"], tz=datetime.UTC).astimezone()
                 if item["archived_at"]
                 else None
             ),
-            seen_at=(datetime.datetime.fromtimestamp(item["seen_at"], tz=datetime.timezone.utc).astimezone()),
+            seen_at=(datetime.datetime.fromtimestamp(item["seen_at"], tz=datetime.UTC).astimezone()),
         )
 
 
@@ -429,7 +429,7 @@ class FeedRule:
 
         # Cutoff instant; using relativedelta means calendar units (years) respect
         # variable-length years/leap days relative to "now" (age is always tz-aware).
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         cutoff = now - relativedelta(**{_AGE_UNIT_FIELD[unit]: amount})
 
         match comparator:
@@ -486,7 +486,7 @@ class FeedConfig:
         return any(rule.type in types for rule in self.rules)
 
     @classmethod
-    def from_config(cls, c: config.ConfigRSS) -> "FeedConfig":
+    def from_config(cls, c: config.ConfigRSS) -> Self:
         """Build a FeedConfig from a RSS config."""
         rules: list[FeedRule] = []
         for cat, pp, script, filter_type, value, priority, enabled in c.filters():
@@ -625,7 +625,7 @@ class RSSRepository:
 
         Expired links older than 7 days are removed
         """
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         limit = int((now - datetime.timedelta(days=7)).timestamp())
 
         if new_urls:
@@ -648,7 +648,7 @@ class RSSRepository:
                   AND url IN (SELECT url FROM temp_urls)
             """,
                 (
-                    int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
+                    int(datetime.datetime.now(datetime.UTC).timestamp()),
                     feed,
                 ),
             )
@@ -771,7 +771,7 @@ class RSSRepository:
         self.db.execute(
             "UPDATE rss SET archived_at = ? WHERE feed = ? AND state = ?",
             (
-                int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
+                int(datetime.datetime.now(datetime.UTC).timestamp()),
                 feed,
                 RSSState.DOWNLOADED,
             ),
@@ -861,7 +861,7 @@ class RSSRepository:
             "UPDATE rss SET state = ?, downloaded_at = ? WHERE feed = ? AND url = ?",
             (
                 RSSState.DOWNLOADED,
-                int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
+                int(datetime.datetime.now(datetime.UTC).timestamp()),
                 feed,
                 url,
             ),
@@ -905,7 +905,7 @@ class RSSRepository:
                         datetime.datetime(
                             *job.get("time_downloaded")[:6],
                             tzinfo=datetime.timezone(datetime.timedelta(seconds=job.get("time_downloaded").tm_gmtoff)),
-                        ).astimezone(datetime.timezone.utc)
+                        ).astimezone(datetime.UTC)
                         if job.get("time_downloaded", None)
                         else None
                     )
@@ -917,7 +917,7 @@ class RSSRepository:
                         size=job.get("size", 0),
                         age=(
                             # datetime.datetime: with no tzinfo
-                            job.get("age").replace(tzinfo=local_tz).astimezone(datetime.timezone.utc)
+                            job.get("age").replace(tzinfo=local_tz).astimezone(datetime.UTC)
                             if job.get("age", None)
                             else None
                         ),
@@ -935,7 +935,7 @@ class RSSRepository:
                             # float timestamp
                             datetime.datetime.fromtimestamp(job.get("time", 0))
                             .replace(tzinfo=local_tz)
-                            .astimezone(datetime.timezone.utc)
+                            .astimezone(datetime.UTC)
                         ),
                         archived_at=(
                             # Time of archiving/hiding is not stored

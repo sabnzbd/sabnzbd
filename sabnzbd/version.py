@@ -6,5 +6,5 @@
 # You MUST use double quotes (so " and not ')
 # Do not forget to update the appdata file for every major release!
 
-__version__ = "5.2.0RC4"
+__version__ = "5.3.0-dev"
 __baseline__ = "unknown"

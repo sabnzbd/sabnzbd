@@ -91,7 +91,7 @@ def _build_random_store(
                 title=f"Title {fi}-{ji}",
                 infourl=f"http://example.test/info/{fi}/{ji}",
                 size=1000 + ji,
-                age=datetime.datetime.now(datetime.timezone.utc),
+                age=datetime.datetime.now(datetime.UTC),
                 season=1,
                 episode=1,
                 category="category",
@@ -175,7 +175,7 @@ class TestRSS:
         assert job.season == 4
         assert job.size == 1209464000
 
-        adjusted_date = datetime.datetime(2018, 4, 13, 5, 46, 25, tzinfo=datetime.timezone.utc)
+        adjusted_date = datetime.datetime(2018, 4, 13, 5, 46, 25, tzinfo=datetime.UTC)
         assert job.age == adjusted_date
 
     def test_rss_nzedb_parser(self, httpserver: HTTPServer, tmp_rss):
@@ -203,7 +203,7 @@ class TestRSS:
         assert job.season == 2018
         assert job.size == 5164539914
 
-        adjusted_date = datetime.datetime(2019, 3, 2, 17, 18, 7, tzinfo=datetime.timezone.utc)
+        adjusted_date = datetime.datetime(2019, 3, 2, 17, 18, 7, tzinfo=datetime.UTC)
         assert job.age == adjusted_date
 
     def test_rss_link(self, httpserver: HTTPServer, tmp_rss):
@@ -226,7 +226,7 @@ class TestRSS:
         assert job.infourl == "https://sabnzbd.org/rss_link"
         assert job.size == 200
 
-        adjusted_date = datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.timezone.utc)
+        adjusted_date = datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.UTC)
         assert job.age == adjusted_date
 
     def test_rss_enclosure_no_nzb(self, httpserver: HTTPServer, tmp_rss):
@@ -262,7 +262,7 @@ class TestRSS:
         assert job.infourl == "https://sabnzbd.org/rss_enclosure_multiple"
         assert job.size == 200
 
-        adjusted_date = datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.timezone.utc)
+        adjusted_date = datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.UTC)
         assert job.age == adjusted_date
 
     @pytest.mark.parametrize(
@@ -648,7 +648,7 @@ class TestRSS:
 
     def test_age_comparator_aliases(self):
         """<=, >= and the reversed =<, => behave as inclusive aliases of < and >."""
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         old = now - datetime.timedelta(days=66)
         recent = now - datetime.timedelta(days=2)
 
@@ -795,7 +795,7 @@ class TestRSS:
                     title=f"Title {n}",
                     infourl=None,
                     size=1000,
-                    age=datetime.datetime.now(datetime.timezone.utc),
+                    age=datetime.datetime.now(datetime.UTC),
                     season=None,
                     episode=None,
                     category=None,
@@ -823,7 +823,7 @@ class TestRSS:
         repo, _reader = tmp_rss
         feed = "feed-remove"
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         age = now - datetime.timedelta(weeks=52)
         old_seen_at = now - datetime.timedelta(days=8)
         new_seen_at = now - datetime.timedelta(days=1)
@@ -1144,8 +1144,8 @@ class TestRSS:
 
         self.setup_rss(configured_feed, "http://example.test/rss.xml")
 
-        age = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(weeks=52)
-        old_seen_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)
+        age = datetime.datetime.now(datetime.UTC) - datetime.timedelta(weeks=52)
+        old_seen_at = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=30)
         for feed in (configured_feed, removed_feed):
             repo.upsert(
                 ResolvedEntry(
@@ -1188,7 +1188,7 @@ class TestRSS:
         httpserver.expect_request("/rss_no_readout.xml").respond_with_data(feed_xml, content_type="application/rss+xml")
         self.setup_rss(feed_name, httpserver.url_for("/rss_no_readout.xml"))
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         old_url = "http://example.test/no-readout/expired"
         repo.upsert(
             ResolvedEntry(
@@ -1242,7 +1242,7 @@ class TestRSS:
 
         # Pretend the item was downloaded longer ago than the retention period, while
         # it is still being served by the feed
-        stale = int((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)).timestamp())
+        stale = int((datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=30)).timestamp())
         repo.db.execute("UPDATE rss SET seen_at = ? WHERE feed = ?", (stale, feed_name))
 
         # Still being listed should refresh seen_at instead of purging the job

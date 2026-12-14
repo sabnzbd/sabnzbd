@@ -184,7 +184,7 @@ def calc_age(date: datetime.datetime, trans: bool = False) -> str:
         if date.tzinfo is None:
             date = date.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo)
 
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         # Return time difference in human-readable format
         date_diff = now - date
         if date_diff.days:
@@ -1072,7 +1072,6 @@ def get_platform_description() -> str:
                 pass
 
             try:
-                # Only present in Python 3.10+
                 # Can print nicer description like "Ubuntu 24.02 LTS"
                 platform_tags.append(platform.freedesktop_os_release()["PRETTY_NAME"])
             except Exception:

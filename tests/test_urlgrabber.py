@@ -112,7 +112,7 @@ def local_https_server(request, tmp_path_factory):
     """Same as local_server, but with TLS using a self-signed certificate for 127.0.0.1"""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
