@@ -1,8 +1,8 @@
-Release Notes - SABnzbd 5.2.0 Release Candidate 4
+Release Notes - SABnzbd 5.2.0
 =========================================================
 
-This is the last release candidate of version 5.2.0, containing several
-major improvements to the core download and post-processing handling.
+This release of SABnzbd contains several major improvements to the
+core download and post-processing handling.
 Additionally, several vulnerabilities were fixed. This also required extra
 restrictions and the removal of some functionality for security reasons.
 
@@ -58,6 +58,7 @@ restrictions and the removal of some functionality for security reasons.
 * Deobfuscation of some sets of RAR files would be skipped.
 * Quota exceeded responses from news servers would be misinterpreted.
 * Downloads with missing articles and no par2 would not be marked as failed.
+* Removed optional `orjson` package due to lack of response on recent CVE.
 * macOS: Tray icon would not show on macOS 27.
 * macOS: Downloads could be unpacked twice due to different Unicode handling.
 
