@@ -53,17 +53,6 @@ msgstr ""
 
 #. Warning message
 #: SABnzbd.py
-msgid "Your UNRAR version is %s, we recommend version %s or higher.<br />"
-msgstr ""
-"De UNRAR-versie is %s, we adviseren versie %s of hoger te gebruiken.<br />"
-
-#. Error message
-#: SABnzbd.py
-msgid "unrar binary... NOT found"
-msgstr "unrar-programma niet gevonden."
-
-#. Warning message
-#: SABnzbd.py
 msgid "7za binary... NOT found!"
 msgstr "7za-programma niet gevonden."
 
@@ -1185,48 +1174,48 @@ msgid "Deleting %s failed!"
 msgstr "Verwijderen van %s mislukt."
 
 #: sabnzbd/newsunpack.py
-msgid "Trying unrar with password \"%s\""
-msgstr "Unrar proberen met wachtwoord \"%s\""
+msgid "Trying to unpack with password \"%s\""
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
 msgstr "Uitpakken"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, unable to find %s"
-msgstr "Uitpakken mislukt, kan %s niet vinden"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, CRC error"
-msgstr "Uitpakken mislukt, CRC-fout"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, file too large for filesystem (FAT?)"
-msgstr "Uitplakken mislukt, bestand te groot voor het bestandssysteem (FAT?)"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, write error or disk is full?"
-msgstr "Uitpakken mislukt,  schrijffout of schijf vol?"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, disk full"
-msgstr "Uitpakken mislukt, de schijf is vol"
-
-#: sabnzbd/newsunpack.py
 msgid "Unpacking failed, archive requires a password"
 msgstr "Uitpakken mislukt, archief vereist wachtwoord"
 
 #: sabnzbd/newsunpack.py
-msgid "Unusable RAR file"
-msgstr "Onbruikbaar RAR-bestand"
+msgid "Unpacking failed, unable to find %s"
+msgstr "Uitpakken mislukt, kan %s niet vinden"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, RAR volumes are out of order"
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Corrupt RAR file"
 msgstr "Beschadigd RAR-bestand"
 
 #: sabnzbd/newsunpack.py
+msgid "Unusable RAR file"
+msgstr "Onbruikbaar RAR-bestand"
+
+#: sabnzbd/newsunpack.py, sabnzbd/postproc.py
+msgid "Post-processing was aborted"
+msgstr "Nabewerking is afgebroken"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, write error or disk is full?"
+msgstr "Uitpakken mislukt,  schrijffout of schijf vol?"
+
+#: sabnzbd/newsunpack.py
 msgid "Trying 7zip with password \"%s\""
 msgstr "Uitpakpoging met 7zip en wachtwoord '%s'"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, CRC error"
+msgstr "Uitpakken mislukt, CRC-fout"
 
 #. Error message
 #: sabnzbd/newsunpack.py, sabnzbd/postproc.py
@@ -1834,10 +1823,6 @@ msgid "Post Processing Failed for %s (%s)"
 msgstr "Nabewerking van %s mislukt (%s)"
 
 #: sabnzbd/postproc.py
-msgid "Post-processing was aborted"
-msgstr "Nabewerking is afgebroken"
-
-#: sabnzbd/postproc.py
 msgid "Download Failed"
 msgstr "Download mislukt"
 
@@ -1877,16 +1862,16 @@ msgid "Trying RAR-based verification"
 msgstr "Probeer RAR-verificatie"
 
 #: sabnzbd/postproc.py
+msgid "RAR files verified successfully"
+msgstr "RAR bestanden zijn succesvol geverifieerd"
+
+#: sabnzbd/postproc.py
 msgid "Passworded"
 msgstr "Versleuteld"
 
 #: sabnzbd/postproc.py
 msgid "[%s] RAR-based verification failed: %s"
 msgstr "[%s] RAR verificatie niet gelukt: %s"
-
-#: sabnzbd/postproc.py
-msgid "RAR files verified successfully"
-msgstr "RAR bestanden zijn succesvol geverifieerd"
 
 #: sabnzbd/postproc.py
 msgid "RAR files failed to verify"

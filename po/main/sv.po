@@ -46,17 +46,6 @@ msgstr ""
 
 #. Warning message
 #: SABnzbd.py
-msgid "Your UNRAR version is %s, we recommend version %s or higher.<br />"
-msgstr ""
-"Din UNRAR version är %s, vi rekommenderar version %s eller högre.<br />"
-
-#. Error message
-#: SABnzbd.py
-msgid "unrar binary... NOT found"
-msgstr "unrar binär... EJ funnen!"
-
-#. Warning message
-#: SABnzbd.py
 msgid "7za binary... NOT found!"
 msgstr "7za binär... EJ funnen!"
 
@@ -1102,23 +1091,35 @@ msgid "Deleting %s failed!"
 msgstr "Borttagning av %s misslyckades!"
 
 #: sabnzbd/newsunpack.py
-msgid "Trying unrar with password \"%s\""
-msgstr "Försöker att packa upp med lösenord %s"
+msgid "Trying to unpack with password \"%s\""
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
 msgstr "Packar upp"
 
 #: sabnzbd/newsunpack.py
+msgid "Unpacking failed, archive requires a password"
+msgstr "Uppackning misslyckades, arkivet kräver lösenord"
+
+#: sabnzbd/newsunpack.py
 msgid "Unpacking failed, unable to find %s"
 msgstr "Uppackning misslyckades, gick inte att hitta %s"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, CRC error"
-msgstr "Uppackning misslyckades, CRC-fel"
+msgid "Unpacking failed, RAR volumes are out of order"
+msgstr ""
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, file too large for filesystem (FAT?)"
+msgid "Corrupt RAR file"
+msgstr ""
+
+#: sabnzbd/newsunpack.py
+msgid "Unusable RAR file"
+msgstr "Oanvändbar RAR-fil"
+
+#: sabnzbd/newsunpack.py, sabnzbd/postproc.py
+msgid "Post-processing was aborted"
 msgstr ""
 
 #: sabnzbd/newsunpack.py
@@ -1126,24 +1127,12 @@ msgid "Unpacking failed, write error or disk is full?"
 msgstr "Uppackning misslyckades, skrivfel eller disken full?"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, disk full"
-msgstr ""
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, archive requires a password"
-msgstr "Uppackning misslyckades, arkivet kräver lösenord"
-
-#: sabnzbd/newsunpack.py
-msgid "Unusable RAR file"
-msgstr "Oanvändbar RAR-fil"
-
-#: sabnzbd/newsunpack.py
-msgid "Corrupt RAR file"
-msgstr ""
-
-#: sabnzbd/newsunpack.py
 msgid "Trying 7zip with password \"%s\""
 msgstr "Provar 7zip med lösenord \"%s\""
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, CRC error"
+msgstr "Uppackning misslyckades, CRC-fel"
 
 #. Error message
 #: sabnzbd/newsunpack.py, sabnzbd/postproc.py
@@ -1733,10 +1722,6 @@ msgid "Post Processing Failed for %s (%s)"
 msgstr "Efterbehandling misslyckades för %s (%s)"
 
 #: sabnzbd/postproc.py
-msgid "Post-processing was aborted"
-msgstr ""
-
-#: sabnzbd/postproc.py
 msgid "Download Failed"
 msgstr "Hämtning misslyckades"
 
@@ -1776,15 +1761,15 @@ msgid "Trying RAR-based verification"
 msgstr ""
 
 #: sabnzbd/postproc.py
+msgid "RAR files verified successfully"
+msgstr ""
+
+#: sabnzbd/postproc.py
 msgid "Passworded"
 msgstr "Lösenordskyddad"
 
 #: sabnzbd/postproc.py
 msgid "[%s] RAR-based verification failed: %s"
-msgstr ""
-
-#: sabnzbd/postproc.py
-msgid "RAR files verified successfully"
 msgstr ""
 
 #: sabnzbd/postproc.py

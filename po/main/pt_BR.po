@@ -48,17 +48,6 @@ msgstr ""
 
 #. Warning message
 #: SABnzbd.py
-msgid "Your UNRAR version is %s, we recommend version %s or higher.<br />"
-msgstr ""
-"Sua versão UNRAR é %s, nós recomendamos a versão %s ou superior.<br />"
-
-#. Error message
-#: SABnzbd.py
-msgid "unrar binary... NOT found"
-msgstr "aplicativo unrar... NÃO encontrado!"
-
-#. Warning message
-#: SABnzbd.py
 msgid "7za binary... NOT found!"
 msgstr "aplicativo 7za... NÃO encontrado!"
 
@@ -1124,23 +1113,35 @@ msgid "Deleting %s failed!"
 msgstr "A exclusão de %s falhou!"
 
 #: sabnzbd/newsunpack.py
-msgid "Trying unrar with password \"%s\""
-msgstr "Tentando descompactar com a senha \"%s\""
+msgid "Trying to unpack with password \"%s\""
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
 msgstr "Descompactando"
 
 #: sabnzbd/newsunpack.py
+msgid "Unpacking failed, archive requires a password"
+msgstr "A descompactação falhou. O arquivo exige uma senha"
+
+#: sabnzbd/newsunpack.py
 msgid "Unpacking failed, unable to find %s"
 msgstr "A descompactação falhou. Não foi possível encontrar %s"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, CRC error"
-msgstr "A descompactação falhou. Erro de CRC"
+msgid "Unpacking failed, RAR volumes are out of order"
+msgstr ""
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, file too large for filesystem (FAT?)"
+msgid "Corrupt RAR file"
+msgstr ""
+
+#: sabnzbd/newsunpack.py
+msgid "Unusable RAR file"
+msgstr "Arquivo RAR inutilizável"
+
+#: sabnzbd/newsunpack.py, sabnzbd/postproc.py
+msgid "Post-processing was aborted"
 msgstr ""
 
 #: sabnzbd/newsunpack.py
@@ -1148,24 +1149,12 @@ msgid "Unpacking failed, write error or disk is full?"
 msgstr "A descompactação falhou. Erro de escrita ou disco cheio?"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, disk full"
-msgstr ""
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, archive requires a password"
-msgstr "A descompactação falhou. O arquivo exige uma senha"
-
-#: sabnzbd/newsunpack.py
-msgid "Unusable RAR file"
-msgstr "Arquivo RAR inutilizável"
-
-#: sabnzbd/newsunpack.py
-msgid "Corrupt RAR file"
-msgstr ""
-
-#: sabnzbd/newsunpack.py
 msgid "Trying 7zip with password \"%s\""
 msgstr "Testando 7zip com a senha \"%s\""
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, CRC error"
+msgstr "A descompactação falhou. Erro de CRC"
 
 #. Error message
 #: sabnzbd/newsunpack.py, sabnzbd/postproc.py
@@ -1756,10 +1745,6 @@ msgid "Post Processing Failed for %s (%s)"
 msgstr "O pós-processamento falhou para %s (%s)"
 
 #: sabnzbd/postproc.py
-msgid "Post-processing was aborted"
-msgstr ""
-
-#: sabnzbd/postproc.py
 msgid "Download Failed"
 msgstr "O download falhou"
 
@@ -1799,15 +1784,15 @@ msgid "Trying RAR-based verification"
 msgstr ""
 
 #: sabnzbd/postproc.py
+msgid "RAR files verified successfully"
+msgstr ""
+
+#: sabnzbd/postproc.py
 msgid "Passworded"
 msgstr "com senha"
 
 #: sabnzbd/postproc.py
 msgid "[%s] RAR-based verification failed: %s"
-msgstr ""
-
-#: sabnzbd/postproc.py
-msgid "RAR files verified successfully"
 msgstr ""
 
 #: sabnzbd/postproc.py

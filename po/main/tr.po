@@ -52,17 +52,6 @@ msgstr ""
 
 #. Warning message
 #: SABnzbd.py
-msgid "Your UNRAR version is %s, we recommend version %s or higher.<br />"
-msgstr ""
-"UNRAR sürümünüz %s, %s sürümü veya daha üstünü tavsiye ediyoruz.<br />"
-
-#. Error message
-#: SABnzbd.py
-msgid "unrar binary... NOT found"
-msgstr "unrar ikilisi... bulunamadı"
-
-#. Warning message
-#: SABnzbd.py
 msgid "7za binary... NOT found!"
 msgstr "7za ikilisi... bulunamadı!"
 
@@ -1173,48 +1162,48 @@ msgid "Deleting %s failed!"
 msgstr "%s unsurunun silinmesi başarısız oldu!"
 
 #: sabnzbd/newsunpack.py
-msgid "Trying unrar with password \"%s\""
-msgstr "\"%s\" parolası ile unrar deneniyor"
+msgid "Trying to unpack with password \"%s\""
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
 msgstr "Açılıyor"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, unable to find %s"
-msgstr "Açma başarısız oldu, %s bulunamıyor"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, CRC error"
-msgstr "Açma başarısız oldu, CRC hatası"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, file too large for filesystem (FAT?)"
-msgstr "Açma başarısız oldu, dosya dosya sistemi (FAT?) için çok büyük"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, write error or disk is full?"
-msgstr "Açma başarısız oldu, yazma hatası mı yoksa disk doldu mu?"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, disk full"
-msgstr "Açma başarısız oldu, disk dolu"
-
-#: sabnzbd/newsunpack.py
 msgid "Unpacking failed, archive requires a password"
 msgstr "Açma başarısız oldu, arşiv bir parola gerektiriyor"
 
 #: sabnzbd/newsunpack.py
-msgid "Unusable RAR file"
-msgstr "Kullanılamaz RAR dosyası"
+msgid "Unpacking failed, unable to find %s"
+msgstr "Açma başarısız oldu, %s bulunamıyor"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, RAR volumes are out of order"
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Corrupt RAR file"
 msgstr "Bozuk RAR dosyası"
 
 #: sabnzbd/newsunpack.py
+msgid "Unusable RAR file"
+msgstr "Kullanılamaz RAR dosyası"
+
+#: sabnzbd/newsunpack.py, sabnzbd/postproc.py
+msgid "Post-processing was aborted"
+msgstr "Post Processing iptal edildi"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, write error or disk is full?"
+msgstr "Açma başarısız oldu, yazma hatası mı yoksa disk doldu mu?"
+
+#: sabnzbd/newsunpack.py
 msgid "Trying 7zip with password \"%s\""
 msgstr "\"%s\" parolası ile 7zip deneniyor"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, CRC error"
+msgstr "Açma başarısız oldu, CRC hatası"
 
 #. Error message
 #: sabnzbd/newsunpack.py, sabnzbd/postproc.py
@@ -1579,7 +1568,7 @@ msgstr "NZB kuyruğa ilave edildi"
 #. Warning message
 #: sabnzbd/nzbsearch.py
 msgid "Indexer %s search failed: %s"
-msgstr ""
+msgstr "Dizinleyicide %s araması başarısız oldu: %s"
 
 #: sabnzbd/panic.py
 msgid "Problem with"
@@ -1821,10 +1810,6 @@ msgid "Post Processing Failed for %s (%s)"
 msgstr "%s (%s) için Post Processing başarısız oldu"
 
 #: sabnzbd/postproc.py
-msgid "Post-processing was aborted"
-msgstr "Post Processing iptal edildi"
-
-#: sabnzbd/postproc.py
 msgid "Download Failed"
 msgstr "İndirme başarısız oldu"
 
@@ -1864,16 +1849,16 @@ msgid "Trying RAR-based verification"
 msgstr "RAR temelli kontrol deneniyor"
 
 #: sabnzbd/postproc.py
+msgid "RAR files verified successfully"
+msgstr "RAR dosyaları başarılı bir şekilde kontrol edildi"
+
+#: sabnzbd/postproc.py
 msgid "Passworded"
 msgstr "Parolalı"
 
 #: sabnzbd/postproc.py
 msgid "[%s] RAR-based verification failed: %s"
 msgstr "[%s] RAR temelli kontrol başarısız oldu: %s"
-
-#: sabnzbd/postproc.py
-msgid "RAR files verified successfully"
-msgstr "RAR dosyaları başarılı bir şekilde kontrol edildi"
 
 #: sabnzbd/postproc.py
 msgid "RAR files failed to verify"
@@ -3676,7 +3661,7 @@ msgstr "Harici işlem önceliği"
 #. Config->Switches
 #: sabnzbd/skintext.py
 msgid "Applies to external programs (unrar, 7zip and scripts)."
-msgstr ""
+msgstr "Harici uygulamaları kapsar (unrar, 7zip ve betikler)."
 
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
@@ -4187,7 +4172,7 @@ msgstr "Beslemeyi Düzenle"
 #. Config->RSS shown for a filter that cannot be used
 #: sabnzbd/skintext.py
 msgid "Incorrect filter"
-msgstr ""
+msgstr "Yanlış filtre"
 
 #. Config->RSS when will be the next RSS scan
 #: sabnzbd/skintext.py
@@ -4617,17 +4602,17 @@ msgstr "İndeksleyici Kategorileri / Gruplar"
 #. Config->Sorting, label of an example in the help
 #: sabnzbd/skintext.py
 msgid "Example"
-msgstr ""
+msgstr "Örnek"
 
 #. Config->Sorting, label of the resolution in the sorting examples
 #: sabnzbd/skintext.py
 msgid "Resolution"
-msgstr ""
+msgstr "Çözünürlük"
 
 #. Config->Sorting, label of the list of valid properties
 #: sabnzbd/skintext.py
 msgid "Valid properties"
-msgstr ""
+msgstr "Geçerli özellikler"
 
 #: sabnzbd/skintext.py
 msgid "Pattern Key"

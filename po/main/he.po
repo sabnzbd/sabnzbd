@@ -47,16 +47,6 @@ msgstr "SABCTools מושבת: גרסה נכונה לא נמצאה! (%s נמצא�
 
 #. Warning message
 #: SABnzbd.py
-msgid "Your UNRAR version is %s, we recommend version %s or higher.<br />"
-msgstr "גרסת UNRAR שלך היא %s, אנחנו ממליצים על גרסה %s או גבוהה יותר.<br />"
-
-#. Error message
-#: SABnzbd.py
-msgid "unrar binary... NOT found"
-msgstr "unrar בינארי… לא נמצא!"
-
-#. Warning message
-#: SABnzbd.py
 msgid "7za binary... NOT found!"
 msgstr "7za בינארי… לא נמצא!"
 
@@ -1125,48 +1115,48 @@ msgid "Deleting %s failed!"
 msgstr "מחיקת %s נכשלה!"
 
 #: sabnzbd/newsunpack.py
-msgid "Trying unrar with password \"%s\""
-msgstr "מנסה לחלץ עם הסיסמה \"%s\""
+msgid "Trying to unpack with password \"%s\""
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
 msgstr "פורק"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, unable to find %s"
-msgstr "פריקה נכשלה, לא היה ניתן למצוא את %s"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, CRC error"
-msgstr "פריקה נכשלה, שגיאת CRC"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, file too large for filesystem (FAT?)"
-msgstr "פריקה נכשלה, קובץ גדול מדי עבור מערכת הקבצים (FAT?)"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, write error or disk is full?"
-msgstr "פריקה נכשלה, שגיאת כתיבה או דיסק מלא?"
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, disk full"
-msgstr "פריקה נכשלה, דיסק מלא"
-
-#: sabnzbd/newsunpack.py
 msgid "Unpacking failed, archive requires a password"
 msgstr "פריקה נכשלה, ארכיון דורש סיסמה"
 
 #: sabnzbd/newsunpack.py
-msgid "Unusable RAR file"
-msgstr "קובץ RAR בלתי שמיש"
+msgid "Unpacking failed, unable to find %s"
+msgstr "פריקה נכשלה, לא היה ניתן למצוא את %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, RAR volumes are out of order"
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Corrupt RAR file"
 msgstr "קובץ RAR פגום"
 
 #: sabnzbd/newsunpack.py
+msgid "Unusable RAR file"
+msgstr "קובץ RAR בלתי שמיש"
+
+#: sabnzbd/newsunpack.py, sabnzbd/postproc.py
+msgid "Post-processing was aborted"
+msgstr "בתר־עיבוד בוטל"
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, write error or disk is full?"
+msgstr "פריקה נכשלה, שגיאת כתיבה או דיסק מלא?"
+
+#: sabnzbd/newsunpack.py
 msgid "Trying 7zip with password \"%s\""
 msgstr "מנסה 7zip עם הסיסמה \"%s\""
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, CRC error"
+msgstr "פריקה נכשלה, שגיאת CRC"
 
 #. Error message
 #: sabnzbd/newsunpack.py, sabnzbd/postproc.py
@@ -1758,10 +1748,6 @@ msgid "Post Processing Failed for %s (%s)"
 msgstr "בתר־עיבוד נכשל עבור %s (%s)"
 
 #: sabnzbd/postproc.py
-msgid "Post-processing was aborted"
-msgstr "בתר־עיבוד בוטל"
-
-#: sabnzbd/postproc.py
 msgid "Download Failed"
 msgstr "הורדה נכשלה"
 
@@ -1801,16 +1787,16 @@ msgid "Trying RAR-based verification"
 msgstr "מנסה וידוא מבוסס RAR"
 
 #: sabnzbd/postproc.py
+msgid "RAR files verified successfully"
+msgstr "קבצי RAR וודאו בהצלחה"
+
+#: sabnzbd/postproc.py
 msgid "Passworded"
 msgstr "מוגן בסיסמה"
 
 #: sabnzbd/postproc.py
 msgid "[%s] RAR-based verification failed: %s"
 msgstr "[%s] וידוא מבוסס RAR נכשל: %s"
-
-#: sabnzbd/postproc.py
-msgid "RAR files verified successfully"
-msgstr "קבצי RAR וודאו בהצלחה"
 
 #: sabnzbd/postproc.py
 msgid "RAR files failed to verify"

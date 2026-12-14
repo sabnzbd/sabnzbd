@@ -46,18 +46,6 @@ msgstr ""
 
 #. Warning message
 #: SABnzbd.py
-msgid "Your UNRAR version is %s, we recommend version %s or higher.<br />"
-msgstr ""
-"UNRAR-versiosi on %s, suosittelemme käyttämään versiota %s tai uudempaa.<br "
-"/>"
-
-#. Error message
-#: SABnzbd.py
-msgid "unrar binary... NOT found"
-msgstr "unrar-ohjelmaa... EI löydy!"
-
-#. Warning message
-#: SABnzbd.py
 msgid "7za binary... NOT found!"
 msgstr "7za-ohjelmaa... EI löydy!"
 
@@ -1108,23 +1096,35 @@ msgid "Deleting %s failed!"
 msgstr "Kohteen %s poisto epäonnistui!"
 
 #: sabnzbd/newsunpack.py
-msgid "Trying unrar with password \"%s\""
-msgstr "Yritetään purkaa rar arkistoa salasanalla \"%s\""
+msgid "Trying to unpack with password \"%s\""
+msgstr ""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
 msgstr "Puretaan"
 
 #: sabnzbd/newsunpack.py
+msgid "Unpacking failed, archive requires a password"
+msgstr "Purkaminen epäonnistui, arkisto vaatii salasanan"
+
+#: sabnzbd/newsunpack.py
 msgid "Unpacking failed, unable to find %s"
 msgstr "Purkaminen epäonnistui, %s ei löydy"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, CRC error"
-msgstr "Purkaminen epäonnistui, CRC virhe"
+msgid "Unpacking failed, RAR volumes are out of order"
+msgstr ""
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, file too large for filesystem (FAT?)"
+msgid "Corrupt RAR file"
+msgstr "Korruptoitunut RAR arkisto"
+
+#: sabnzbd/newsunpack.py
+msgid "Unusable RAR file"
+msgstr "Käyttökelvoton RAR arkisto"
+
+#: sabnzbd/newsunpack.py, sabnzbd/postproc.py
+msgid "Post-processing was aborted"
 msgstr ""
 
 #: sabnzbd/newsunpack.py
@@ -1132,24 +1132,12 @@ msgid "Unpacking failed, write error or disk is full?"
 msgstr "Purkaminen epäonnistui, kirjoitusvirhe tai levy täynnä?"
 
 #: sabnzbd/newsunpack.py
-msgid "Unpacking failed, disk full"
-msgstr ""
-
-#: sabnzbd/newsunpack.py
-msgid "Unpacking failed, archive requires a password"
-msgstr "Purkaminen epäonnistui, arkisto vaatii salasanan"
-
-#: sabnzbd/newsunpack.py
-msgid "Unusable RAR file"
-msgstr "Käyttökelvoton RAR arkisto"
-
-#: sabnzbd/newsunpack.py
-msgid "Corrupt RAR file"
-msgstr "Korruptoitunut RAR arkisto"
-
-#: sabnzbd/newsunpack.py
 msgid "Trying 7zip with password \"%s\""
 msgstr "Yritetään purkaa 7zip arkistoa salasanalla \"%s\""
+
+#: sabnzbd/newsunpack.py
+msgid "Unpacking failed, CRC error"
+msgstr "Purkaminen epäonnistui, CRC virhe"
 
 #. Error message
 #: sabnzbd/newsunpack.py, sabnzbd/postproc.py
@@ -1735,10 +1723,6 @@ msgid "Post Processing Failed for %s (%s)"
 msgstr "Jälkikäsittely epäonnistui kohteelle %s (%s)"
 
 #: sabnzbd/postproc.py
-msgid "Post-processing was aborted"
-msgstr ""
-
-#: sabnzbd/postproc.py
 msgid "Download Failed"
 msgstr "Lataus epäonnistui"
 
@@ -1778,16 +1762,16 @@ msgid "Trying RAR-based verification"
 msgstr "Yritetään RAR-pohjaista varmennusta"
 
 #: sabnzbd/postproc.py
+msgid "RAR files verified successfully"
+msgstr "RAR arkistot varmennettiin onnistuneesti"
+
+#: sabnzbd/postproc.py
 msgid "Passworded"
 msgstr "Salasanasuojattu"
 
 #: sabnzbd/postproc.py
 msgid "[%s] RAR-based verification failed: %s"
 msgstr "[%s] RAR-pohjainen varmennus epäonnistui: %s"
-
-#: sabnzbd/postproc.py
-msgid "RAR files verified successfully"
-msgstr "RAR arkistot varmennettiin onnistuneesti"
 
 #: sabnzbd/postproc.py
 msgid "RAR files failed to verify"
