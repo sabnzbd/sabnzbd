@@ -111,7 +111,7 @@ jobs:
   build_macos:
     name: Build macOS binary
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     env:
       # The deployment target is picked up by the Python build tools automatically
       # If updated, make sure to also set LSMinimumSystemVersion in SABnzbd.spec
