@@ -32,6 +32,7 @@ import sys
 import tarfile
 import threading
 import unicodedata
+import zlib
 from typing import Optional
 from unittest import mock
 from unittest.mock import call
@@ -41,6 +42,7 @@ import rars
 import sabctools
 
 import sabnzbd
+import sabnzbd.cfg as cfg
 import sabnzbd.newsunpack as newsunpack
 import sabnzbd.par2repair as par2repair
 from sabnzbd.constants import JOB_ADMIN, Status
@@ -628,6 +630,78 @@ class TestPar2RepairResume:
             assert not readd
             assert nzo.status == Status.FAILED
             assert not nzo.par2_sessions
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
+
+    def _stage_ranged(self, *volumes):
+        """The 3 blocks of 64 bytes of the unsolvable set, written by six articles of 32 bytes
+        of which the first and last failed, so blocks 0 and 2 are damaged at different offsets"""
+        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_ranged")
+        os.makedirs(os.path.join(temp_test_dir, JOB_ADMIN), exist_ok=True)
+        for name in ("unsolvable.par2", *volumes):
+            shutil.copy(os.path.join("tests/data/par2repair/unsolvable", name), temp_test_dir)
+
+        datafile = os.path.join(temp_test_dir, "unsolvable.bin")
+        with open("tests/data/par2repair/unsolvable/unsolvable.bin", "rb") as f:
+            original = f.read()
+        with open(datafile, "wb") as f:
+            f.write(bytes(32) + original[32:160] + bytes(32))
+
+        articles = []
+        for begin in range(0, 192, 32):
+            failed = begin in (0, 160)
+            article = mock.Mock(data_begin=begin, data_size=32, decoded_size=32, on_disk=not failed, failed=failed)
+            article.crc32 = None if failed else zlib.crc32(original[begin : begin + 32])
+            article.block_size = article.block_crcs = None
+            articles.append(article)
+        nzf = mock.Mock(filename="unsolvable.bin", direct_written=True, decodetable=articles, crc32=None)
+
+        nzo = self._make_nzo(temp_test_dir)
+        nzo.extrapars = {"unsolvable": []}
+        nzo.par2packs = {"unsolvable": None}
+        nzo.finished_files = [nzf]
+        nzo.par2_rewritten = set()
+        return temp_test_dir, nzo, datafile, original
+
+    def test_damaged_ranges_repair_with_fewer_recovery_blocks(self):
+        temp_test_dir, nzo, datafile, original = self._stage_ranged("unsolvable.vol0+1.par2")
+
+        try:
+            with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
+                finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                    os.path.join(temp_test_dir, "unsolvable.par2"), nzo, "unsolvable", []
+                )
+            assert finished
+            assert not readd
+            nzo.get_extra_blocks.assert_not_called()
+            with open(datafile, "rb") as f:
+                assert f.read() == original
+        finally:
+            shutil.rmtree(temp_test_dir, ignore_errors=True)
+
+    def test_damage_the_ranges_leave_out_is_repaired_from_whole_blocks(self):
+        temp_test_dir, nzo, datafile, original = self._stage_ranged("unsolvable.vol0+1.par2")
+        # Inside an article that passed its check, in a block the ranges describe
+        with open(datafile, "r+b") as f:
+            f.seek(40)
+            f.write(b"\xff")
+        parfile = os.path.join(temp_test_dir, "unsolvable.par2")
+
+        try:
+            with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
+                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+                # Blocks 0 and 2 rebuilt whole need a second recovery block
+                assert not finished
+                assert readd
+                nzo.get_extra_blocks.assert_called_with("unsolvable", 1)
+                assert datafile in nzo.par2_rewritten
+
+                shutil.copy("tests/data/par2repair/unsolvable/unsolvable.vol21846+1.par2", temp_test_dir)
+                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+            assert finished
+            assert not readd
+            with open(datafile, "rb") as f:
+                assert f.read() == original
         finally:
             shutil.rmtree(temp_test_dir, ignore_errors=True)
 

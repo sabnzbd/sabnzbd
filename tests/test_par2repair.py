@@ -30,7 +30,14 @@ import sabctools
 import sabnzbd.cfg as cfg
 from sabnzbd.constants import GIGI, MEBI, PAR2_MINIMUM_MEMORY, PAR2_RESERVED_MEMORY
 from sabnzbd.par2file import FilePar2Info
-from sabnzbd.par2repair import RepairSession, _blocks_from_articles, article_backed_blocks, memory_limit
+from sabnzbd.par2repair import (
+    RepairSession,
+    _blocks_from_articles,
+    _damaged_ranges,
+    article_backed_blocks,
+    article_damaged_ranges,
+    memory_limit,
+)
 from tests.testhelper import make_mock_nzo
 
 BLOCKSIZE = 64
@@ -270,6 +277,73 @@ class TestBlocksFromArticles:
         assert blocks_of(FakeNzf(articles), 640, str(tmp_path / "gone.bin")) is None
 
 
+class TestDamagedRanges:
+    def test_bytes_no_intact_article_covers(self, datafile):
+        articles = [
+            FakeArticle(0, 160),
+            FakeArticle(None, None, good=False),
+            FakeArticle(320, 160),
+            FakeArticle(480, 160, good=False),
+        ]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(160, 160), (480, 160)]
+
+    def test_leading_and_trailing_bytes(self, datafile):
+        articles = [FakeArticle(None, None, good=False), FakeArticle(160, 160), FakeArticle(None, None, good=False)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(0, 160), (320, 320)]
+
+    def test_an_article_not_on_disk_or_short_is_damaged(self, datafile):
+        articles = [FakeArticle(0, 160), FakeArticle(160, 160, on_disk=False), FakeArticle(320, 160)]
+        articles.append(FakeArticle(480, 160))
+        articles[3].decoded_size = 100
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(160, 160), (480, 160)]
+
+    def test_an_article_reloaded_on_a_retry_is_damaged(self, datafile):
+        articles = [FakeArticle(0, 160), reloaded_article(), FakeArticle(320, 320)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(160, 160)]
+
+    def test_articles_placed_over_each_other_are_damaged(self, datafile):
+        articles = [FakeArticle(0, 160), FakeArticle(160, 160), FakeArticle(320, 320)]
+        articles[1].data_begin = 100
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(0, 320)]
+
+    def test_a_failed_article_over_an_intact_one_is_damaged(self, datafile):
+        articles = [FakeArticle(0, 160), FakeArticle(320, 320), FakeArticle(100, 160, good=False)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(0, 320)]
+
+    def test_an_article_inside_another_is_damaged(self, datafile):
+        articles = [FakeArticle(0, 320), FakeArticle(64, 32), FakeArticle(160, 32), FakeArticle(320, 320)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(0, 320)]
+
+    def test_an_article_past_the_end_is_clipped(self, datafile):
+        articles = [FakeArticle(0, 320), FakeArticle(None, None, good=False), FakeArticle(480, 160)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(600), 600) == [(320, 160)]
+
+    def test_nothing_damaged(self, datafile):
+        articles = [FakeArticle(offset, 160) for offset in (0, 160, 320, 480)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) is None
+
+    def test_nothing_intact(self, datafile):
+        articles = [FakeArticle(None, None, good=False)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) is None
+
+    def test_packed_file_is_skipped(self, datafile):
+        articles = [FakeArticle(0, 160), FakeArticle(None, None, good=False)]
+        assert _damaged_ranges(FakeNzf(articles, direct_written=False), datafile(640), 640) is None
+
+    def test_a_file_of_another_size_is_skipped(self, datafile):
+        articles = [FakeArticle(0, 160), FakeArticle(None, None, good=False)]
+        assert _damaged_ranges(FakeNzf(articles), datafile(600), 640) is None
+
+    def test_missing_file(self, tmp_path):
+        articles = [FakeArticle(0, 160), FakeArticle(None, None, good=False)]
+        assert _damaged_ranges(FakeNzf(articles), str(tmp_path / "gone.bin"), 640) is None
+
+    def test_nothing_is_trusted_that_cannot_be_flushed(self, datafile):
+        articles = [FakeArticle(0, 160), FakeArticle(None, None, good=False)]
+        with mock.patch("sabnzbd.par2repair.os.fsync", side_effect=OSError(5, "I/O error")):
+            assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) is None
+
+
 class FakeRepairer:
     def __init__(self, block_size, files):
         self.block_size = block_size
@@ -381,6 +455,33 @@ class TestArticleBackedBlocks:
             mock.patch.object(cfg.direct_write, "get", return_value=True),
         ):
             assert article_backed_blocks(nzo, repairer) == {}
+
+
+class TestArticleDamagedRanges:
+    @staticmethod
+    def _setup(tmp_path):
+        path = tmp_path / "alpha.bin"
+        path.write_bytes(CONTENT[:640])
+        nzf = FakeNzf([FakeArticle(0, 320), FakeArticle(None, None, good=False)])
+        nzf.filename = "alpha.bin"
+        repairer = FakeRepairer(BLOCKSIZE, [{"name": "alpha.bin", "target": str(path), "size": 640, "blocks": 10}])
+        return FakeNzo([nzf]), repairer
+
+    def test_maps_files_by_name(self, tmp_path):
+        nzo, repairer = self._setup(tmp_path)
+        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
+            assert article_damaged_ranges(nzo, repairer) == {"alpha.bin": [(320, 320)]}
+
+    def test_disabled_by_config(self, tmp_path):
+        nzo, repairer = self._setup(tmp_path)
+        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=False):
+            assert article_damaged_ranges(nzo, repairer) == {}
+
+    def test_a_file_a_repair_rewrote_is_not_trusted(self, tmp_path):
+        nzo, repairer = self._setup(tmp_path)
+        nzo.par2_rewritten.add(repairer.files[0]["target"])
+        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
+            assert article_damaged_ranges(nzo, repairer) == {}
 
 
 class TestPar2MemoryLimit:
@@ -507,6 +608,15 @@ class TestPar2Repaired:
         session.repairer.repair.return_value = sabctools.Par2Result.SUCCESS
         session.repair()
         assert session.nzo.par2_rewritten == {target}
+
+    def test_a_failed_repair_from_damaged_ranges_distrusts_only_their_files(self, tmp_path):
+        session = RepairSession(make_mock_nzo(download_path=str(tmp_path)), "test", str(tmp_path / "test.par2"))
+        ranged, other = str(tmp_path / "a.rar"), str(tmp_path / "b.rar")
+        session.repairer = mock.Mock(renames={}, in_place_files=[], files=[{"target": ranged}, {"target": other}])
+        session.repairer.repair.return_value = sabctools.Par2Result.REPAIR_FAILED
+        session.damaged_range_files = [ranged]
+        session.repair()
+        assert session.nzo.par2_rewritten == {ranged}
 
 
 class TestPar2FileSizes:
