@@ -7,7 +7,7 @@
 # 
 msgid ""
 msgstr ""
-"Project-Id-Version: SABnzbd-5.2.0\n"
+"Project-Id-Version: SABnzbd-5.3.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
 "Last-Translator: Fred L <88com88@gmail.com>, 2026\n"
 "Language-Team: French (https://app.transifex.com/sabnzbd/teams/111101/fr/)\n"
@@ -1182,7 +1182,7 @@ msgstr "Impossible de supprimer %s !"
 
 #: sabnzbd/newsunpack.py
 msgid "Trying to unpack with password \"%s\""
-msgstr ""
+msgstr "Tentative d'extraction avec le mot de passe \"%s\""
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
@@ -1198,7 +1198,7 @@ msgstr "Échec de l'extraction, %s n'a pas été trouvé"
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking failed, RAR volumes are out of order"
-msgstr ""
+msgstr "Échec de l'extraction, les volumes RAR sont dans le désordre"
 
 #: sabnzbd/newsunpack.py
 msgid "Corrupt RAR file"
@@ -1588,7 +1588,7 @@ msgstr "NZB ajouté à la file d'attente"
 #. Warning message
 #: sabnzbd/nzbsearch.py
 msgid "Indexer %s search failed: %s"
-msgstr ""
+msgstr " La recherche sur l'indexeur %s a échoué : %s"
 
 #: sabnzbd/panic.py
 msgid "Problem with"
@@ -3706,7 +3706,7 @@ msgstr "Priorité de processus externe"
 #. Config->Switches
 #: sabnzbd/skintext.py
 msgid "Applies to external programs (unrar, 7zip and scripts)."
-msgstr ""
+msgstr "Concerne les programmes externes (unrar, 7zip et scripts)."
 
 #: sabnzbd/skintext.py
 msgid "Disconnect on Empty Queue"
