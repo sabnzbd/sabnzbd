@@ -1133,7 +1133,7 @@ def par2_verify_and_repair(
         session.verify()
 
     if not session.repairer.repair_possible:
-        needed_blocks = max(0, session.repairer.missing_block_count - session.repairer.recovery_block_count)
+        needed_blocks = max(0, session.repairer.recovery_blocks_needed - session.repairer.recovery_block_count)
         if session.fetch_blocks(needed_blocks):
             return False, True, [], []
 
