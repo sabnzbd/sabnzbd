@@ -1114,8 +1114,8 @@ def par2_verify_and_repair(
             nzo.status = Status.FAILED
             return False, False, [], []
     else:
-        # Back from fetching more recovery blocks
-        logging.info("Resuming repair of %s with additional par2 files", setname)
+        # Back from fetching more recovery blocks, or retrying a failed repair
+        logging.info("Resuming repair of %s", setname)
         try:
             session.add_parfiles(par2repair.parfile_paths(nzo))
         except sabctools.Par2Error as error:
@@ -1152,6 +1152,11 @@ def par2_verify_and_repair(
     if result == sabctools.Par2Result.SUCCESS:
         par2repair.discard(nzo, setname)
         return True, False, used_joinables, used_for_repair
+
+    if result == sabctools.Par2Result.REPAIR_FAILED and session.damaged_range_files:
+        logging.info("Repair of %s from damaged ranges did not verify, repairing whole blocks", setname)
+        session.verified = False
+        return par2_verify_and_repair(parfile, nzo, setname, joinables)
 
     error = session.last_error
     if error and error["code"] == sabctools.Par2ErrorCode.RECOVERY_UNSOLVABLE and session.fetch_blocks(1):

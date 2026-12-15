@@ -64,6 +64,9 @@ class RepairSession:
         # Blocks par2 took from each file it scanned
         self.blocks_from: dict[str, int] = {}
 
+        # Files whose damaged ranges par2 was given for the next repair
+        self.damaged_range_files: list[str] = []
+
         # Progress bookkeeping, reset per stage
         self.stage_start = time.time()
         self.last_percent = -1
@@ -180,22 +183,29 @@ class RepairSession:
             logging.debug("Truncated %s from %s to %s bytes, the size the par2 set records", path, size, wanted)
 
     def apply_known_blocks(self):
-        """Hand par2 the blocks the download already vouched for, if enabled"""
+        """Hand par2 the blocks the download already vouched for, and the bytes it knows
+        to be damaged, if enabled"""
+        self.damaged_range_files = []
         try:
             known = article_backed_blocks(self.nzo, self.repairer)
-            if not known:
-                return
+            damaged = article_damaged_ranges(self.nzo, self.repairer)
             self.repairer.set_known_blocks(known)
+            self.repairer.set_damaged_ranges(damaged)
         except Exception:
             logging.info("Could not use article checksums for %s, verifying in full", self.setname, exc_info=True)
             return
 
-        logging.info(
-            "Quick verify: %s of %s files in set %s covered by verified articles",
-            len(known),
-            self.repairer.recoverable_file_count,
-            self.setname,
-        )
+        targets = {entry["name"]: entry["target"] for entry in self.repairer.files}
+        self.damaged_range_files = [targets[name] for name in damaged]
+        if known:
+            logging.info(
+                "Quick verify: %s of %s files in set %s covered by verified articles",
+                len(known),
+                self.repairer.recoverable_file_count,
+                self.setname,
+            )
+        if damaged:
+            logging.info("Damaged ranges of %s files in set %s known from their articles", len(damaged), self.setname)
 
     def verify(self) -> sabctools.Par2Result:
         self.nzo.status = Status.VERIFYING
@@ -223,7 +233,8 @@ class RepairSession:
         else:
             self.nzo.set_unpack_info("Repair", T("[%s] Verified in %s, repair is required") % (self.setname, elapsed))
             logging.info(
-                "Verified %s in %s, repair required: %s damaged, %s missing, %s renamed, %s of %s blocks missing",
+                "Verified %s in %s, repair required: %s damaged, %s missing, %s renamed, %s of %s blocks missing, "
+                "%s recovery blocks needed",
                 self.setname,
                 elapsed,
                 self.repairer.damaged_file_count,
@@ -231,6 +242,7 @@ class RepairSession:
                 self.repairer.renamed_file_count,
                 self.repairer.missing_block_count,
                 self.repairer.source_block_count,
+                self.repairer.recovery_blocks_needed,
             )
         return result
 
@@ -253,6 +265,11 @@ class RepairSession:
             self.nzo.renamed_file(
                 {os.path.relpath(new, base): os.path.relpath(old, base) for old, new in renames.items()}
             )
+
+        # The pass over the repaired files found what damaged ranges left out, so the
+        # articles of these files are not trusted again
+        if result == sabctools.Par2Result.REPAIR_FAILED and self.damaged_range_files:
+            self.nzo.par2_rewritten.update(self.damaged_range_files)
 
         if result == sabctools.Par2Result.SUCCESS:
             self.nzo.par2_rewritten.update(targets)
@@ -446,6 +463,87 @@ def article_backed_blocks(nzo: NzbObject, repairer: sabctools.Par2Repairer) -> d
     return known
 
 
+def article_damaged_ranges(nzo: NzbObject, repairer: sabctools.Par2Repairer) -> dict[str, list[tuple[int, int]]]:
+    """The (offset, length) of the bytes of each direct-written file that no intact article covers"""
+    if not cfg.par2_quick_verify():
+        return {}
+
+    damaged = {}
+    for entry, nzf in _downloaded_files(nzo, repairer.files):
+        if entry["target"] in nzo.par2_rewritten:
+            continue
+        if ranges := _damaged_ranges(nzf, entry["target"], entry["size"]):
+            damaged[entry["name"]] = ranges
+    return damaged
+
+
+def _damaged_ranges(nzf, target: str, size: int) -> Optional[list[tuple[int, int]]]:
+    """Every byte of one file not covered by an article that passed its yEnc check, was
+    written where it belongs and overlaps no other article. par2 takes these on trust, so
+    they may say more is damaged than is but never less"""
+    if not nzf.direct_written:
+        return None
+
+    try:
+        if os.path.getsize(target) != size:
+            return None
+    except OSError:
+        return None
+
+    # Every article which may have written to the file, failed ones included
+    spans = sorted(
+        (
+            article.data_begin,
+            article.data_begin + max(article.data_size or 0, article.decoded_size or 0),
+            _intact(article),
+        )
+        for article in nzf.decodetable
+        if article.data_begin is not None and (article.data_size or article.decoded_size)
+    )
+
+    # Articles whose yEnc headers place them over each other cannot all be where they say
+    covered = []
+    furthest = 0
+    for index, (start, end, intact) in enumerate(spans):
+        alone = start >= furthest and (index + 1 == len(spans) or spans[index + 1][0] >= end)
+        furthest = max(furthest, end)
+        if intact and alone and start < size:
+            covered.append((start, min(end, size)))
+
+    ranges = []
+    position = 0
+    for start, end in covered:
+        if start > position:
+            ranges.append((position, start - position))
+        position = end
+    if position < size:
+        ranges.append((position, size - position))
+
+    # Nothing intact to read, or nothing to repair
+    if not covered or not ranges:
+        return None
+
+    try:
+        with open(target, "rb+") as handle:
+            os.fsync(handle.fileno())
+    except OSError:
+        logging.info("Could not flush %s to disk, so par2 rebuilds its damaged blocks whole", target, exc_info=True)
+        return None
+
+    return ranges
+
+
+def _intact(article) -> bool:
+    """The article passed its yEnc check, decoded to its full size and was written where it belongs"""
+    return (
+        article.crc32 is not None
+        and article.on_disk
+        and article.data_begin is not None
+        and bool(article.data_size)
+        and article.decoded_size == article.data_size
+    )
+
+
 def _downloaded_files(nzo: NzbObject, entries: list[dict]) -> Iterator[tuple[dict, NzbFile]]:
     """Each par2 file entry with the finished file of the job it names"""
     # A file in a subdirectory may be named with either separator
@@ -476,7 +574,7 @@ def _blocks_from_articles(
     since_good = []
     for article in nzf.decodetable:
         placed = article.data_begin is not None and article.data_size
-        if article.crc32 is not None and article.on_disk and placed:
+        if _intact(article):
             if since_good and all(other.failed for other in since_good):
                 lost.append((previous_end, article.data_begin))
             since_good = []
