@@ -751,7 +751,6 @@ class Assembler(Thread):
                         writer.preallocate(file_size)
                     except sabctools.SparseUnsupported:
                         logging.debug("Sparse call failed for %s", nzf.filepath)
-                        cfg.direct_write.set(False)
                         return False
                 # Only once the file is sized, article_sink reads this without the lock
                 nzf.preallocated = True
