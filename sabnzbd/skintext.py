@@ -944,7 +944,7 @@ SKIN_TEXT = {
     "Glitter-noLocalStorage": TT(
         "LocalStorage (cookies) are disabled in your browser, interface settings will be lost after you close the browser!"
     ),  #: Don't translate LocalStorage
-    "Glitter-glitterTips": TT("Glitter has some (new) features you might like!"),
+    "Glitter-glitterTips": TT("Get more out of SABnzbd:"),
     "Glitter-custom": TT("Custom"),
     "Glitter-displayCompact": TT("Compact layout"),
     "Glitter-displayFullWidth": TT("Always use full screen width"),

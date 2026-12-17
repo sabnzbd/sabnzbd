@@ -1184,7 +1184,7 @@ function ViewModel() {
             self.allMessages.push({
                 index: 'TipsMsgV110',
                 type: glitterTranslate.status['INFO'],
-                text: glitterTranslate.glitterTips + ' <a class="queue-update-sab" href="https://sabnzbd.org/wiki/extra/glitter-tips-and-tricks" target="_blank">Glitter Tips and Tricks <span class="glyphicon glyphicon-new-window"></span></a>',
+                text: glitterTranslate.glitterTips + ' <a class="queue-update-sab" href="https://sabnzbd.org/wiki/advanced/interface-tips-and-tricks" target="_blank">Interface Tips and Tricks <span class="glyphicon glyphicon-new-window"></span></a>',
                 css: 'info',
                 clear: function() {
                     // Update the config to not show again
