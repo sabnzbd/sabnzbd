@@ -91,7 +91,7 @@ class Assembler(Thread):
         # Keeps the most recently used handles open while nothing else holds them
         self.recent_writers: OrderedDict[str, sabctools.FileWriter] = OrderedDict()
         # The file of each handle, to mark the articles of its failed writes
-        self.writer_files: dict[str, NzbFile] = {}
+        self.writer_files: weakref.WeakKeyDictionary[sabctools.FileWriter, NzbFile] = weakref.WeakKeyDictionary()
 
     def stop(self):
         self.queue.put(AssemblerTask())
@@ -181,7 +181,7 @@ class Assembler(Thread):
 
                 writer = sabctools.FileWriter(nzf.filepath)
                 self.writers[nzf.nzf_id] = writer
-                self.writer_files[nzf.nzf_id] = nzf
+                self.writer_files[writer] = nzf
 
             self.recent_writers[nzf.nzf_id] = writer
             self.recent_writers.move_to_end(nzf.nzf_id)
@@ -206,13 +206,13 @@ class Assembler(Thread):
         with self.writers_lock:
             if self.writers.get(nzf.nzf_id) is writer:
                 self.recent_writers.pop(nzf.nzf_id, None)
-                self.writer_files.pop(nzf.nzf_id, None)
+                self.writer_files.pop(writer, None)
                 self.writers.pop(nzf.nzf_id, None)
 
     def close_all_writers(self) -> None:
         """Release every open handle, on shutdown"""
         with self.writers_lock:
-            writers = [(writer, self.writer_files.get(nzf_id)) for nzf_id, writer in self.writers.items()]
+            writers = [(writer, self.writer_files.get(writer)) for writer in self.writers.values()]
 
         for writer, nzf in writers:
             self.record_failed_writes(writer, nzf)
@@ -226,7 +226,7 @@ class Assembler(Thread):
     def drain_writers(self) -> None:
         """Wait for the streamed writes of every open file, marking the articles of any that failed as not on disk"""
         with self.writers_lock:
-            writers = [(writer, self.writer_files.get(nzf_id)) for nzf_id, writer in self.writers.items()]
+            writers = [(writer, self.writer_files.get(writer)) for writer in self.writers.values()]
 
         for writer, nzf in writers:
             self.record_failed_writes(writer, nzf)

@@ -20,6 +20,7 @@ tests.test_assembler - Testing functions in assembler.py
 """
 
 import errno
+import gc
 import os
 import threading
 import weakref
@@ -1121,6 +1122,16 @@ class TestWriterCache:
 
         assert reopened == [writer]
         assert not assembler.writers
+
+    def test_a_collected_handle_lets_its_file_go(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "collected")
+        writer = assembler.get_writer(nzf)
+        nzf_ref = weakref.ref(nzf)
+        assembler.recent_writers.clear()
+        del writer, nzf
+        gc.collect()
+
+        assert nzf_ref() is None
 
     def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
         assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
