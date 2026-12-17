@@ -196,13 +196,18 @@ class Assembler(Thread):
     def close_writer(self, nzf: NzbFile) -> None:
         """Close the handle for this file, if one is open"""
         with self.writers_lock:
-            self.recent_writers.pop(nzf.nzf_id, None)
-            self.writer_files.pop(nzf.nzf_id, None)
-            writer = self.writers.pop(nzf.nzf_id, None)
+            writer = self.writers.get(nzf.nzf_id)
+        if writer is None:
+            return
 
-        if writer is not None:
-            # Outside the lock: close waits for writes still in flight
-            writer.close()
+        # Outside the lock: close waits for writes still in flight
+        writer.close()
+
+        with self.writers_lock:
+            if self.writers.get(nzf.nzf_id) is writer:
+                self.recent_writers.pop(nzf.nzf_id, None)
+                self.writer_files.pop(nzf.nzf_id, None)
+                self.writers.pop(nzf.nzf_id, None)
 
     def close_all_writers(self) -> None:
         """Release every open handle, on shutdown"""
@@ -211,14 +216,12 @@ class Assembler(Thread):
 
         for writer, nzf in writers:
             self.record_failed_writes(writer, nzf)
+            writer.close()
 
         with self.writers_lock:
             self.recent_writers.clear()
             self.writer_files.clear()
             self.writers.clear()
-
-        for writer, _ in writers:
-            writer.close()
 
     def drain_writers(self) -> None:
         """Wait for the streamed writes of every open file, marking the articles of any that failed as not on disk"""

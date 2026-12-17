@@ -1098,6 +1098,30 @@ class TestWriterCache:
         assert writer.closed is True
         assert nzf.nzf_id not in assembler.writers
 
+    def test_close_writer_keeps_the_handle_until_its_writes_land(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "closing")
+        writer = mock.Mock()
+        assembler.writers[nzf.nzf_id] = writer
+        reopened = []
+        writer.close.side_effect = lambda: reopened.append(assembler.get_writer(nzf))
+
+        assembler.close_writer(nzf)
+
+        assert reopened == [writer]
+        assert nzf.nzf_id not in assembler.writers
+
+    def test_close_all_writers_keeps_the_handles_until_their_writes_land(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "shutdown")
+        writer = mock.Mock()
+        assembler.writers[nzf.nzf_id] = writer
+        reopened = []
+        writer.close.side_effect = lambda: reopened.append(assembler.get_writer(nzf))
+
+        assembler.close_all_writers()
+
+        assert reopened == [writer]
+        assert not assembler.writers
+
     def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
         assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
 
