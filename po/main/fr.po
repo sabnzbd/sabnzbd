@@ -5271,9 +5271,8 @@ msgstr ""
 "votre navigateur !"
 
 #: sabnzbd/skintext.py
-msgid "Glitter has some (new) features you might like!"
+msgid "Get more out of SABnzbd:"
 msgstr ""
-"Glitter a des (nouvelles) fonctionnalités que vous devriez apprécier !"
 
 #: sabnzbd/skintext.py
 msgid "Custom"

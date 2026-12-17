@@ -8,7 +8,7 @@
 # 
 msgid ""
 msgstr ""
-"Project-Id-Version: SABnzbd-5.2.0\n"
+"Project-Id-Version: SABnzbd-5.3.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
 "Last-Translator: Safihre <safihre@sabnzbd.org>, 2026\n"
 "Language-Team: Chinese (China) (https://app.transifex.com/sabnzbd/teams/111101/zh_CN/)\n"
@@ -4929,8 +4929,8 @@ msgid ""
 msgstr "您的浏览器已禁用 LocalStorage (cookies)。界面设置将在您关闭浏览器后丢失!"
 
 #: sabnzbd/skintext.py
-msgid "Glitter has some (new) features you might like!"
-msgstr "你可能会喜欢一些 Glitter 的(新)功能！"
+msgid "Get more out of SABnzbd:"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Custom"

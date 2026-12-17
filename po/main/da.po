@@ -6,7 +6,7 @@
 # 
 msgid ""
 msgstr ""
-"Project-Id-Version: SABnzbd-5.2.0\n"
+"Project-Id-Version: SABnzbd-5.3.0\n"
 "PO-Revision-Date: 2020-06-27 15:49+0000\n"
 "Last-Translator: Safihre <safihre@sabnzbd.org>, 2026\n"
 "Language-Team: Danish (https://app.transifex.com/sabnzbd/teams/111101/da/)\n"
@@ -5113,8 +5113,8 @@ msgstr ""
 "brugergrænsefladen vil gå tabt, når du lukker browseren!"
 
 #: sabnzbd/skintext.py
-msgid "Glitter has some (new) features you might like!"
-msgstr "Glitter har nogle (nye) egenskaber, du kan lide!"
+msgid "Get more out of SABnzbd:"
+msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Custom"
