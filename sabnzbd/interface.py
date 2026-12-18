@@ -197,8 +197,8 @@ def check_hostname(request: Request) -> bool:
     Similar to CVE-2019-5702, we need to add protection even
     if only allowed to be accessed via localhost.
     """
-    # If login is enabled, no API-key can be deducted
-    if login_configured():
+    # If login is required, no API-key can be deducted
+    if not login_bypassed(request):
         return True
 
     # Don't allow requests without Host
