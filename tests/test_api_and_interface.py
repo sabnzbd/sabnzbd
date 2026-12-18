@@ -570,6 +570,16 @@ class TestSecuredExpose:
         bad_request = mock_request(headers={"Host": "not_me"})
         assert interface.check_hostname(bad_request) is True
 
+    @pytest.mark.config({"username": "foo", "password": "bar", "inet_exposure": 5})
+    def test_check_hostname_with_auth_bypassed(self):
+        """Hostname check still applies to local clients when only external access requires login"""
+        for remote_ip in ("127.0.0.1", "192.168.1.10"):
+            assert interface.check_hostname(mock_request(headers={"Host": "not_me"}, remote_ip=remote_ip)) is False
+            assert interface.check_hostname(mock_request(headers={"Host": "localhost"}, remote_ip=remote_ip)) is True
+
+        # External clients must log in
+        assert interface.check_hostname(mock_request(headers={"Host": "not_me"}, remote_ip="8.8.8.8")) is True
+
     def test_check_hostname_bare_ipv6_is_refused(self):
         """An IPv6 literal must be bracketed in a Host header (RFC 7230). A bare one is
         ambiguous, as there is no telling where the address ends and the port begins,
