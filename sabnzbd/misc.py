@@ -606,22 +606,15 @@ def from_units(val: str) -> float:
     if val == "-1":
         return float(val)
 
-    if m := RE_UNITS.search(val):
-        if m.group(2):
-            val = float(m.group(1))
-            unit = m.group(2)
-            n = 0
-            while unit != TAB_UNITS[n]:
-                val = val * 1024.0
-                n = n + 1
-        else:
-            val = m.group(1)
-        try:
-            return float(val)
-        except Exception:
-            return 0.0
-    else:
+    match = RE_UNITS.search(val)
+    if not match:
         return 0.0
+
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return 0.0
+    return value * 1024 ** TAB_UNITS.index(match.group(2))
 
 
 def to_units(val: int | float, postfix="") -> str:
