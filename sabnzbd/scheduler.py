@@ -20,6 +20,7 @@ sabnzbd.scheduler - Event Scheduler
 """
 
 import random
+import re
 import logging
 import time
 from typing import Optional
@@ -33,6 +34,11 @@ from sabnzbd.filesystem import diskspace_single
 from sabnzbd.constants import LOW_PRIORITY, NORMAL_PRIORITY, HIGH_PRIORITY
 
 DAILY_RANGE = list(range(1, 8))
+
+
+def valid_speedlimit(value: Optional[str]) -> bool:
+    """Scheduled limits are whole percentages or byte rates with optional unit suffixes."""
+    return bool(value and re.fullmatch(r"[0-9]+(?:%|(?:\.[0-9]+)?[KMGTP]?)", value, re.I))
 
 
 class Scheduler:
@@ -127,7 +133,10 @@ class Scheduler:
                 action = pp_pause
             elif action_name == "resume_post":
                 action = pp_resume
-            elif action_name == "speedlimit" and arguments != []:
+            elif action_name == "speedlimit":
+                if not valid_speedlimit(argument_list):
+                    logging.warning(T("Bad schedule %s at %s:%s"), action_name, m, h)
+                    continue
                 action = sabnzbd.Downloader.limit_speed
             elif action_name == "enable_server" and arguments != []:
                 action = enable_server
@@ -290,8 +299,8 @@ class Scheduler:
             elif action == "resume_post":
                 pause_post = False
                 self.pp_pause_event = True
-            elif action == "speedlimit" and value is not None:
-                speedlimit = ev[2]
+            elif action == "speedlimit" and valid_speedlimit(value):
+                speedlimit = value
             elif action == "pause_all_low":
                 pause_low = True
             elif action == "pause_all_normal":

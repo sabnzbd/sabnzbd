@@ -19,6 +19,9 @@ else:
         </div><!-- /col2 -->
         <form data-form="add-schedule" action="$url('config/scheduling/add_schedule')" method="post" autocomplete="off">
         <div class="col1">
+            <!--#if $speedlimit_error#-->
+                <div class="alert alert-danger" role="alert">$actions_lng['speedlimit'] &ndash; $speedlimit_error</div>
+            <!--#end if#-->
             <fieldset>
                 <div class="field-pair">
                     <label class="config" for="hour">$T('hour').capitalize() : $T('minute').capitalize()</label>
