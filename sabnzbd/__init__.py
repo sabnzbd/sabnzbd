@@ -311,6 +311,7 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     sabnzbd.Scheduler.analyse(pause_downloader)
     sabnzbd.ArticleCache.new_limit(cfg.cache_limit.get_int())
     sabnzbd.Assembler.new_limit(sabnzbd.ArticleCache.cache_info().cache_limit)
+    misc.size_write_behind(sabnzbd.ArticleCache.cache_info().cache_limit)
 
     logging.info("All processes started")
     sabnzbd.RESTART_REQ = False
@@ -470,6 +471,7 @@ def save_state():
     """Save all internal bookkeeping to disk"""
     config.save_config()
     sabnzbd.ArticleCache.flush_articles()
+    sabnzbd.Assembler.drain_writers()
     sabnzbd.NzbQueue.save()
     sabnzbd.BPSMeter.save()
     sabnzbd.DirScanner.save()

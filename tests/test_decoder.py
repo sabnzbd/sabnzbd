@@ -20,6 +20,8 @@ tests.test_decoder- Testing functions in decoder.py
 """
 
 import binascii
+import errno
+import hashlib
 import os
 import threading
 import pytest
@@ -210,6 +212,27 @@ class TestUuDecoder:
         assert decoder.decode_uu(article, self._response(raw_data)) == expected_result
         assert article.nzf.filename_checked
 
+    def test_first_article_given_a_sink_is_cached(self, monkeypatch, tmp_path):
+        """A uu article given a sink goes to the article cache"""
+        cache = mock.Mock()
+        monkeypatch.setattr(sabnzbd, "ArticleCache", cache, raising=False)
+        monkeypatch.setattr(sabnzbd, "NzbQueue", mock.Mock(), raising=False)
+        article, raw_data, expected_result = self._generate_msg_part("begin")
+        article.nzf.nzo.precheck = False
+        writer = sabctools.FileWriter(str(tmp_path / "foo.bin"))
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None, writer)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        writer.close()
+
+        decoder.decode(article, next(dec))
+
+        cache.save_article.assert_called_once_with(article, expected_result)
+        assert article.nzf.type == "uu"
+        assert not article.on_disk
+        assert os.path.getsize(tmp_path / "foo.bin") == 0
+
     @pytest.mark.parametrize("insert_empty_line", [True, False])
     def test_multipart(self, insert_empty_line):
         """Test a simple multipart nzf"""
@@ -320,6 +343,36 @@ class TestYencKeptBytes:
             assert data == kept
 
 
+class TestYencFilename:
+    @pytest.mark.parametrize("streamed", [True, False])
+    def test_first_article_checks_the_name(self, tmp_path, streamed):
+        payload = os.urandom(20000)
+        encoded, crc = sabctools.yenc_encode(payload)
+        raw_data = (
+            b"222 0 <foo@bar>\r\n"
+            + f"=ybegin part=1 line=128 size={len(payload)} name=foo.bin\r\n".encode()
+            + f"=ypart begin=1 end={len(payload)}\r\n".encode()
+            + encoded
+            + f"\r\n=yend size={len(payload)} part=1 pcrc32={crc:08x}\r\n.\r\n".encode()
+        )
+        writer = sabctools.FileWriter(str(tmp_path / "foo.bin")) if streamed else None
+        dec = sabctools.Decoder(len(raw_data))
+        dec.expect(None, writer)
+        BytesIO(raw_data).readinto(dec)
+        dec.process(len(raw_data))
+        response = next(dec)
+        if writer:
+            writer.close()
+        nzf = mock.Mock(file_size=len(payload), filename_checked=False, md5of16k=None, file_lock=threading.RLock())
+        article = Article("foo@bar", 1234, nzf)
+        article.lowest_partnum = True
+
+        decoder.decode_yenc(article, response)
+
+        assert nzf.md5of16k == hashlib.md5(payload[:16384]).digest()
+        nzf.nzo.verify_nzf_filename.assert_called_once_with(nzf, "foo.bin")
+
+
 class TestYencFileSize:
     @staticmethod
     def _response(payload: bytes, size: int, crc_ok: bool = True, begin: int = 0) -> sabctools.NNTPResponse:
@@ -397,6 +450,7 @@ class TestDecodeOnDisk:
         queue = mock.Mock()
         monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
         monkeypatch.setattr(sabnzbd, "ArticleCache", mock.Mock(), raising=False)
+        monkeypatch.setattr(sabnzbd, "Assembler", mock.Mock(), raising=False)
         monkeypatch.setattr(decoder, "search_new_server", mock.Mock(return_value=False))
 
         def stream_and_decode(crc_ok: bool = True, close_writer: bool = False) -> Article:
@@ -418,7 +472,9 @@ class TestDecodeOnDisk:
             dec.process(len(raw_data))
             writer.close()
 
-            article = Article("foo@bar", 1234, mock.Mock(file_size=100, filename_checked=True))
+            nzf = mock.Mock(file_size=100, filename_checked=True)
+            nzf.streamed_to_disk.side_effect = lambda article: setattr(article, "on_disk", True)
+            article = Article("foo@bar", 1234, nzf)
             article.nzf.nzo.precheck = False
             decoder.decode(article, next(dec))
             queue.register_article.assert_called_once_with(article, crc_ok and not close_writer)
@@ -431,6 +487,34 @@ class TestDecodeOnDisk:
 
     def test_streamed_crc_error(self, decode_streamed):
         assert decode_streamed(crc_ok=False).on_disk is False
+
+    def test_crc_error_fetches_again_without_waiting_for_the_file_writes(self, decode_streamed, monkeypatch):
+        calls = []
+        assembler = mock.Mock()
+        assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
+        monkeypatch.setattr(sabnzbd, "Assembler", assembler, raising=False)
+        monkeypatch.setattr(
+            decoder, "search_new_server", mock.Mock(side_effect=lambda article: calls.append("refetch"))
+        )
+        decode_streamed(crc_ok=False)
+        assert calls == ["refetch"]
+
+    def test_disk_error_records_the_failed_writes_before_pausing(self, monkeypatch):
+        calls = []
+        assembler = mock.Mock()
+        assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
+        downloader = mock.Mock()
+        downloader.pause.side_effect = lambda: calls.append("pause")
+        monkeypatch.setattr(sabnzbd, "Assembler", assembler, raising=False)
+        monkeypatch.setattr(sabnzbd, "Downloader", downloader, raising=False)
+        monkeypatch.setattr(sabnzbd, "NzbQueue", mock.Mock(), raising=False)
+        monkeypatch.setattr(decoder, "decode_yenc", mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left")))
+
+        article = Article("foo@bar", 1234, mock.MagicMock())
+        article.nzf.nzo.precheck = False
+        decoder.decode(article, mock.Mock(format=sabctools.EncodingFormat.YENC))
+
+        assert calls == ["flush", "pause"]
 
     def test_sink_failed(self, decode_streamed):
         assert decode_streamed(close_writer=True).on_disk is False

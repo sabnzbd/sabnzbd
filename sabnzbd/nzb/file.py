@@ -28,6 +28,7 @@ from operator import attrgetter
 from typing import Optional, Any
 
 import sabctools
+import sabnzbd
 from sabnzbd.nzb.article import TryList, Article
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import (
@@ -79,7 +80,7 @@ class NzbFile(TryList):
     """Representation of one file consisting of multiple articles"""
 
     # Pre-define attributes to save memory
-    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated")
+    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated", "failed_writes")
 
     def __init__(self, date, subject, raw_article_db, file_bytes, nzo):
         """Setup object"""
@@ -87,6 +88,8 @@ class NzbFile(TryList):
         self.lock: threading.RLock = threading.RLock()
         self.file_lock: threading.RLock = threading.RLock()
         self.preallocated: bool = False
+        # Ranges of streamed writes that failed, for articles that finish after they were recorded
+        self.failed_writes: list[tuple[int, int]] = []
 
         self.date: datetime.datetime = date
         self.type: Optional[str] = None
@@ -283,31 +286,24 @@ class NzbFile(TryList):
             art.reset_try_list()
         self.reset_try_list()
 
-    def first_article_processed(self) -> bool:
-        """Check if the first article has been processed.
-        This ensures we have attempted to extract md5of16k and filename information
-        before creating the filepath.
-        """
-        # The first article of decodetable is always the lowest
-        first_article = self.decodetable[0]
-        # If it's still in nzo.first_articles, it hasn't been processed yet
-        return first_article not in self.nzo.first_articles
-
     def prepare_filepath(self):
         """Do all checks before making the final path"""
         if not self.filepath:
-            # Wait for the first article to be processed so we can get md5of16k
-            # and proper filename before creating the filepath
-            if not self.first_article_processed():
-                return None
-
             with self.nzo.lock:
                 if not self.filepath:
                     self.nzo.verify_nzf_filename(self)
                     # Par2 can name a file inside a sub-directory of the job, write it there
                     filename = sanitize_filename(self.filename, allow_subdirs=True)
+                    self.nzo.free_filename(self, filename)
                     self.filename, self.filepath = self.nzo.get_unique_filepath(filename)
         return self.filepath
+
+    def rename(self, path: str):
+        """Rename the file on disk while it is being written, an open handle keeps writing to it"""
+        with self.file_lock, sabnzbd.Assembler.writers_lock:
+            if os.path.lexists(self.filepath):
+                os.replace(self.filepath, path)
+            self.filepath = path
 
     @property
     def completed(self):
@@ -369,6 +365,30 @@ class NzbFile(TryList):
             if bytes_ready <= 0:
                 break
         return bytes_ready <= 0
+
+    @synchronized()
+    def forget_failed_writes(self, ranges: list[tuple[int, int]]) -> None:
+        """Mark every article overlapping a failed streamed write as not on disk, without a crc32"""
+        self.failed_writes.extend(ranges)
+        for article in self.decodetable:
+            if not article.on_disk or not article.data_size:
+                continue
+            begin = article.data_begin
+            end = begin + article.data_size
+            if any(start < end and begin < start + length for start, length in ranges):
+                article.on_disk = False
+                article.crc32 = None
+
+    @synchronized()
+    def streamed_to_disk(self, article: Article) -> None:
+        """Mark an article streamed to the file as on disk, unless a failed write overlapped it"""
+        if article.data_size:
+            begin = article.data_begin
+            end = begin + article.data_size
+            if any(start < end and begin < start + length for start, length in self.failed_writes):
+                article.crc32 = None
+                return
+        article.on_disk = True
 
     def sort_key(self) -> tuple[Any, ...]:
         """Comparison function for sorting NZB files.
@@ -434,6 +454,7 @@ class NzbFile(TryList):
         self.file_lock = threading.RLock()
         self.assembler_next_index = 0
         self.preallocated = False
+        self.failed_writes = []
         if isinstance(self.articles, list):
             # Converted from list to dict
             self.articles = {x: x for x in self.articles}
