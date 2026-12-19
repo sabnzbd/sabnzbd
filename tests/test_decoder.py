@@ -486,7 +486,7 @@ class TestDecodeOnDisk:
     def test_streamed_crc_error(self, decode_streamed):
         assert decode_streamed(crc_ok=False).on_disk is False
 
-    def test_crc_error_waits_for_its_writes_before_fetching_again(self, decode_streamed, monkeypatch):
+    def test_crc_error_fetches_again_without_waiting_for_the_file_writes(self, decode_streamed, monkeypatch):
         calls = []
         assembler = mock.Mock()
         assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
@@ -495,7 +495,7 @@ class TestDecodeOnDisk:
             decoder, "search_new_server", mock.Mock(side_effect=lambda article: calls.append("refetch"))
         )
         decode_streamed(crc_ok=False)
-        assert calls == ["flush", "refetch"]
+        assert calls == ["refetch"]
 
     def test_disk_error_records_the_failed_writes_before_pausing(self, monkeypatch):
         calls = []
