@@ -439,19 +439,21 @@ class Assembler(Thread):
                         if file_done:
                             self.clear_ready_bytes(nzf)
 
-                        if file_done and not write_failed:
+                        if file_done:
                             with nzo.lock:
                                 filepath = nzf.filepath
 
-                            # Clean-up admin data
-                            logging.info("Decoding finished %s", filepath)
-                            nzf.remove_admin()
+                            if not write_failed:
+                                # Clean-up admin data
+                                logging.info("Decoding finished %s", filepath)
+                                nzf.remove_admin()
 
                             # Do rar-related processing
                             if rars.is_rarfile(filepath):
                                 # Check for encrypted files, unwanted extensions and add to direct unpack
                                 self.check_encrypted_and_unwanted(nzo, nzf)
-                                nzo.add_to_direct_unpacker(nzf)
+                                if not write_failed:
+                                    nzo.add_to_direct_unpacker(nzf)
 
                             elif par2file.is_par2_file(filepath):
                                 # Parse par2 files, cloaked or not

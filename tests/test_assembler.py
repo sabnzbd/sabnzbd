@@ -1370,7 +1370,7 @@ class TestWriterCache:
 
         with (
             mock.patch.object(Assembler, "assemble", side_effect=lambda nzo, nzf, *args: assembler.flush_writer(nzf)),
-            mock.patch.object(Assembler, "check_encrypted_and_unwanted"),
+            mock.patch.object(Assembler, "check_encrypted_and_unwanted") as check_encrypted_and_unwanted,
             mock.patch.object(assembler, "diskspace_check"),
             mock.patch("sabnzbd.assembler.rars.is_rarfile", return_value=name.endswith(".rar")),
             mock.patch("sabnzbd.assembler.par2file.is_par2_file", return_value=name.endswith(".par2")),
@@ -1386,7 +1386,9 @@ class TestWriterCache:
         assert nzf.forget_failed_writes.called is flush_fails
         assert nzf.remove_admin.called is not flush_fails
         assert nzo.add_to_direct_unpacker.called is (not flush_fails and name.endswith(".rar"))
-        assert nzo.handle_par2.called is (not flush_fails and name.endswith(".par2"))
+        # The checks still run on what was written
+        assert check_encrypted_and_unwanted.called is name.endswith(".rar")
+        assert nzo.handle_par2.called is name.endswith(".par2")
 
     def test_a_deleted_job_gets_no_new_handle(self, assembler, tmp_path):
         nzf = self.make_nzf(tmp_path, "deleted")
