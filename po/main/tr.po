@@ -1163,7 +1163,7 @@ msgstr "%s unsurunun silinmesi başarısız oldu!"
 
 #: sabnzbd/newsunpack.py
 msgid "Trying to unpack with password \"%s\""
-msgstr ""
+msgstr "\"%s\" parolasıyla açma deneniyor"
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking"
@@ -1179,7 +1179,7 @@ msgstr "Açma başarısız oldu, %s bulunamıyor"
 
 #: sabnzbd/newsunpack.py
 msgid "Unpacking failed, RAR volumes are out of order"
-msgstr ""
+msgstr "Açma başarısız oldu, RAR bölümleri sıralı değil"
 
 #: sabnzbd/newsunpack.py
 msgid "Corrupt RAR file"
@@ -5210,7 +5210,7 @@ msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Get more out of SABnzbd:"
-msgstr ""
+msgstr "SABnzbd'den daha fazlasını elde edin:"
 
 #: sabnzbd/skintext.py
 msgid "Custom"
