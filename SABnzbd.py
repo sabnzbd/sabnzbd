@@ -1204,6 +1204,12 @@ def main():
         # Handled by ProxyTrustMiddleware inside the application, which needs the untouched
         # peer address. Defaults to True, so it has to be turned off rather than left out.
         proxy_headers=False,
+        # The Windows default Proactor loop leaks the socket if shutdown() fails while
+        # closing a connection, see https://github.com/sabnzbd/sabnzbd/issues/3749.
+        # Can be removed once our Windows build has the fix for
+        # https://github.com/python/cpython/issues/163645 (Python 3.15.4).
+        # On other platforms this is already the default. On Windows select() is limited to 512 sockets.
+        loop="asyncio:SelectorEventLoop",
     )
     sabnzbd.WEB_SERVER = sabnzbd.interface.ThreadedServer(
         config=server_config, sockets=web_sockets, http_sockets=http_sockets

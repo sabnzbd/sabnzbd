@@ -2478,12 +2478,6 @@ class ThreadedServer(uvicorn.Server):
         self._startup_done = threading.Event()
         super().__init__(*args, **kwargs)
 
-    @staticmethod
-    def _ignore_connection_reset(loop: asyncio.AbstractEventLoop, context: dict[str, Any]):
-        # Harmless Windows Proactor noise when a client resets a closing connection
-        if not isinstance(context.get("exception"), ConnectionResetError):
-            loop.default_exception_handler(context)
-
     async def startup(self, sockets: Optional[list[socket.socket]] = None):
         await super().startup(sockets=sockets)
         protocol = functools.partial(
@@ -2493,7 +2487,6 @@ class ThreadedServer(uvicorn.Server):
             app_state=self.lifespan.state,
         )
         loop = asyncio.get_running_loop()
-        loop.set_exception_handler(self._ignore_connection_reset)
         for sock in self._http_sockets:
             self.servers.append(await loop.create_server(protocol, sock=sock, backlog=self.config.backlog))
         # Only signal here on success, a failure is signalled by _run() so that
