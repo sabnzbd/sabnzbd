@@ -198,6 +198,10 @@ class TestMisc:
         assert 1048576.0 == misc.from_units("1MB")
         assert 1073741824.0 == misc.from_units("1GB")
         assert 1125899906842624.0 == misc.from_units("1P")
+        assert 1572864.0 == misc.from_units("1.5M")
+        assert 0.0 == misc.from_units("1..5")
+        assert 0.0 == misc.from_units("1..5M")
+        assert 0.0 == misc.from_units("foo")
 
     def test_to_units(self):
         assert "" == misc.to_units("foobar")

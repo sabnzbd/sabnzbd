@@ -993,44 +993,6 @@ class TestGeneralConfigSave:
         assert render.call_args.kwargs["search_list"]["username"] == "user"
 
 
-class TestScheduledSpeedLimit:
-    @pytest.fixture(autouse=True)
-    def setup_schedules(self, monkeypatch):
-        cfg.schedules.set([])
-        monkeypatch.setattr(sabnzbd, "Scheduler", Mock(), raising=False)
-
-    @staticmethod
-    def _request(value):
-        params = QueryParams(minute="15", hour="9", action="speedlimit", arguments=value)
-        return mock_request(params=params, method="POST")
-
-    def test_malformed_limit_is_not_saved(self):
-        with patch.object(interface.config, "save_config") as save_config:
-            response = interface.config_scheduling_add(self._request("1..5M"))
-        assert response.headers["location"].endswith("/config/scheduling?invalid_speedlimit=1")
-        assert cfg.schedules() == []
-        save_config.assert_not_called()
-        sabnzbd.Scheduler.restart.assert_not_called()
-
-    def test_off_saves_zero(self):
-        with patch.object(interface.config, "save_config") as save_config:
-            interface.config_scheduling_add(self._request("off"))
-        assert cfg.schedules() == ["1 15 9 1234567 speedlimit 0"]
-        save_config.assert_called_once_with()
-
-    def test_malformed_saved_limit_is_marked_in_schedule(self, monkeypatch):
-        cfg.schedules.set(["1 15 9 1234567 speedlimit 1..5M"])
-        monkeypatch.setattr(interface, "build_header", lambda *args, **kwargs: {})
-        monkeypatch.setattr(sabnzbd, "WEB_DIR_CONFIG", "")
-        request = mock_request()
-        request.query_params = QueryParams(invalid_speedlimit="1")
-        with patch.object(interface, "template_filtered_response") as render:
-            interface.config_scheduling_index(request)
-        context = render.call_args.kwargs["search_list"]
-        assert context["speedlimit_error"] == T("Incorrect parameter")
-        assert T("Incorrect parameter") in context["taskinfo"][0][4]
-
-
 class TestThreadedServerHttpSockets:
     def test_http_sockets_served_without_tls(self, tmp_path):
         """One server can serve HTTPS and plain HTTP side by side, each request seeing its own scheme"""

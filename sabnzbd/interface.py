@@ -1611,7 +1611,6 @@ _SCHED_ROOT = "/config/scheduling"
 @secured_expose(route="/config/scheduling", check_configlock=True, methods=["GET"])
 def config_scheduling_index(request: Request):
     conf = build_header(sabnzbd.WEB_DIR_CONFIG, request=request)
-    conf["speedlimit_error"] = T("Incorrect parameter") if request.query_params.get("invalid_speedlimit") == "1" else ""
 
     actions = []
     actions.extend(_SCHED_ACTIONS)
@@ -1643,10 +1642,8 @@ def config_scheduling_index(request: Request):
         except Exception:
             value = ""
         value = value.strip()
-        if action == "speedlimit":
-            if not sabnzbd.scheduler.valid_speedlimit(value):
-                value = T("Incorrect parameter")
-            elif "%" not in value and from_units(value) < 1.0:
+        if value and not value.lower().strip("0123456789kmgtp%."):
+            if "%" not in value and from_units(value) < 1.0:
                 value = T("off")  # : "Off" value for speedlimit in scheduler
             else:
                 if "%" not in value and 1 < int_conv(value) < 101:
@@ -1712,7 +1709,9 @@ def config_scheduling_add(request: Request):
     if not days_of_week:
         days_of_week = "1234567"
     action = params.get("action")
-    arguments = params.get("arguments", "").strip().lower()
+    arguments = params.get("arguments")
+
+    arguments = arguments.strip().lower()
     if arguments in ("on", "enable"):
         arguments = "1"
     elif arguments in ("off", "disable"):
@@ -1720,8 +1719,8 @@ def config_scheduling_add(request: Request):
 
     if minute and hour and days_of_week and action:
         if action == "speedlimit":
-            if not sabnzbd.scheduler.valid_speedlimit(arguments):
-                return base_redirect_response(_SCHED_ROOT, invalid_speedlimit=1)
+            if not arguments or arguments.strip("0123456789kmgtp%."):
+                arguments = 0
         elif action in _SCHED_ACTIONS:
             arguments = ""
         elif action in servers:
