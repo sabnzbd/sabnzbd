@@ -194,15 +194,20 @@ class Assembler(Thread):
             return writer
 
     def close_writer(self, nzf: NzbFile) -> None:
-        """Close the handle for this file, if one is open"""
+        """Close the handle for this file, if one is open, marking the articles of any streamed writes that failed as not on disk"""
         with self.writers_lock:
             writer = self.writers.get(nzf.nzf_id)
         if writer is None:
             return
 
         # Outside the lock: close waits for writes still in flight
+        self.record_failed_writes(writer, nzf)
         writer.close()
+        self.drop_writer(nzf, writer)
 
+    def drop_writer(self, nzf: NzbFile, writer: sabctools.FileWriter) -> None:
+        """Stop handing out this handle for the file. It is not closed, another thread may still
+        be writing through it; letting the last reference go closes it."""
         with self.writers_lock:
             if self.writers.get(nzf.nzf_id) is writer:
                 self.recent_writers.pop(nzf.nzf_id, None)
@@ -231,7 +236,7 @@ class Assembler(Thread):
         for writer, nzf in writers:
             if self.record_failed_writes(writer, nzf) and nzf is not None:
                 # A handle refuses every write after a failed one
-                self.close_writer(nzf)
+                self.drop_writer(nzf, writer)
 
     @staticmethod
     def record_failed_writes(writer: sabctools.FileWriter, nzf: Optional[NzbFile]) -> bool:
@@ -260,7 +265,7 @@ class Assembler(Thread):
                 writer.flush()
             except OSError:
                 nzf.forget_failed_writes(writer.failed_ranges())
-                self.close_writer(nzf)
+                self.drop_writer(nzf, writer)
                 raise
 
     def process(

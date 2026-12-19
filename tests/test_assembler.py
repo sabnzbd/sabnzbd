@@ -1236,7 +1236,7 @@ class TestWriterCache:
 
         failed.forget_failed_writes.assert_called_once_with([(150, 100)])
         assert not fine.forget_failed_writes.called
-        assert failed_writer.close.called and not fine_writer.closed
+        assert not failed_writer.close.called and not fine_writer.closed
 
     @pytest.mark.parametrize("recorded_by", ["drain_writers", "flush_writer"])
     def test_a_handle_whose_writes_failed_is_replaced_once_they_are_recorded(self, assembler, tmp_path, recorded_by):
@@ -1248,8 +1248,17 @@ class TestWriterCache:
             with pytest.raises(OSError):
                 assembler.flush_writer(nzf)
 
-        assert writer.close.called
+        # Left open for a write another thread may still be making through it
+        assert not writer.close.called
         assert assembler.get_writer(nzf) is not writer
+
+    def test_closing_a_handle_records_its_failed_writes(self, assembler, tmp_path):
+        nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        assembler.close_writer(nzf)
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert writer.close.called
 
     def test_a_failed_write_is_reported_once(self, assembler, tmp_path, caplog):
         nzf, _ = self.open_failing_writer(assembler, tmp_path, "failed")
@@ -1372,7 +1381,7 @@ class TestWriterCache:
             assembler.stop()
             assembler.run()
 
-        assert writer.close.called
+        assert writer.close.called is not flush_fails
         assert downloader.pause.called is flush_fails
         assert nzf.forget_failed_writes.called is flush_fails
         assert nzf.remove_admin.called is not flush_fails
