@@ -19,6 +19,7 @@
 tests.test_functional_downloads - Test the downloading flow
 """
 
+import re
 import sys
 import pytest
 
@@ -51,3 +52,20 @@ class TestDownloadFlow(DownloadFlowBasics):
 
     def test_download_unicode_rar(self):
         self.download_nzb("unicode_rar", ["我喜欢编程_My_Test_Download.bin"])
+
+    def test_download_obfuscated_missing_first_article(self):
+        def drop_first_article(nzb_path: str):
+            with open(nzb_path, "r", encoding="utf-8") as nzb:
+                data = nzb.read()
+            # Ask for more than the file holds
+            data, count = re.subn(r"(-[0-9A-Fa-f]{12}\|part=1\|start=0\|size=)\d+", r"\g<1>999999999", data)
+            assert count == 1
+            with open(nzb_path, "w", encoding="utf-8") as nzb:
+                nzb.write(data)
+
+        self.download_nzb(
+            "obfuscated_missing_first_article",
+            ["My_Test_Download.bin"],
+            edit_nzb=drop_first_article,
+            names_before_pp=["My_Test_Download.bin"],
+        )

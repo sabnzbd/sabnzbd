@@ -20,8 +20,10 @@ tests.test_nzbfile - Testing functions in nzb/file.py
 """
 
 import pickle
+import threading
 import sys
 from datetime import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -130,3 +132,49 @@ class TestNzbFile:
 
         assert len(restored.decodetable) == 3
         assert all(article.lock is restored.lock for article in restored.decodetable)
+
+    @pytest.mark.parametrize(
+        "ranges, expected",
+        [
+            ([(150, 100), (400, 50)], [True, False, False, True, False]),
+            ([(100, 100)], [True, False, True, True, True]),
+            ([(0, 0)], [True, True, True, True, True]),
+            ([], [True, True, True, True, True]),
+        ],
+    )
+    def test_forget_failed_writes(self, ranges, expected):
+        nzf = NzbFile.__new__(NzbFile)
+        nzf.lock = threading.RLock()
+        nzf.failed_writes = []
+        nzf.decodetable = [
+            SimpleNamespace(on_disk=True, data_begin=begin, data_size=100, crc32=1) for begin in range(0, 500, 100)
+        ]
+        nzf.forget_failed_writes(ranges)
+        assert [article.on_disk for article in nzf.decodetable] == expected
+        assert [article.crc32 is not None for article in nzf.decodetable] == expected
+
+    def test_forget_failed_writes_skips_articles_without_a_known_position(self):
+        nzf = NzbFile.__new__(NzbFile)
+        nzf.lock = threading.RLock()
+        nzf.failed_writes = []
+        nzf.decodetable = [
+            SimpleNamespace(on_disk=False, data_begin=0, data_size=100),
+            SimpleNamespace(on_disk=True, data_begin=0, data_size=0),
+        ]
+        nzf.forget_failed_writes([(0, 100)])
+        assert [article.on_disk for article in nzf.decodetable] == [False, True]
+
+    def test_an_article_streamed_over_an_earlier_failed_write_is_not_on_disk(self):
+        nzf = NzbFile.__new__(NzbFile)
+        nzf.lock = threading.RLock()
+        nzf.failed_writes = []
+        nzf.decodetable = []
+        nzf.forget_failed_writes([(150, 100)])
+
+        overlapping = SimpleNamespace(on_disk=False, data_begin=100, data_size=100, crc32=1)
+        clear = SimpleNamespace(on_disk=False, data_begin=300, data_size=100, crc32=1)
+        nzf.streamed_to_disk(overlapping)
+        nzf.streamed_to_disk(clear)
+
+        assert (overlapping.on_disk, overlapping.crc32) == (False, None)
+        assert (clear.on_disk, clear.crc32) == (True, 1)

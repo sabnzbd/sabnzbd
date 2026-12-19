@@ -35,6 +35,7 @@ from sabnzbd.filesystem import get_ext, get_filename, globber, globber_full
 from sabnzbd.misc import format_time_string, get_cpus, get_memory
 from sabnzbd.nzb.file import NzbFile
 from sabnzbd.nzb.object import NzbObject
+from sabnzbd.par2file import covered_crc, pieces_by_block
 
 
 def memory_limit() -> int:
@@ -516,7 +517,7 @@ def _blocks_from_articles(
     if whole_file:
         blocks = [True] * blockcount
     else:
-        pieces = _pieces_by_block(good, blocksize)
+        pieces = pieces_by_block(good, blocksize)
         blocks = []
         for block in range(blockcount):
             start = block * blocksize
@@ -543,36 +544,9 @@ def _blocks_from_articles(
     return blocks
 
 
-def _pieces_by_block(good: list, blocksize: int) -> dict[int, list[tuple[int, int, int]]]:
-    """The (start, length, crc32) of each piece of the good articles, by the block it lies in"""
-    pieces: dict[int, list[tuple[int, int, int]]] = {}
-    for article in good:
-        if article.block_size != blocksize or article.block_crcs is None or article.decoded_size != article.data_size:
-            continue
-        position = article.data_begin
-        end = article.data_begin + article.data_size
-        article_pieces = []
-        for crc in article.block_crcs:
-            piece_end = min((position // blocksize + 1) * blocksize, end)
-            article_pieces.append((position // blocksize, (position, piece_end - position, crc)))
-            position = piece_end
-        # Pieces that do not add up to the article are not used
-        if position == end:
-            for block, piece in article_pieces:
-                pieces.setdefault(block, []).append(piece)
-    return pieces
-
-
 def _block_matches(pieces: list[tuple[int, int, int]], start: int, end: int, blocksize: int, checksum: int) -> bool:
     """The pieces lie end to end over the block and together hold the CRC32 par2 records for it"""
-    crc = 0
-    position = start
-    for piece_start, length, piece_crc in sorted(pieces):
-        if piece_start != position:
-            return False
-        crc = sabctools.crc32_combine(crc, piece_crc, length)
-        position += length
-    if position != end:
+    if (crc := covered_crc(pieces, start, end)) is None:
         return False
     if end - start < blocksize:
         checksum = sabctools.crc32_zero_unpad(checksum, blocksize - (end - start))

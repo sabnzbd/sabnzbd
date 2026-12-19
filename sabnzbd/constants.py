@@ -51,7 +51,7 @@ ATTRIB_FILE = "SABnzbd_attrib"
 NZO_FILE = "SABnzbd_nzo_data"
 REPAIR_REQUEST = "repair-all.sab"
 
-SABCTOOLS_VERSION_REQUIRED = "10.5.0"
+SABCTOOLS_VERSION_REQUIRED = "10.6.0"
 
 DB_HISTORY_VERSION = 1
 DB_HISTORY_NAME = "history%s.db" % DB_HISTORY_VERSION
@@ -136,6 +136,11 @@ PAR2_RESERVED_MEMORY = int(512 * MEBI)
 PAR2_MINIMUM_MEMORY = int(32 * MEBI)
 # Shortest time between adding par2 for the failed articles of a file still downloading
 PROSPECTIVE_ADD_INTERVAL = 1.0
+# Threads writing streamed articles to disk in the background
+WRITE_BEHIND_THREADS = 2
+# Their buffers take the article cache's limit, within these bounds
+WRITE_BEHIND_MIN_MEMORY = int(32 * MEBI)
+WRITE_BEHIND_MAX_MEMORY = int(512 * MEBI)
 
 REPAIR_PRIORITY = 3
 FORCE_PRIORITY = 2

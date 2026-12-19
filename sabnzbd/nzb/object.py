@@ -71,6 +71,7 @@ from sabnzbd.misc import (
 )
 from sabnzbd.filesystem import (
     sanitize_foldername,
+    sanitize_filename,
     get_unique_dir,
     get_admin_path,
     remove_all,
@@ -105,6 +106,8 @@ from sabnzbd.par2file import (
     analyse_par2,
     parse_par2_file,
     is_par2_file,
+    match_par2_blocks,
+    par2_block_matches,
     uncovered_blocks,
 )
 from sabnzbd.decorators import synchronized
@@ -921,6 +924,10 @@ class NzbObject(TryList):
 
         # Remove from file-tracking
         file_done = nzf.remove_article(article, success)
+        if not success and article.lowest_partnum:
+            self.match_par2_blocks(nzf)
+        elif success and not nzf.filename_checked and nzf.decodetable[0].failed:
+            self.match_par2_blocks(nzf, article)
 
         # File completed, remove and do checks
         if file_done:
@@ -1554,31 +1561,25 @@ class NzbObject(TryList):
                         self.files[pos + 1] = nzf
                         self.files[pos] = tmp_nzf
 
+    @synchronized()
     def verify_nzf_filename(self, nzf: NzbFile, yenc_filename: Optional[str] = None):
         """Get filename from par2-info or from yenc"""
         # Already done?
         if nzf.filename_checked:
             return
 
-        # If writing already started, we can't rename anymore
-        if nzf.filepath:
-            return
-
         # If we have the md5, use it to rename
         if nzf.md5of16k and self.md5of16k:
+            # Don't check again, even if no match
+            nzf.filename_checked = True
             # Find the match and rename
             if new_filename := self.md5of16k.get(nzf.md5of16k, None):
                 # Was it even new?
                 if new_filename != nzf.filename:
                     logging.info("Detected filename based on par2: %s -> %s", nzf.filename, new_filename)
-                    self.renamed_file(new_filename, nzf.filename)
-                    nzf.filename = new_filename
-                    nzf.apply_par2_file_size()
-                nzf.filename_checked = True
+                    if not self.rename_nzf(nzf, new_filename):
+                        nzf.filename_checked = False
                 return
-            else:
-                # Don't check again, even if no match
-                nzf.filename_checked = True
 
         # Fallback to yenc/nzb name (also when there is no partnum=1)
         # We also keep the NZB name in case it ends with ".par2" (usually correct)
@@ -1589,10 +1590,121 @@ class NzbObject(TryList):
             and not sabnzbd.par2file.has_par2_in_filename(nzf.filename)
         ):
             logging.info("Detected filename from yenc or uu: %s -> %s", nzf.filename, yenc_filename)
-            old_filename = nzf.filename
-            self.renamed_file(yenc_filename, old_filename)
-            nzf.filename = yenc_filename
-            nzf.apply_par2_file_size(old_filename)
+            self.rename_nzf(nzf, yenc_filename)
+
+    @synchronized()
+    def match_par2_blocks(self, nzf: NzbFile, article: Optional[Article] = None):
+        """Name a file whose first article failed from the par2 blocks its intact articles cover.
+        With an article, all of them are only checked when a block it touches matches one candidate."""
+        if (
+            nzf.filename_checked
+            or nzf.md5of16k
+            or nzf.is_par2
+            or nzf.type == "uu"
+            or not (nzf.decodetable and nzf.decodetable[0].failed)
+        ):
+            return
+        checked = {xnzf.filename for xnzf in itertools.chain(self.files, self.finished_files) if xnzf.filename_checked}
+        candidates = [
+            par2info
+            for par2pack in self.par2packs.values()
+            for par2info in par2pack.values()
+            if par2info.blockcrcs and par2info.filename not in checked
+        ]
+        if not candidates:
+            return
+
+        articles = nzf.decodetable
+        if article is not None:
+            if not article.data_size or article.data_begin is None:
+                return
+            span = max(candidate.blocksize for candidate in candidates) // article.data_size + 2
+            # All but the last article usually have the same size
+            index = article.data_begin // article.data_size
+            if index >= len(nzf.decodetable) or nzf.decodetable[index] is not article:
+                index = nzf.decodetable.index(article)
+            articles = nzf.decodetable[max(index - span, 0) : index + span + 1]
+
+        intact = [
+            xarticle
+            for xarticle in articles
+            if xarticle.crc32 is not None
+            and not xarticle.failed
+            and xarticle.data_begin is not None
+            and xarticle.data_size
+        ]
+        last_end = None
+        if nzf.import_finished and intact and intact[-1] is nzf.decodetable[-1]:
+            last_end = intact[-1].data_begin + intact[-1].data_size
+
+        if article is not None:
+            if par2_block_matches(
+                intact, last_end, candidates, article.data_begin, article.data_begin + article.data_size
+            )[0]:
+                self.match_par2_blocks(nzf)
+        elif par2info := match_par2_blocks(intact, last_end, candidates):
+            logging.info("Detected filename based on par2 blocks: %s -> %s", nzf.filename, par2info.filename)
+            nzf.filename_checked = True
+            if par2info.filename != nzf.filename and not self.rename_nzf(nzf, par2info.filename):
+                nzf.filename_checked = False
+
+    @synchronized()
+    def rename_nzf(self, nzf: NzbFile, filename: str) -> bool:
+        """Give a file a new name, renaming it on disk if it was already created.
+        False when the file keeps its old name."""
+        old_filename = nzf.filename
+        if nzf.filepath:
+            filename = sanitize_filename(filename, allow_subdirs=True)
+            if filename == old_filename:
+                return True
+            # A name that is not checked only takes a free name
+            if not nzf.filename_checked and (
+                filename in self.filenames or os.path.lexists(os.path.join(self.download_path, filename))
+            ):
+                return False
+            if not self.move_nzf_file(nzf, filename):
+                return False
+        else:
+            self.renamed_file(filename, old_filename)
+            nzf.filename = filename
+        nzf.apply_par2_file_size(old_filename)
+        return True
+
+    @synchronized()
+    def move_nzf_file(self, nzf: NzbFile, filename: str) -> bool:
+        """Rename a file already on disk to a unique name based on filename.
+        The old name is kept if that fails."""
+        try:
+            self.free_filename(nzf, filename)
+            new_filename, path = self.get_unique_filepath(filename)
+        except ValueError:
+            logging.info("Cannot rename %s to %s", nzf.filename, filename, exc_info=True)
+            return False
+        try:
+            nzf.rename(path)
+        except OSError:
+            logging.info("Could not rename %s to %s", nzf.filepath, path, exc_info=True)
+            self.filenames.discard(new_filename)
+            return False
+        self.filenames.discard(nzf.filename)
+        self.renamed_file(new_filename, nzf.filename)
+        nzf.filename = new_filename
+        return True
+
+    @synchronized()
+    def free_filename(self, nzf: NzbFile, filename: str):
+        """A file without a checked name never blocks the checked name of another, it is moved aside"""
+        if nzf.filename_checked:
+            for holder in self.files:
+                if (
+                    holder is not nzf
+                    and holder.filepath
+                    and not holder.filename_checked
+                    and holder.filename == filename
+                ):
+                    logging.info("Moving %s aside for %s", filename, nzf.filename)
+                    if self.move_nzf_file(holder, filename):
+                        holder.apply_par2_file_size(filename)
 
     @synchronized()
     def verify_all_filenames_and_resort(self):
@@ -1602,6 +1714,7 @@ class NzbObject(TryList):
         logging.info("Checking all filenames for %s", self.final_name)
         for nzf_verify in self.files:
             self.verify_nzf_filename(nzf_verify)
+            self.match_par2_blocks(nzf_verify)
         logging.info("Re-sorting %s after getting filename information", self.final_name)
         self.sort_nzfs()
 
