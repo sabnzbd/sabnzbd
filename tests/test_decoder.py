@@ -472,7 +472,9 @@ class TestDecodeOnDisk:
             dec.process(len(raw_data))
             writer.close()
 
-            article = Article("foo@bar", 1234, mock.Mock(file_size=100, filename_checked=True))
+            nzf = mock.Mock(file_size=100, filename_checked=True)
+            nzf.streamed_to_disk.side_effect = lambda article: setattr(article, "on_disk", True)
+            article = Article("foo@bar", 1234, nzf)
             article.nzf.nzo.precheck = False
             decoder.decode(article, next(dec))
             queue.register_article.assert_called_once_with(article, crc_ok and not close_writer)

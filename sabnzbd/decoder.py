@@ -195,7 +195,7 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
     elif article_success and not nzo.precheck:
         # The decoder streamed it straight to the file. A failed article is not on disk,
         # so a retry of the job fetches it again; the assembler skips it as failed.
-        article.on_disk = True
+        article.nzf.streamed_to_disk(article)
 
     sabnzbd.NzbQueue.register_article(article, article_success)
 
