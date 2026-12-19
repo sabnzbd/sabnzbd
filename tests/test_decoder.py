@@ -20,6 +20,7 @@ tests.test_decoder- Testing functions in decoder.py
 """
 
 import binascii
+import errno
 import hashlib
 import os
 import threading
@@ -495,6 +496,23 @@ class TestDecodeOnDisk:
         )
         decode_streamed(crc_ok=False)
         assert calls == ["flush", "refetch"]
+
+    def test_disk_error_records_the_failed_writes_before_pausing(self, monkeypatch):
+        calls = []
+        assembler = mock.Mock()
+        assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
+        downloader = mock.Mock()
+        downloader.pause.side_effect = lambda: calls.append("pause")
+        monkeypatch.setattr(sabnzbd, "Assembler", assembler, raising=False)
+        monkeypatch.setattr(sabnzbd, "Downloader", downloader, raising=False)
+        monkeypatch.setattr(sabnzbd, "NzbQueue", mock.Mock(), raising=False)
+        monkeypatch.setattr(decoder, "decode_yenc", mock.Mock(side_effect=OSError(errno.ENOSPC, "No space left")))
+
+        article = Article("foo@bar", 1234, mock.MagicMock())
+        article.nzf.nzo.precheck = False
+        decoder.decode(article, mock.Mock(format=sabctools.EncodingFormat.YENC))
+
+        assert calls == ["flush", "pause"]
 
     def test_sink_failed(self, decode_streamed):
         assert decode_streamed(close_writer=True).on_disk is False

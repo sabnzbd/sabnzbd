@@ -229,19 +229,26 @@ class Assembler(Thread):
             writers = [(writer, self.writer_files.get(writer)) for writer in self.writers.values()]
 
         for writer, nzf in writers:
-            self.record_failed_writes(writer, nzf)
+            if self.record_failed_writes(writer, nzf) and nzf is not None:
+                # A handle refuses every write after a failed one
+                self.close_writer(nzf)
 
     @staticmethod
-    def record_failed_writes(writer: sabctools.FileWriter, nzf: Optional[NzbFile]) -> None:
-        """Wait for the streamed writes of a handle, marking the articles of any that failed as not on disk"""
+    def record_failed_writes(writer: sabctools.FileWriter, nzf: Optional[NzbFile]) -> bool:
+        """Wait for the streamed writes of a handle, marking the articles of any that failed as not on disk
+
+        :returns whether any failed
+        """
         try:
             writer.flush()
         except OSError:
             if nzf is not None:
                 logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
                 nzf.forget_failed_writes(writer.failed_ranges())
+            return True
         except ValueError:
             pass
+        return False
 
     def flush_writer(self, nzf: NzbFile) -> None:
         """Wait for the streamed writes of this file, marking the articles of any that failed
@@ -253,6 +260,7 @@ class Assembler(Thread):
                 writer.flush()
             except OSError:
                 nzf.forget_failed_writes(writer.failed_ranges())
+                self.close_writer(nzf)
                 raise
 
     def process(

@@ -1236,7 +1236,29 @@ class TestWriterCache:
 
         failed.forget_failed_writes.assert_called_once_with([(150, 100)])
         assert not fine.forget_failed_writes.called
-        assert not failed_writer.close.called and not fine_writer.closed
+        assert failed_writer.close.called and not fine_writer.closed
+
+    @pytest.mark.parametrize("recorded_by", ["drain_writers", "flush_writer"])
+    def test_a_handle_whose_writes_failed_is_replaced_once_they_are_recorded(self, assembler, tmp_path, recorded_by):
+        nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        if recorded_by == "drain_writers":
+            assembler.drain_writers()
+        else:
+            with pytest.raises(OSError):
+                assembler.flush_writer(nzf)
+
+        assert writer.close.called
+        assert assembler.get_writer(nzf) is not writer
+
+    def test_a_failed_write_is_reported_once(self, assembler, tmp_path, caplog):
+        nzf, _ = self.open_failing_writer(assembler, tmp_path, "failed")
+
+        assembler.drain_writers()
+        assembler.drain_writers()
+
+        nzf.forget_failed_writes.assert_called_once_with([(150, 100)])
+        assert sum("Disk error" in record.getMessage() for record in caplog.records) == 1
 
     def test_close_all_writers_marks_the_articles_of_failed_writes(self, assembler, tmp_path):
         nzf, writer = self.open_failing_writer(assembler, tmp_path, "failed")
