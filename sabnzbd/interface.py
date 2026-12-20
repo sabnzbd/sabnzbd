@@ -1138,8 +1138,7 @@ def index_config_server(request: Request):
     servers = config.get_servers()
     server_names = sorted(
         servers,
-        key=lambda svr: "%d%02d%s"
-        % (int(not servers[svr].enable()), servers[svr].priority(), servers[svr].displayname().lower()),
+        key=lambda svr: (not servers[svr].enable(), servers[svr].priority(), servers[svr].displayname().lower()),
     )
     for svr in server_names:
         new.append(servers[svr].get_dict(for_public_api=True))
@@ -1337,7 +1336,8 @@ def config_rss_index(request: Request):
     feeds = config.get_rss()
     with sabnzbd.rss.rss_repository() as repo:
         job_counts = repo.count_feed_jobs()
-    for feed in feeds:
+    # Enabled feeds first, then by name
+    for feed in sorted(feeds, key=lambda f: (not feeds[f].enable(), f.lower())):
         rss[feed] = feeds[feed].get_dict()
         rss[feed]["count_matched"] = job_counts.get((feed, RSSState.GOOD), 0)
         rss[feed]["count_unmatched"] = job_counts.get((feed, RSSState.BAD), 0)

@@ -17,7 +17,7 @@
         <div class="padding">$T('rss-noFeeds')</div>
     </div>
     <!--#end if#-->
-    <!--#for $cur, $feed_item in enumerate(sorted($rss.keys(), key=lambda x: x.lower()))#-->
+    <!--#for $cur, $feed_item in enumerate($rss)#-->
     <!--#set $feed_item_html = html.escape($feed_item)#-->
     <!--#set $feed_enabled = int($rss[$feed_item]['enable']) != 0#-->
     <div class="section rss-feed <!--#if not $feed_enabled then 'item-disabled' else ''#-->">
