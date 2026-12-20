@@ -125,6 +125,7 @@ from sabnzbd.security import (
     unresolved_client_reason,
     use_secure_cookies,
     validate_any_session,
+    validate_basic_auth,
     validate_csrf,
     validate_session,
 )
@@ -237,8 +238,8 @@ def check_login(request: Request) -> bool:
     if login_bypassed(request):
         return True
 
-    # Check the session cookie
-    return validate_session(request)
+    # Check HTTP basic authentication or the session cookie
+    return validate_basic_auth(request) or validate_session(request)
 
 
 def check_apikey(request: Request) -> Optional[Response]:
@@ -442,6 +443,16 @@ class SecurityMiddleware:
             if offered_apikey:
                 log_warning_and_ip(request, T("Refused connection from:"))
                 return forbidden(_MSG_APIKEY_NOT_ON_PAGES)
+            if not cfg.html_login():
+                if retry_after := login_cooldown_remaining(request):
+                    return PlainTextResponse(
+                        T("Too many failed login attempts, try again later."),
+                        status_code=429,
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                return PlainTextResponse(
+                    "", status_code=401, headers={"WWW-Authenticate": 'Basic realm="SABnzbd", charset="UTF-8"'}
+                )
             return base_redirect_response("/login")
 
         # CSRF guard: a page POST has to echo its session's token, which only a page from
@@ -495,9 +506,11 @@ def main_index(request: Request):
 
         login_set_up = login_configured()
 
-        # Have logout only if inet=5, only when we are external
-        info["have_logout"] = login_set_up and (
-            cfg.inet_exposure() < 5 or (cfg.inet_exposure() == 5 and not check_access(request, access_type=6))
+        # Have logout only with HTML login and if inet=5, only when we are external
+        info["have_logout"] = (
+            login_set_up
+            and cfg.html_login()
+            and (cfg.inet_exposure() < 5 or (cfg.inet_exposure() == 5 and not check_access(request, access_type=6)))
         )
 
         # Shown whenever a login is configured, even where this request's own login is
@@ -720,8 +733,8 @@ def get_access_info(request: Optional[Request] = None) -> list[str]:
 # never held a session
 @secured_expose(route="/login", check_for_login=False, check_csrf=False)
 async def login_index(request: Request):
-    # Already logged in, or no username/password set at all
-    if check_login(request):
+    # Already logged in, no username/password set at all, or basic authentication is used
+    if not cfg.html_login() or check_login(request):
         return base_redirect_response("/")
 
     # Check login info
@@ -965,6 +978,7 @@ SPECIAL_BOOL_LIST = (
     "ipv6_hosting",
     "keep_awake",
     "new_nzb_on_failure",
+    "html_login",
     "disable_archive",
     "wait_for_dfolder",
     "enable_broadcast",

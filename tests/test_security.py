@@ -19,9 +19,11 @@
 tests.test_security - Testing authentication, sessions and the CSRF token
 """
 
+import base64
 import io
 import time
 import pytest
+from typing import Optional
 from unittest.mock import patch
 from starlette.responses import HTMLResponse
 from starlette.datastructures import UploadFile
@@ -39,6 +41,7 @@ from tests.testhelper import (
     mock_request,
     page_post,
     proxied_request,
+    set_csrf_header,
     store_session,
     run_async,
 )
@@ -511,6 +514,134 @@ class TestCsrfIdentity:
         request = mock_request(csrf=security.csrf_token_for(""))
         assert security.csrf_identity(request) == ""
         assert security.csrf_token_matches(request) is False
+
+
+BASIC_AUTH = {"username": "user", "password": "pass", "inet_exposure": 0, "html_login": False}
+
+
+def basic_request(credentials: Optional[str] = "user:pass", remote_ip: str = "127.0.0.1", method: str = "GET"):
+    """A request carrying an Authorization header with these credentials"""
+    headers = {}
+    if credentials is not None:
+        headers["Authorization"] = "Basic " + base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+    return mock_request(headers=headers, method=method, remote_ip=remote_ip)
+
+
+class TestBasicAuth:
+
+    @pytest.fixture(autouse=True)
+    def no_recorded_failures(self):
+        security._login_attempts.clear()
+        yield
+        security._login_attempts.clear()
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_correct_credentials_pass(self, session_store):
+        request = basic_request()
+        assert security.validate_basic_auth(request) is True
+        assert security.validate_any_session(request) is True
+        assert interface.check_login(request) is True
+
+    @pytest.mark.config({**BASIC_AUTH, "html_login": True})
+    def test_ignored_with_html_login(self, session_store):
+        request = basic_request()
+        assert security.validate_basic_auth(request) is False
+        assert interface.check_login(request) is False
+        assert "127.0.0.1" not in security._login_attempts
+
+    @pytest.mark.config({**BASIC_AUTH, "username": "", "password": ""})
+    def test_not_needed_without_credentials(self, session_store):
+        request = basic_request(None)
+        assert security.validate_basic_auth(request) is False
+        assert interface.check_login(request) is True
+
+    @pytest.mark.config(BASIC_AUTH)
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "Basic " + base64.b64encode(b"user:nope").decode("ascii"),
+            "Basic " + base64.b64encode(b"nope:pass").decode("ascii"),
+            "Basic " + base64.b64encode(b"userpass").decode("ascii"),
+            "Basic " + base64.b64encode(b"user:pass\xff").decode("ascii"),
+            "Basic not-base64!",
+            "basic " + base64.b64encode(b"user:pass").decode("ascii")[:-1],
+        ],
+    )
+    def test_wrong_or_malformed_credentials_count_as_a_failure(self, session_store, header):
+        request = mock_request(headers={"Authorization": header})
+        assert interface.check_login(request) is False
+        # Evaluated once, however many checks ask
+        assert security.validate_any_session(request) is False
+        assert security._login_attempts["127.0.0.1"][0] == 1
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_other_schemes_are_not_a_failure(self, session_store):
+        request = mock_request(headers={"Authorization": "Bearer abc"})
+        assert interface.check_login(request) is False
+        assert "127.0.0.1" not in security._login_attempts
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_scheme_is_case_insensitive_and_password_may_hold_colons(self, session_store):
+        cfg.password.set("pa:ss")
+        header = "bAsIc " + base64.b64encode(b"user:pa:ss").decode("ascii")
+        assert security.validate_basic_auth(mock_request(headers={"Authorization": header})) is True
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_correct_credentials_are_refused_while_locked_out(self, session_store):
+        for _ in range(security.LOGIN_MAX_ATTEMPTS):
+            security.record_login_failure(basic_request())
+        assert security.validate_basic_auth(basic_request()) is False
+
+        response = config_save_middleware().denied_response(basic_request())
+        assert response.status_code == 429
+        assert int(response.headers["Retry-After"]) > 0
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_success_clears_earlier_failures(self, session_store):
+        security.record_login_failure(basic_request())
+        assert security.validate_basic_auth(basic_request()) is True
+        assert "127.0.0.1" not in security._login_attempts
+
+    @pytest.mark.config(BASIC_AUTH)
+    @pytest.mark.parametrize("credentials", [None, "user:nope"])
+    def test_page_answers_with_a_challenge(self, session_store, credentials):
+        response = config_save_middleware().denied_response(basic_request(credentials))
+        assert response.status_code == 401
+        assert response.headers["WWW-Authenticate"].startswith('Basic realm="SABnzbd"')
+
+    @pytest.mark.config({**BASIC_AUTH, "html_login": True})
+    def test_page_redirects_to_the_login_form_with_html_login(self, session_store):
+        response = config_save_middleware().denied_response(basic_request())
+        assert response.status_code == 302
+        assert response.headers["location"].endswith("/login")
+
+    @pytest.mark.config({**BASIC_AUTH, "inet_exposure": 5})
+    def test_local_client_is_still_waived_with_inet_exposure_5(self, session_store):
+        assert interface.check_login(basic_request(None)) is True
+        assert interface.check_login(basic_request(None, remote_ip="8.8.8.8")) is False
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_page_post_needs_the_csrf_token_of_the_credentials(self, session_store):
+        request = basic_request(method="POST")
+        assert security.csrf_identity(request) == "basic:" + sessionstore.credential_fingerprint()
+        assert config_save_middleware().denied_response(request).status_code == 403
+
+        request = basic_request(method="POST")
+        set_csrf_header(request, security.csrf_token_for(security.csrf_identity(request)))
+        assert config_save_middleware().denied_response(request) is None
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_api_accepts_the_credentials_with_the_csrf_token(self, session_store):
+        request = basic_request()
+        request.state.params = {"mode": "queue", "name": ""}
+        set_csrf_header(request, security.csrf_token_for(security.csrf_identity(request)))
+        assert interface.check_apikey(request) is None
+
+    @pytest.mark.config(BASIC_AUTH)
+    def test_login_form_redirects_away(self, session_store):
+        response = run_async(interface.login_index(basic_request(None)))
+        assert response.status_code == 302
+        assert not response.headers["location"].endswith("/login")
 
 
 class TestForwardedHeaderTrust:

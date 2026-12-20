@@ -19,6 +19,7 @@
 sabnzbd.security - authentication, sessions and the per-route access checks
 """
 
+import base64
 import hashlib
 import logging
 import hmac
@@ -307,6 +308,46 @@ def create_session(request: Request, response: Response, remember_me: bool = Fal
     )
 
 
+def validate_basic_auth(request: Request) -> bool:
+    """Return True when HTTP basic authentication replaces the login form (html_login off)
+    and the Authorization header carries the configured username and password. A wrong one
+    counts as a failed login, so it is evaluated once per request."""
+    if (cached := getattr(request.state, "basic_auth_valid", None)) is None:
+        cached = _validate_basic_auth(request)
+        request.state.basic_auth_valid = cached
+    return cached
+
+
+def _validate_basic_auth(request: Request) -> bool:
+    """The check behind validate_basic_auth. Call that instead, so a failure is counted once."""
+    if cfg.html_login() or not login_configured():
+        return False
+
+    scheme, _, encoded = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "basic":
+        return False
+
+    # Refused without looking at what was submitted
+    if login_cooldown_remaining(request):
+        return False
+
+    try:
+        username, _, password = base64.b64decode(encoded.strip(), validate=True).decode("utf-8").partition(":")
+    except (ValueError, UnicodeDecodeError):
+        username = password = ""
+
+    # Both fields are always compared, so nothing leaks which one matched
+    username_ok = constant_time_equals(username, cfg.username())
+    password_ok = constant_time_equals(password, cfg.password())
+    if username_ok and password_ok:
+        clear_login_failures(request)
+        return True
+
+    record_login_failure(request)
+    logging.warning(T("Unsuccessful login attempt from %s"), client_address_info(request))
+    return False
+
+
 def login_bypassed(request: Request) -> bool:
     """Return True when check_login lets this request through without a login session"""
     # No authentication required when no username/password is set
@@ -318,11 +359,16 @@ def login_bypassed(request: Request) -> bool:
 
 
 def csrf_identity(request: Request) -> str:
-    """The value a request's CSRF token binds to: its session cookie, or a stable constant
-    when the login is bypassed and no session cookie is present."""
+    """The value a request's CSRF token binds to: its session cookie, a stable constant
+    when the login is bypassed and no session cookie is present, or the credentials when
+    HTTP basic authentication let it in."""
     if cookie := request.cookies.get(SESSION_COOKIE_USER, ""):
         return cookie
-    return _ANONYMOUS_CSRF_IDENTITY if login_bypassed(request) else ""
+    if login_bypassed(request):
+        return _ANONYMOUS_CSRF_IDENTITY
+    if validate_basic_auth(request):
+        return "basic:" + credential_fingerprint()
+    return ""
 
 
 def csrf_token_for(identity: str) -> str:
@@ -413,6 +459,6 @@ def _validate_session(request: Request) -> bool:
 
 
 def validate_any_session(request: Request) -> bool:
-    """Return True when the request may act as a session: the login is bypassed, or it
-    carries a valid session cookie this instance issued."""
-    return login_bypassed(request) or validate_session(request)
+    """Return True when the request may act as a session: the login is bypassed, it passes
+    HTTP basic authentication, or it carries a valid session cookie this instance issued."""
+    return login_bypassed(request) or validate_basic_auth(request) or validate_session(request)
