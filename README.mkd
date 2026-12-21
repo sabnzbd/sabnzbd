@@ -6,9 +6,9 @@ core download and post-processing handling.
 Additionally, several vulnerabilities were fixed. This also required extra
 restrictions and the removal of some functionality for security reasons.
 
-## Features and changes in 5.2.1
+## Features and bug fixes in 5.2.1
 
-* Deobfuscated and nested 7zip archives were not unpacked.
+* Nested and obfuscated 7zip archives were not unpacked.
 * Sort RSS feeds by enabled status.
 * Resolve DNS rebinding vulnerability (GHSA-xjqv-pjjv-q6xg).
 * Windows: Some API-requests from external tools were dropped.
