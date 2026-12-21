@@ -223,19 +223,19 @@ class TestNzbQueue:
             assert rnzf.bytes_left == lost.bytes
         assert restored.bytes_downloaded == 2 * (written.bytes + cached.bytes)
 
-    def test_a_finished_file_waits_for_its_streamed_writes_before_the_job_is_saved(self, mocker):
+    def test_every_file_of_a_job_is_flushed_before_the_job_is_saved(self, mocker):
         q = NzbQueue()
         nzo = make_dummy_nzo("streamed", files=2, articles=1)
         q.add(nzo)
-        nzf = nzo.files[0]
-        nzf.type = "yenc"
+        nzo.files_table = {nzf.nzf_id: nzf for nzf in nzo.files}
         calls = []
-        sabnzbd.Assembler.wait_for_writes.side_effect = lambda waited: calls.append(("wait", waited))
-        mocker.patch.object(nzo, "save_to_disk", side_effect=lambda: calls.append(("save", nzf)))
+        sabnzbd.Assembler.flush_writer.side_effect = lambda nzf: calls.append(nzf.nzf_id)
+        mocker.patch("sabnzbd.nzb.object.save_data", side_effect=lambda data, *args, **kwargs: calls.append("save"))
 
-        q.register_article(nzf.decodetable[0])
+        nzo.save_to_disk()
 
-        assert calls == [("wait", nzf), ("save", nzf)]
+        assert calls[-1] == "save"
+        assert {nzf.nzf_id for nzf in nzo.files} <= set(calls)
 
     def test_stop_idle_jobs_no_crash_on_exhausted_articles(self):
         """Regression test: stop_idle_jobs must not raise RuntimeError when

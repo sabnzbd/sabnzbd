@@ -41,8 +41,6 @@ from threading import Thread, RLock
 from collections.abc import Iterable
 from typing import Any, AnyStr, Optional
 
-import sabctools
-
 import sabnzbd
 import sabnzbd.getipaddress
 from sabnzbd.constants import (
@@ -56,9 +54,6 @@ from sabnzbd.constants import (
     PP_LOOKUP,
     VALID_ARCHIVES,
     VALID_NZB_FILES,
-    WRITE_BEHIND_MAX_MEMORY,
-    WRITE_BEHIND_MIN_MEMORY,
-    WRITE_BEHIND_THREADS,
 )
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
@@ -866,13 +861,6 @@ def raise_open_file_limit() -> None:
         logging.info("Raised the open file limit from %d to %d", soft, target)
     except (ValueError, OSError):
         logging.debug("Could not raise the open file limit from %d to %d", soft, target)
-
-
-def size_write_behind(cache_limit: int):
-    """Give the write-behind buffers what the article cache is allowed, which streaming leaves unused"""
-    memory = min(max(cache_limit, WRITE_BEHIND_MIN_MEMORY), WRITE_BEHIND_MAX_MEMORY)
-    sabctools.set_write_behind(WRITE_BEHIND_THREADS, memory)
-    logging.info("Write-behind: %d threads, %s of buffers", WRITE_BEHIND_THREADS, to_units(memory))
 
 
 def get_memory() -> int:

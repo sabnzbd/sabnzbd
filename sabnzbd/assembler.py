@@ -56,6 +56,9 @@ from sabnzbd.constants import (
     ASSEMBLER_TRIGGER_PERCENTAGE,
     ASSEMBLER_MAX_IDLE_WRITERS,
     ASSEMBLER_MAX_STREAM_WRITERS,
+    WRITE_BEHIND_MAX_MEMORY,
+    WRITE_BEHIND_MIN_MEMORY,
+    WRITE_BEHIND_THREADS,
 )
 import sabnzbd.cfg as cfg
 from sabnzbd.nzb import NzbFile, NzbObject, Article
@@ -90,8 +93,6 @@ class Assembler(Thread):
         self.writers: weakref.WeakValueDictionary[str, sabctools.FileWriter] = weakref.WeakValueDictionary()
         # Keeps the most recently used handles open while nothing else holds them
         self.recent_writers: OrderedDict[str, sabctools.FileWriter] = OrderedDict()
-        # The file of each handle, to mark the articles of its failed writes
-        self.writer_files: weakref.WeakKeyDictionary[sabctools.FileWriter, NzbFile] = weakref.WeakKeyDictionary()
 
     def stop(self):
         self.queue.put(AssemblerTask())
@@ -101,7 +102,9 @@ class Assembler(Thread):
         self.cache_limit = limit
         self.assembler_trigger = max(1, int(self.cache_limit * ASSEMBLER_TRIGGER_PERCENTAGE))
         self.change_direct_write(cfg.direct_write())
-        logging.debug("Assembler trigger=%s", to_units(self.assembler_trigger))
+        write_behind = min(max(limit, WRITE_BEHIND_MIN_MEMORY), WRITE_BEHIND_MAX_MEMORY)
+        sabctools.set_write_behind(WRITE_BEHIND_THREADS, write_behind)
+        logging.debug("Assembler trigger=%s, write-behind=%s", to_units(self.assembler_trigger), to_units(write_behind))
 
     def change_direct_write(self, direct_write: bool) -> None:
         self.direct_write = direct_write
@@ -181,7 +184,6 @@ class Assembler(Thread):
 
                 writer = sabctools.FileWriter(nzf.filepath)
                 self.writers[nzf.nzf_id] = writer
-                self.writer_files[writer] = nzf
 
             self.recent_writers[nzf.nzf_id] = writer
             self.recent_writers.move_to_end(nzf.nzf_id)
@@ -193,87 +195,54 @@ class Assembler(Thread):
 
             return writer
 
-    def close_writer(self, nzf: NzbFile) -> None:
-        """Close the handle for this file, if one is open, marking the articles of any streamed writes that failed as not on disk"""
+    def flush_writer(self, nzf: NzbFile) -> None:
+        """Wait for the streamed writes of this file. If any failed, its article checksums can no
+        longer be trusted and a new handle is needed, because this one refuses every later write"""
         with self.writers_lock:
             writer = self.writers.get(nzf.nzf_id)
         if writer is None:
             return
 
-        # Outside the lock: close waits for writes still in flight
-        if self.record_failed_writes(writer, nzf):
-            logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
-        writer.close()
-        self.drop_writer(nzf, writer)
-
-    def drop_writer(self, nzf: NzbFile, writer: sabctools.FileWriter) -> None:
-        """Stop handing out this handle for the file. It is not closed, another thread may still
-        be writing through it; letting the last reference go closes it."""
-        with self.writers_lock:
-            if self.writers.get(nzf.nzf_id) is writer:
+        try:
+            writer.flush()
+        except ValueError:
+            # Closed because the file or job was removed
+            pass
+        except OSError:
+            nzf.write_failed = True
+            with self.writers_lock:
+                if self.writers.get(nzf.nzf_id) is not writer:
+                    # Another thread already handled it
+                    return
                 self.recent_writers.pop(nzf.nzf_id, None)
-                self.writer_files.pop(writer, None)
-                self.writers.pop(nzf.nzf_id, None)
+                self.writers.pop(nzf.nzf_id)
+            if not nzf.is_par2:
+                with nzf.nzo.lock:
+                    nzf.nzo.bytes_missing += sum(length for _, length in writer.failed_ranges())
+            if not nzf.nzo.pp_or_finished:
+                logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
+                sabnzbd.Downloader.pause()
+
+    def close_writer(self, nzf: NzbFile) -> None:
+        """Close the handle for this file, if one is open"""
+        self.flush_writer(nzf)
+        with self.writers_lock:
+            self.recent_writers.pop(nzf.nzf_id, None)
+            writer = self.writers.pop(nzf.nzf_id, None)
+
+        if writer is not None:
+            # Outside the lock: close waits for writes still in flight
+            writer.close()
 
     def close_all_writers(self) -> None:
         """Release every open handle, on shutdown"""
         with self.writers_lock:
-            writers = [(writer, self.writer_files.get(writer)) for writer in self.writers.values()]
-
-        for writer, nzf in writers:
-            if self.record_failed_writes(writer, nzf) and nzf is not None:
-                logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
-            writer.close()
-
-        with self.writers_lock:
+            writers = list(self.writers.values())
             self.recent_writers.clear()
-            self.writer_files.clear()
             self.writers.clear()
 
-    def drain_writers(self) -> None:
-        """Wait for the streamed writes of every open file, marking the articles of any that failed as not on disk"""
-        with self.writers_lock:
-            writers = [(writer, self.writer_files.get(writer)) for writer in self.writers.values()]
-
-        for writer, nzf in writers:
-            if self.record_failed_writes(writer, nzf) and nzf is not None:
-                logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
-                # A handle refuses every write after a failed one
-                self.drop_writer(nzf, writer)
-
-    @staticmethod
-    def record_failed_writes(writer: sabctools.FileWriter, nzf: Optional[NzbFile]) -> bool:
-        """Wait for the streamed writes of a handle, marking the articles of any that failed as not on disk
-
-        :returns whether any failed
-        """
-        try:
-            writer.flush()
-        except OSError:
-            if nzf is not None:
-                nzf.forget_failed_writes(writer.failed_ranges())
-            return True
-        except ValueError:
-            pass
-        return False
-
-    def wait_for_writes(self, nzf: NzbFile) -> None:
-        """Wait for the streamed writes of this file, marking the articles of any that failed
-        as not on disk, and keeping the handle so assembling the file raises the failure"""
-        with self.writers_lock:
-            writer = self.writers.get(nzf.nzf_id)
-        if writer is not None:
-            self.record_failed_writes(writer, nzf)
-
-    def flush_writer(self, nzf: NzbFile) -> None:
-        """Wait for the streamed writes of this file, marking the articles of any that failed
-        as not on disk and raising the first failure"""
-        with self.writers_lock:
-            writer = self.writers.get(nzf.nzf_id)
-        if writer is not None and self.record_failed_writes(writer, nzf):
-            self.drop_writer(nzf, writer)
-            # A failure stays recorded, so flushing again raises it
-            writer.flush()
+        for writer in writers:
+            writer.close()
 
     def process(
         self,
@@ -363,18 +332,13 @@ class Assembler(Thread):
     def delay(self) -> float:
         """How long the downloader should sleep before its next pass.
 
-        Nothing until the backlog fills ASSEMBLER_DELAY_FILL of the cache, or the same
-        share of the write-behind buffers is in use. Beyond that, whichever of two
-        demands is greater, so either can throttle on its own.
+        Nothing until ASSEMBLER_DELAY_FILL of the cache or write-behind buffers is used. Beyond that,
+        whichever of two demands is greater, so either can throttle on its own.
         """
-        fill = 0.0
-        if (cache_limit := self.cache_limit) > 0:
-            fill = self.total_ready_bytes() / cache_limit
-
-        write_behind = sabctools.write_behind_stats()
-        if write_behind["enabled"] and (buffers := write_behind["buffers"]) > 0:
-            fill = max(fill, (write_behind["allocated"] - write_behind["free"]) / buffers)
-
+        stats = sabctools.write_behind_stats()
+        fill = (stats["allocated"] - stats["free"]) / max(1, stats["buffers"])
+        if self.cache_limit > 0:
+            fill = max(fill, self.total_ready_bytes() / self.cache_limit)
         fill = min(1.0, fill)
         if fill <= ASSEMBLER_DELAY_FILL:
             return 0.0
@@ -401,9 +365,6 @@ class Assembler(Thread):
             nzo, nzf, file_done, allow_non_contiguous, direct_write = self.queue.get()
             if not nzo:
                 logging.debug("Shutting down assembler")
-                # Anything still open belongs to a job that was interrupted rather than
-                # finished, so it never reached clear_ready_bytes
-                self.close_all_writers()
                 break
 
             if nzf:
@@ -417,7 +378,6 @@ class Assembler(Thread):
                         logging.debug("Prepare filepath failed for file %s in job %s", nzf.filename, nzo.final_name)
                         continue
 
-                    write_failed = False
                     try:
                         logging.debug("Decoding part of %s", filepath)
                         self.assemble(nzo, nzf, file_done, allow_non_contiguous, direct_write)
@@ -429,7 +389,6 @@ class Assembler(Thread):
                     except IOError as err:
                         # If job was deleted/finished or in active post-processing, ignore error
                         if not nzo.pp_or_finished:
-                            write_failed = True
                             if sabnzbd.filesystem.out_of_space(err):
                                 logging.error(T("Disk full! Forcing Pause"))
                             else:
@@ -446,18 +405,15 @@ class Assembler(Thread):
                         if file_done:
                             self.clear_ready_bytes(nzf)
 
-                        if file_done:
-                            if not write_failed:
-                                # Clean-up admin data
-                                logging.info("Decoding finished %s", filepath)
-                                nzf.remove_admin()
+                            # Clean-up admin data
+                            logging.info("Decoding finished %s", filepath)
+                            nzf.remove_admin()
 
                             # Do rar-related processing
                             if rars.is_rarfile(filepath):
                                 # Check for encrypted files, unwanted extensions and add to direct unpack
                                 self.check_encrypted_and_unwanted(nzo, nzf)
-                                if not write_failed:
-                                    nzo.add_to_direct_unpacker(nzf)
+                                nzo.add_to_direct_unpacker(nzf)
 
                             elif par2file.is_par2_file(filepath):
                                 # Parse par2 files, cloaked or not
@@ -608,9 +564,6 @@ class Assembler(Thread):
                     if article.data_size and article.data_begin is not None and article.data_begin >= offset:
                         offset = article.data_begin
                     offset += Assembler.write(writer, idx, nzf, article, data, offset)
-
-            if file_done:
-                sabnzbd.Assembler.flush_writer(nzf)
 
             # Lost articles at the end leave the file short of its full size
             if file_done and cfg.direct_write():

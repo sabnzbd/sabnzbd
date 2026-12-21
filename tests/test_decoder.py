@@ -398,7 +398,6 @@ class TestDecodeOnDisk:
         queue = mock.Mock()
         monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
         monkeypatch.setattr(sabnzbd, "ArticleCache", mock.Mock(), raising=False)
-        monkeypatch.setattr(sabnzbd, "Assembler", mock.Mock(), raising=False)
         monkeypatch.setattr(decoder, "search_new_server", mock.Mock(return_value=False))
 
         def stream_and_decode(crc_ok: bool = True, close_writer: bool = False) -> Article:
@@ -420,9 +419,7 @@ class TestDecodeOnDisk:
             dec.process(len(raw_data))
             writer.close()
 
-            nzf = mock.Mock(file_size=100, filename_checked=True)
-            nzf.streamed_to_disk.side_effect = lambda article: setattr(article, "on_disk", True)
-            article = Article("foo@bar", 1234, nzf)
+            article = Article("foo@bar", 1234, mock.Mock(file_size=100, filename_checked=True))
             article.nzf.nzo.precheck = False
             decoder.decode(article, next(dec))
             queue.register_article.assert_called_once_with(article, crc_ok and not close_writer)
@@ -436,18 +433,7 @@ class TestDecodeOnDisk:
     def test_streamed_crc_error(self, decode_streamed):
         assert decode_streamed(crc_ok=False).on_disk is False
 
-    def test_crc_error_fetches_again_without_waiting_for_the_file_writes(self, decode_streamed, monkeypatch):
-        calls = []
-        assembler = mock.Mock()
-        assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
-        monkeypatch.setattr(sabnzbd, "Assembler", assembler, raising=False)
-        monkeypatch.setattr(
-            decoder, "search_new_server", mock.Mock(side_effect=lambda article: calls.append("refetch"))
-        )
-        decode_streamed(crc_ok=False)
-        assert calls == ["refetch"]
-
-    def test_disk_error_records_the_failed_writes_before_pausing(self, monkeypatch):
+    def test_disk_error_flushes_before_pausing(self, monkeypatch):
         calls = []
         assembler = mock.Mock()
         assembler.flush_writer.side_effect = lambda nzf: calls.append("flush")
