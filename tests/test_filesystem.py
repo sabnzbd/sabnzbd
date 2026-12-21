@@ -1776,6 +1776,7 @@ class TestQueuePickleTypes:
             "direct_written": True,
             "md5of16k": b"\x00" * 16,
             "file_size": 5000,
+            "write_failed": False,
         }
         nzo_values = {
             "filename": "test.nzb",
