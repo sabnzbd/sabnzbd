@@ -1,7 +1,7 @@
 # Main requirements
 # All sub-dependencies are listed in order to prevent any supply-chain attacks
 # Installation can (and should) be performed with "--no-deps" parameter
-apprise==2.3.0
+apprise==2.4.0
 sabctools==10.6.0
 CT3==3.4.0.post5
 cffi==2.1.1
@@ -61,7 +61,7 @@ paho-mqtt==2.2.0
 
 # Requests Requirements
 charset_normalizer==3.5.3
-idna==3.20
+idna==3.21
 urllib3==2.8.0
 certifi==2026.11.20
 oauthlib==4.0.1

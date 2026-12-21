@@ -1,5 +1,5 @@
 # All sub-dependencies are listed below and installed with --no-dependencies for security
-PyGithub==2.10.0
+PyGithub==2.11.0
 praw==8.0.3
 pefile==2024.8.26
 
@@ -18,7 +18,7 @@ websocket-client==1.9.2
 
 # requests dependencies
 charset_normalizer==3.5.3
-idna==3.20
+idna==3.21
 certifi==2026.11.20
 
 # cryptography (via pyjwt[crypto]) dependencies
