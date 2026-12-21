@@ -28,6 +28,7 @@ import os
 import os.path
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import threading
@@ -49,7 +50,7 @@ from sabnzbd.constants import JOB_ADMIN, Status
 from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo
 from sabnzbd.misc import format_time_string
-from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path
+from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path, is_sevenfile
 
 
 @pytest.fixture(autouse=True)
@@ -147,27 +148,66 @@ class TestNewsUnpackFunctions:
         assert not os.path.exists(os.path.join(download_path, os.pardir, "escaped.bin"))
         assert os.path.exists(obfuscated_path)
 
-    def test_is_sevenfile(self, monkeypatch):
-        # False, because the command is not set. Force it explicitly: SEVENZIP_COMMAND
-        # is a module global that another test in this class may have populated via
-        # find_programs(), and under pytest-xdist tests share no ordering guarantee.
+    def test_is_sevenfile(self, monkeypatch, tmp_path):
+        # Only the signature counts, not whether 7zip is available
         monkeypatch.setattr(newsunpack, "SEVENZIP_COMMAND", None)
-        assert not newsunpack.SEVENZIP_COMMAND
-        assert not newsunpack.is_sevenfile("tests/data/test_7zip/testfile.7z")
+        assert is_sevenfile("tests/data/test_7zip/testfile.7z")
+        assert not is_sevenfile("tests/data/only_comments.sfv")
+        assert not is_sevenfile("tests/data/random.bin")
+        assert not is_sevenfile("tests/data/par2file/basic_16k.par2")
+        assert not is_sevenfile("tests/data/basic_rar5/testfile.rar")
+        assert not is_sevenfile(str(tmp_path / "missing"))
 
-        # Set the command to get some real results
+    def test_build_filelists_finds_obfuscated_7zip(self, tmp_path):
+        """A 7zip file without extension is only found by its signature"""
+        obfuscated = str(tmp_path / "k5b6tqrnwofdpx75vv6k")
+        shutil.copy("tests/data/test_7zip/testfile.7z", obfuscated)
+        shutil.copy("tests/data/basic_rar5/testfile.rar", tmp_path / "x8f2nq0d")
+        shutil.copy("tests/data/random.bin", tmp_path / "h3j9q2we")
+
+        _, _, sevens, _, _ = build_filelists(str(tmp_path))
+        assert sevens == [obfuscated]
+
+        _, _, sevens, _, _ = build_filelists(str(tmp_path), check_signature=False)
+        assert sevens == []
+
+    @pytest.mark.config({"enable_recursive": False})
+    @pytest.mark.parametrize(
+        "archives",
+        [
+            pytest.param({"k5b6tqrnwofdpx75vv6k": {"one.bin": os.urandom(100)}}, id="obfuscated"),
+        ],
+    )
+    def test_unpacker_unpacks_7zip_sets(self, archives, tmp_path):
+        download_path = str(tmp_path / "incomplete")
+        complete_path = str(tmp_path / "complete")
+        assert create_all_dirs(download_path)
+        assert create_all_dirs(complete_path)
+
         newsunpack.find_programs(".")
-        assert newsunpack.SEVENZIP_COMMAND
-        assert not newsunpack.is_sevenfile("tests/data/only_comments.sfv")
-        assert not newsunpack.is_sevenfile("tests/data/random.bin")
-        assert not newsunpack.is_sevenfile("tests/data/par2file/basic_16k.par2")
-        assert newsunpack.is_sevenfile("tests/data/test_7zip/testfile.7z")
+        for archive, contents in archives.items():
+            source_dir = tmp_path / f"source_{archive}"
+            source_dir.mkdir()
+            for name, data in contents.items():
+                (source_dir / name).write_bytes(data)
+            # Archives that do not fit in 1000 bytes become .7z.001, .7z.002, ...
+            volume_size = ["-v1000b"] if archive.endswith(".7z") else []
+            command = [newsunpack.SEVENZIP_COMMAND, "a", "-y", *volume_size, os.path.join(download_path, archive)]
+            subprocess.run([*command, *contents], cwd=source_dir, check=True, capture_output=True)
+
+        sabnzbd.PostProcessor = mock.Mock()
+        nzo = make_mock_nzo(download_path=download_path, delete=True, sub_directories=mock.Mock(return_value=set()))
+
+        error, newfiles = newsunpack.unpacker(nzo, complete_path, False)
+
+        assert not error
+        expected = {name: data for contents in archives.values() for name, data in contents.items()}
+        assert sorted(newfiles) == sorted(os.path.join(complete_path, name) for name in expected)
+        for name, data in expected.items():
+            assert (tmp_path / "complete" / name).read_bytes() == data
+        assert os.listdir(download_path) == []
 
     def test_sevenzip(self):
-        # Make the test self-sufficient: SEVENZIP_COMMAND is a module global and
-        # under pytest-xdist this test may land on a worker where no earlier test
-        # called find_programs(), leaving it None (SevenZip would then wrongly raise
-        # "File is not a 7zip file"). find_programs() is idempotent.
         newsunpack.find_programs(".")
         testzip = newsunpack.SevenZip("tests/data/test_7zip/testfile.7z")
         assert testzip.namelist() == ["My_Test_Download.bin"]

@@ -50,6 +50,7 @@ from sabnzbd.filesystem import (
     get_ext,
     clip_path,
     remove_file,
+    is_sevenfile,
 )
 from sabnzbd.misc import name_to_cat, cat_pp_script_sanitizer
 from sabnzbd.constants import DEFAULT_PRIORITY, VALID_ARCHIVES, AddNzbFileResult
@@ -189,7 +190,7 @@ def process_nzb_archive_file(
                 zf = rars.RarFile(path, first_volume_only=True)
                 infos = zf.infolist()
             names = [info.filename for info in infos if not info.is_dir()]
-        elif sabnzbd.newsunpack.is_sevenfile(path):
+        elif sabnzbd.newsunpack.SEVENZIP_COMMAND and is_sevenfile(path):
             zf = sabnzbd.newsunpack.SevenZip(path)
             names = zf.namelist()
         else:
