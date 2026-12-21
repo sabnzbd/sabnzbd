@@ -50,6 +50,7 @@ from sabnzbd.filesystem import (
     get_ext,
     clip_path,
     remove_file,
+    is_sevenfile,
 )
 from sabnzbd.misc import name_to_cat, cat_pp_script_sanitizer
 from sabnzbd.constants import DEFAULT_PRIORITY, VALID_ARCHIVES, AddNzbFileResult
@@ -180,7 +181,7 @@ def process_nzb_archive_file(
             zf = zipfile.ZipFile(path)
         elif rarfile.is_rarfile(path):
             zf = SABRarFile(path)
-        elif sabnzbd.newsunpack.is_sevenfile(path):
+        elif sabnzbd.newsunpack.SEVENZIP_COMMAND and is_sevenfile(path):
             zf = sabnzbd.newsunpack.SevenZip(path)
         else:
             logging.info("File %s is not a supported archive!", filename)

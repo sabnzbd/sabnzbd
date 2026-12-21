@@ -66,6 +66,7 @@ from sabnzbd.filesystem import (
     get_filename,
     get_filepath,
     SEVENMULTI_RE,
+    is_sevenfile,
     is_size,
     get_basename,
     create_all_dirs,
@@ -84,7 +85,6 @@ RAR_EXTRACTED_RE = re.compile(r"^(Extracting|Creating|...)\s+(.*?)\s+OK\s*$")
 SEVENZIP_PATH_RE = re.compile("^Path = (.+)")
 
 # Constants
-SEVENZIP_ID = b"7z\xbc\xaf'\x1c"
 RAR_COMMAND = None
 NICE_COMMAND = None
 SEVENZIP_COMMAND = None
@@ -1215,7 +1215,7 @@ def par2_repair(nzo: NzbObject, setname: str) -> tuple[bool, bool]:
             nzo.set_action_line(T("Repair"), T("Starting Repair"))
             logging.info('Scanning "%s"', parfile)
 
-            joinables, _, _, _, _ = build_filelists(nzo.download_path, check_rar=False)
+            joinables, _, _, _, _ = build_filelists(nzo.download_path, check_signature=False)
 
             finished, readd, used_joinables, used_for_repair = par2_verify_and_repair(parfile, nzo, setname, joinables)
 
@@ -1801,14 +1801,6 @@ def pre_queue(nzo: NzbObject, pp: Optional[int], cat: str) -> list[Any]:
             logging.info("Pre-Q accepts %s", nzo.final_name)
 
     return values
-
-
-def is_sevenfile(path: str) -> bool:
-    """Return True if path has 7Zip-signature and 7Zip is detected"""
-    with open(path, "rb") as sevenzip:
-        if sevenzip.read(6) == SEVENZIP_ID:
-            return bool(SEVENZIP_COMMAND)
-    return False
 
 
 class SevenZip:

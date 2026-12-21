@@ -589,18 +589,28 @@ SEVENZIP_RE = re.compile(r"\.(zip|7z)$", re.I)
 SEVENMULTI_RE = re.compile(r"\.7z\.\d+$", re.I)
 TS_RE = re.compile(r"\.(\d+)\.(ts$)", re.I)
 TAR_RE = re.compile(r"\.(tar$)", re.I)
+SEVENZIP_ID = b"7z\xbc\xaf'\x1c"
+
+
+def is_sevenfile(path: str) -> bool:
+    """Return True if path has the 7Zip-signature"""
+    try:
+        with open(path, "rb") as sevenzip:
+            return sevenzip.read(6) == SEVENZIP_ID
+    except OSError:
+        return False
 
 
 def build_filelists(
     workdir: Optional[str],
     workdir_complete: Optional[str] = None,
     check_both: bool = False,
-    check_rar: bool = True,
+    check_signature: bool = True,
     extra_dirs: Iterable[str] = (),
 ) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     """Build filelists, if workdir_complete has files, ignore workdir.
     Optionally scan both directories.
-    Optionally test content to establish RAR-ness
+    Optionally test the signature to establish RAR-ness and find obfuscated 7Zip files
     The workdir itself is never scanned recursively, only the extra_dirs are looked at as well
     """
     sevens, joinables, rars, ts, filelist, tars = ([], [], [], [], [], [])
@@ -615,18 +625,13 @@ def build_filelists(
         for extra_dir in extra_dirs:
             filelist.extend(listdir_full(extra_dir, recursive=False))
 
+    # Signatures are only read when the name alone is not enough
     for file in filelist:
-        # Extra check for rar (takes CPU/disk)
-        file_is_rar = False
-        if check_rar:
-            file_is_rar = rarfile.is_rarfile(file)
-
-        # Run through all the checks
         if SEVENZIP_RE.search(file) or SEVENMULTI_RE.search(file):
             # 7zip or zip files
             sevens.append(file)
-        elif SPLITFILE_RE.search(file) and not file_is_rar:
-            # Joinables, optional with RAR check
+        elif SPLITFILE_RE.search(file) and not (check_signature and rarfile.is_rarfile(file)):
+            # Joinables, unless they are rar volumes
             joinables.append(file)
         elif RAR_RE.search(file):
             # RAR files
@@ -637,6 +642,9 @@ def build_filelists(
         elif TAR_RE.search(file):
             # TAR files
             tars.append(file)
+        elif check_signature and is_sevenfile(file):
+            # Obfuscated 7zip files, 7zip detects them by signature
+            sevens.append(file)
 
     logging.debug("build_filelists(): joinables: %s", joinables)
     logging.debug("build_filelists(): rars: %s", rars)
