@@ -176,6 +176,11 @@ class TestNewsUnpackFunctions:
         "archives",
         [
             pytest.param({"k5b6tqrnwofdpx75vv6k": {"one.bin": os.urandom(100)}}, id="obfuscated"),
+            pytest.param(
+                {"a8f2k.x1": {"one.bin": os.urandom(100)}, "a8f2k.x2": {"two.bin": os.urandom(100)}},
+                id="only_extension_differs",
+            ),
+            pytest.param({"set.7z": {"one.bin": os.urandom(3000)}}, id="multi_volume"),
         ],
     )
     def test_unpacker_unpacks_7zip_sets(self, archives, tmp_path):

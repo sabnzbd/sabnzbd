@@ -753,25 +753,26 @@ def unseven(nzo: NzbObject, workdir_complete: str, one_folder: bool, sevens: lis
     unseven_failed = False
     new_files = []
 
-    # Find multi-volume sets, because 7zip will not provide actual set members
-    seven_sets = {}
+    # Find multi-volume sets, because 7zip will not provide actual set members.
+    # Any other file is a set of its own, even if only its extension differs from another.
+    seven_sets: dict[str, list[str]] = {}
     for seven in sevens:
-        setname = setname_from_path(seven)
-        if SEVENMULTI_RE.search(setname):
-            # Remove the ".001" part
-            setname = get_basename(setname)
-        if setname not in seven_sets:
-            seven_sets[setname] = []
-        seven_sets[setname].append(seven)
+        set_path = seven
+        if SEVENMULTI_RE.search(seven):
+            # Remove the ".001" part. A lone "x.7z" next to "x.7z.001" would join that set,
+            # we accept this as it does not happen in practice.
+            set_path = get_basename(seven)
+        seven_sets.setdefault(set_path, []).append(seven)
 
     # Unpack each set
-    for seven_set in seven_sets:
+    for set_path, set_files in seven_sets.items():
+        seven_set = setname_from_path(set_path)
         logging.info("Starting extract on 7zip set/file: %s ", seven_set)
-        nzo.set_action_line(T("Unpacking"), setname_from_path(seven_set))
+        nzo.set_action_line(T("Unpacking"), seven_set)
 
         # Sort, so that x.001 is the first one
-        seven_sets[seven_set].sort()
-        seven_path = seven_sets[seven_set][0]
+        set_files.sort()
+        seven_path = set_files[0]
 
         if workdir_complete and seven_path.startswith(nzo.download_path):
             extraction_path = workdir_complete
@@ -782,7 +783,7 @@ def unseven(nzo: NzbObject, workdir_complete: str, one_folder: bool, sevens: lis
         if res:
             unseven_failed = True
         elif nzo.delete:
-            for seven in seven_sets[seven_set]:
+            for seven in set_files:
                 try:
                     remove_file(seven)
                 except Exception:
