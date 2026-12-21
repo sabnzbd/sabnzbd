@@ -282,13 +282,13 @@ msgstr "Predeterminado"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk full! Forcing Pause"
-msgstr "Disco lleno! Pausando la cola"
+msgid "Disk error on creating file %s"
+msgstr "Error de disco al crear el archivo %s"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk error on creating file %s"
-msgstr "Error de disco al crear el archivo %s"
+msgid "Disk full! Forcing Pause"
+msgstr "Disco lleno! Pausando la cola"
 
 #. Error message
 #: sabnzbd/assembler.py

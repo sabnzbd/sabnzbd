@@ -284,13 +284,13 @@ msgstr "Standaard"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk full! Forcing Pause"
-msgstr "Schijf is vol; gedwongen pauze"
+msgid "Disk error on creating file %s"
+msgstr "Schrijffout bij opslaan van bestand %s"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk error on creating file %s"
-msgstr "Schrijffout bij opslaan van bestand %s"
+msgid "Disk full! Forcing Pause"
+msgstr "Schijf is vol; gedwongen pauze"
 
 #. Error message
 #: sabnzbd/assembler.py

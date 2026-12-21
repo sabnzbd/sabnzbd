@@ -265,13 +265,13 @@ msgstr "Implicit"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk full! Forcing Pause"
-msgstr "Disc plin! Pauză Forţată"
+msgid "Disk error on creating file %s"
+msgstr "Eroare disc la crearea fişierului %s"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk error on creating file %s"
-msgstr "Eroare disc la crearea fişierului %s"
+msgid "Disk full! Forcing Pause"
+msgstr "Disc plin! Pauză Forţată"
 
 #. Error message
 #: sabnzbd/assembler.py

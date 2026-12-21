@@ -279,13 +279,13 @@ msgstr "Výchozí"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk full! Forcing Pause"
-msgstr "Disk je plný! Vynucení pozastavení"
+msgid "Disk error on creating file %s"
+msgstr "Probém s vytvořením souboru %s na disku"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk error on creating file %s"
-msgstr "Probém s vytvořením souboru %s na disku"
+msgid "Disk full! Forcing Pause"
+msgstr "Disk je plný! Vynucení pozastavení"
 
 #. Error message
 #: sabnzbd/assembler.py

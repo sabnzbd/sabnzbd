@@ -274,13 +274,13 @@ msgstr "Standard"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk full! Forcing Pause"
-msgstr "Disken er fuld! Pauser"
+msgid "Disk error on creating file %s"
+msgstr "Diskfejl ved oprettelse af fil %s"
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk error on creating file %s"
-msgstr "Diskfejl ved oprettelse af fil %s"
+msgid "Disk full! Forcing Pause"
+msgstr "Disken er fuld! Pauser"
 
 #. Error message
 #: sabnzbd/assembler.py

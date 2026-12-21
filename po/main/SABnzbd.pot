@@ -227,12 +227,12 @@ msgstr ""
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk full! Forcing Pause"
+msgid "Disk error on creating file %s"
 msgstr ""
 
 #. Error message
 #: sabnzbd/assembler.py, sabnzbd/decoder.py
-msgid "Disk error on creating file %s"
+msgid "Disk full! Forcing Pause"
 msgstr ""
 
 #. Error message
