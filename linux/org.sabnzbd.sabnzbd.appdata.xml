@@ -71,6 +71,9 @@
   <url type="faq">https://sabnzbd.org/wiki/faq</url>
   <url type="contact">https://sabnzbd.org/live-chat.html</url>
   <releases>
+    <release version="5.2.1" date="2026-12-28" type="stable">
+      <url type="details">https://github.com/sabnzbd/sabnzbd/releases/tag/5.2.1</url>
+    </release>
     <release version="5.2.0" date="2026-12-14" type="stable">
       <url type="details">https://github.com/sabnzbd/sabnzbd/releases/tag/5.2.0</url>
     </release>
