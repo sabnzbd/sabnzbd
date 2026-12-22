@@ -197,7 +197,8 @@ class Assembler(Thread):
 
     def flush_writer(self, nzf: NzbFile) -> None:
         """Wait for the streamed writes of this file. If any failed, its article checksums can no
-        longer be trusted and a new handle is needed, because this one refuses every later write"""
+        longer be trusted and a new handle is needed, because this one refuses every later write.
+        Does not pause: that needs the queue lock, and a job being saved already holds its own"""
         with self.writers_lock:
             writer = self.writers.get(nzf.nzf_id)
         if writer is None:
@@ -221,7 +222,6 @@ class Assembler(Thread):
                     nzf.nzo.bytes_missing += sum(length for _, length in writer.failed_ranges())
             if not nzf.nzo.pp_or_finished:
                 logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
-                sabnzbd.Downloader.pause()
 
     def close_writer(self, nzf: NzbFile) -> None:
         """Close the handle for this file, if one is open"""

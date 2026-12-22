@@ -1141,7 +1141,7 @@ class TestWriterCache:
     @pytest.mark.parametrize("is_par2, finished", [(False, False), (True, False), (False, True)])
     @pytest.mark.parametrize("method", ["flush_writer", "close_writer"])
     def test_a_failed_write_is_recorded_once_and_replaces_the_handle(
-        self, assembler, tmp_path, method, is_par2, finished
+        self, assembler, tmp_path, caplog, method, is_par2, finished
     ):
         nzf = self.make_nzf(tmp_path, "failed")
         nzf.is_par2 = is_par2
@@ -1151,13 +1151,12 @@ class TestWriterCache:
         writer.failed_ranges.return_value = [(150, 100), (400, 50)]
         assembler.writers[nzf.nzf_id] = writer
 
-        with mock.patch.object(sabnzbd, "Downloader", create=True) as downloader:
-            getattr(assembler, method)(nzf)
-            getattr(assembler, method)(nzf)
+        getattr(assembler, method)(nzf)
+        getattr(assembler, method)(nzf)
 
         assert nzf.write_failed is True
         assert nzf.nzo.bytes_missing == (0 if is_par2 else 150)
-        assert downloader.pause.call_count == (0 if finished else 1)
+        assert sum("Disk error" in record.getMessage() for record in caplog.records) == (0 if finished else 1)
         assert assembler.get_writer(nzf) is not writer
 
     def test_close_all_writers(self, assembler, tmp_path):

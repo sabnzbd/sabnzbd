@@ -420,7 +420,7 @@ class TestDecodeOnDisk:
             writer.close()
 
             article = Article("foo@bar", 1234, mock.Mock(file_size=100, filename_checked=True))
-            article.nzf.nzo.precheck = False
+            article.nzf.nzo = mock.Mock(precheck=False, lock=threading.RLock())
             decoder.decode(article, next(dec))
             queue.register_article.assert_called_once_with(article, crc_ok and not close_writer)
             return article
