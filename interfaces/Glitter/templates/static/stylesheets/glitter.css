@@ -2164,7 +2164,8 @@ input[name="nzbURL"] {
 }
 
 @media screen and (min-width: 768px) {
-    #modal-sessions .modal-dialog {
+    #modal-sessions .modal-dialog,
+    #modal-nzbsearch .modal-dialog {
         width: 95%;
         max-width: 1100px;
     }
@@ -2187,7 +2188,7 @@ input[name="nzbURL"] {
     }
 }
 
-@media screen and (min-height: 800px) {
+@media screen and (min-width: 768px) and (min-height: 800px) {
     /* Only for AddNZB and AboutModals */
     #modal-add-nzb .modal-dialog,
     #modal-help .modal-dialog,
@@ -2819,11 +2820,6 @@ html[data-color-scheme="night" i] {
     margin-bottom: -4px;
 }
 
-.nzbsearch-dialog {
-    width: 95%;
-    max-width: 1100px;
-}
-
 #modal-nzbsearch .modal-content {
     max-height: calc(100vh - 70px);
     display: flex;
@@ -2900,6 +2896,7 @@ html[data-color-scheme="night" i] {
 .nzbsearch-table {
     table-layout: fixed;
     width: 100%;
+    min-width: 655px; /* Fixed layout ignores min-width on cells, this leaves 200px for the name */
     margin-bottom: 0;
 }
 
