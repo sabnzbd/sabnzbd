@@ -38,7 +38,7 @@ from unittest import mock
 import pytest
 from pyfakefs.helpers import set_uid
 
-from tests.testhelper import SAB_DATA_DIR
+from tests.testhelper import SAB_DATA_DIR, needs_long_filenames, needs_symlinks
 
 import sabnzbd
 import sabnzbd.cfg
@@ -64,22 +64,6 @@ from sabnzbd.par2file import FilePar2Info
 # by default this depends on the user running pytest.
 global_uid = 1000
 set_uid(global_uid)
-
-
-def _symlinks_available() -> bool:
-    """On Windows, creating a symlink needs an elevated shell or Developer Mode.
-    Probe it once, so tests that need real symlinks skip instead of erroring."""
-    with tempfile.TemporaryDirectory() as tmp:
-        try:
-            os.symlink(tmp, os.path.join(tmp, "link"), target_is_directory=True)
-            return True
-        except (OSError, NotImplementedError, AttributeError):
-            return False
-
-
-needs_symlinks = pytest.mark.skipif(
-    not _symlinks_available(), reason="Creating symlinks requires elevation or Developer Mode"
-)
 
 
 class TestFileFolderNameSanitizer:
@@ -1939,6 +1923,7 @@ class TestOtherFileSystemFunctions:
         # let's test on the tempdir provided by the OS:
         assert filesystem.directory_is_writable(tempfile.gettempdir())
 
+    @needs_long_filenames
     def test_filesystem_capabilities(self):
         # test the filesystem is capable of long and unicode filenames
         # any modern filesystem (ext3, ext4, ntfs, modern FAT) should succeed

@@ -48,7 +48,7 @@ import sabnzbd.newsunpack as newsunpack
 import sabnzbd.par2repair as par2repair
 from sabnzbd.constants import JOB_ADMIN, Status
 from sabnzbd.par2file import FilePar2Info
-from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo
+from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo, needs_symlinks
 from sabnzbd.misc import format_time_string
 from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path, is_sevenfile
 
@@ -75,6 +75,7 @@ class TestNewsUnpackFunctions:
         assert not newsunpack.is_sfv_file("tests/data/only_comments.sfv")
         assert not newsunpack.is_sfv_file("tests/data/random.bin")
 
+    @needs_symlinks
     def test_file_join_refuses_a_link_as_target(self, tmp_path):
         """A dangling link left behind by another extractor is not a free name, so joining
         must not write the result through it"""
@@ -102,6 +103,7 @@ class TestNewsUnpackFunctions:
         assert failed
         assert not newfiles
 
+    @needs_symlinks
     def test_file_join_refuses_a_link_in_a_parent(self, tmp_path):
         """A linked directory on the way to the joined name redirects the append"""
         base = str(tmp_path)
@@ -1450,6 +1452,7 @@ class TestTarUnpack:
         assert not [f for f in extracted_files if os.path.basename(f) in dropped]
         assert not [f for f in complete_contents if os.path.basename(f) in dropped]
 
+    @needs_symlinks
     def test_pre_existing_link_in_destination(self, tmp_path):
         """A link left in the folder by another unpacker cannot be used to write a member
         through it, because tarfile.data_filter() resolves the destination"""
@@ -1473,6 +1476,7 @@ class TestTarUnpack:
         assert not extracted_files
         assert not os.listdir(outside)
 
+    @needs_symlinks
     def test_dangling_link_not_used_as_unique_name(self, tmp_path):
         """get_unique_filename() picks the name after data_filter() approved the original, so
         a dangling link is neither a free name nor a way out of the folder"""

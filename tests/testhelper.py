@@ -247,6 +247,37 @@ def test_platform_marker_linux():
     assert not sabnzbd.MACOS
 
 
+def _symlinks_available() -> bool:
+    """On Windows, creating a symlink needs an elevated shell or Developer Mode.
+    Probe it once, so tests that need real symlinks skip instead of erroring."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(tmp, os.path.join(tmp, "link"), target_is_directory=True)
+            return True
+        except (OSError, NotImplementedError, AttributeError):
+            return False
+
+
+def _long_filenames_available() -> bool:
+    """On Windows, the full path can only pass 260 characters when long paths are enabled"""
+    try:
+        with tempfile.NamedTemporaryFile(prefix="A" * 240):
+            return True
+    except OSError:
+        return False
+
+
+# Never skipped on CI, where these features have to work
+needs_symlinks = pytest.mark.skipif(
+    "CI" not in os.environ and not _symlinks_available(),
+    reason="Creating symlinks requires elevation or Developer Mode",
+)
+needs_long_filenames = pytest.mark.skipif(
+    "CI" not in os.environ and not _long_filenames_available(),
+    reason="Long filenames need long path support",
+)
+
+
 @pytest.fixture()
 def fake_fs(request):
     """Create fake filesystem"""
