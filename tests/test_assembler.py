@@ -385,6 +385,36 @@ class TestAssembler:
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         self._assert_expected_content(self.nzf, expected)
 
+    def test_a_finished_file_is_flushed_before_it_is_assembled(self, assembler):
+        self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
+        assembled_at_flush = []
+        with mock.patch.object(
+            sabnzbd.Assembler, "flush_writer", side_effect=lambda nzf: assembled_at_flush.append(nzf.assembled)
+        ):
+            Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
+        assert assembled_at_flush == [False]
+
+    def test_failed_write_on_the_last_pass_drops_the_crc(self, assembler):
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+            ],
+        )
+        assembler.side_effect = [mock.DEFAULT, OSError(errno.ENOSPC, "No space left on device")]
+        sabnzbd.Downloader.pause = mock.Mock()
+        with mock.patch.object(Assembler, "diskspace_check"):
+            sabnzbd.Assembler.process(self.nzo, self.nzf, file_done=True)
+            sabnzbd.Assembler.stop()
+            sabnzbd.Assembler.run()
+
+        sabnzbd.Downloader.pause.assert_called_once()
+        self.nzf.finalize_crc32()
+        assert self.nzf.crc32 is None
+        # The fixture expects every article to be written or lost
+        self.nzf.decodetable[1].failed = True
+
     def test_no_stream_until_file_size_is_known(self, assembler, streaming):
         _data, expected = self._make_request(
             self.nzf,

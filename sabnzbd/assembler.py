@@ -389,6 +389,7 @@ class Assembler(Thread):
                     except IOError as err:
                         # If job was deleted/finished or in active post-processing, ignore error
                         if not nzo.pp_or_finished:
+                            nzf.write_failed = True
                             if sabnzbd.filesystem.out_of_space(err):
                                 logging.error(T("Disk full! Forcing Pause"))
                             else:
@@ -564,6 +565,9 @@ class Assembler(Thread):
                     if article.data_size and article.data_begin is not None and article.data_begin >= offset:
                         offset = article.data_begin
                     offset += Assembler.write(writer, idx, nzf, article, data, offset)
+
+            if file_done:
+                sabnzbd.Assembler.flush_writer(nzf)
 
             # Lost articles at the end leave the file short of its full size
             if file_done and cfg.direct_write():
