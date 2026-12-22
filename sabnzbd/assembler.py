@@ -337,8 +337,8 @@ class Assembler(Thread):
         """
         stats = sabctools.write_behind_stats()
         fill = (stats["allocated"] - stats["free"]) / max(1, stats["buffers"])
-        if self.cache_limit > 0:
-            fill = max(fill, self.total_ready_bytes() / self.cache_limit)
+        if (cache_limit := self.cache_limit) > 0:
+            fill = max(fill, self.total_ready_bytes() / cache_limit)
         fill = min(1.0, fill)
         if fill <= ASSEMBLER_DELAY_FILL:
             return 0.0
