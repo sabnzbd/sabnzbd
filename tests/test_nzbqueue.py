@@ -265,6 +265,45 @@ class TestNzbQueue:
         # Must not raise RuntimeError: dictionary changed size during iteration
         q.stop_idle_jobs()
 
+    @pytest.mark.parametrize("removed_by", ["user", "retry", "unreadable"])
+    def test_removed_files_leave_first_articles(self, removed_by, mocker, tmp_path):
+        """The first article of a removed file is not requested, nor waited for"""
+        server = sabnzbd.Downloader.servers[0]
+        sabnzbd.Downloader.highest_server = lambda _: True
+        nzo = NzbObject("job")
+        for index in range(3):
+            articles = [[f"{index}-{part}", 1000] for part in range(3)]
+            nzo.add_nzf(NzbFile(nzo.avg_date, f'"file{index}.bin"', articles, 3000, nzo))
+        queue = sabnzbd.NzbQueue
+        queue.add(nzo, quiet=True)
+        removed, *others = nzo.files
+        verify_filenames = mocker.patch.object(nzo, "verify_all_filenames_and_resort")
+        nzo.md5of16k = {b"hash": "name"}
+
+        # The other first articles are done, so only the removed file is waited for
+        for nzf in others:
+            queue.register_article(nzf.decodetable[0])
+        assert nzo.first_articles == [removed.decodetable[0]]
+        verify_filenames.assert_not_called()
+
+        if removed_by == "user":
+            queue.remove_nzfs(nzo.nzo_id, [removed.nzf_id])
+        elif removed_by == "retry":
+            (tmp_path / removed.filename).write_bytes(b"complete")
+            nzo.check_existing_files(str(tmp_path))
+        else:
+            # In flight, so the job moves on to whole files
+            removed.decodetable[0].fetcher = server
+            os.remove(os.path.join(nzo.admin_path, removed.nzf_id))
+
+        nzo.get_articles(server, sabnzbd.Downloader.servers, 20)
+
+        assert removed.deleted
+        assert not nzo.first_articles
+        verify_filenames.assert_called_once()
+        assert server.article_queue
+        assert all(article.nzf in others for article in server.article_queue)
+
     @pytest.mark.skipif(not sabnzbd.WINDOWS, reason="Legacy 3.0.0 queue fixture contains Windows-specific paths")
     def test_restore_legacy_queue_format_3_0_0(self, tmp_path, monkeypatch):
         fixture_path = Path(SAB_DATA_DIR) / "test_3_0_0_data_format"
