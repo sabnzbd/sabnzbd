@@ -304,6 +304,48 @@ class TestNzbQueue:
         assert server.article_queue
         assert all(article.nzf in others for article in server.article_queue)
 
+    @pytest.mark.parametrize("state", ["postponed", "postponed_twice", "downloading"])
+    def test_deleted_par2_volume_is_not_added_back(self, state):
+        """A par2 volume deleted by the user is not used for repair, a job waiting for it never ends"""
+        nzo = NzbObject("job")
+        nzo.repair = True
+        for filename in ("data.bin", "set.vol0+1.par2", "set.vol1+2.par2"):
+            articles = [[f"{filename}-{part}", 1000] for part in range(3)]
+            nzo.add_nzf(NzbFile(nzo.avg_date, f'"{filename}"', articles, 3000, nzo))
+        queue = sabnzbd.NzbQueue
+        queue.add(nzo, quiet=True)
+        deleted, kept = (nzf for nzf in nzo.files if nzf.filename != "data.bin")
+        nzo.postpone_pars("set")
+        if state != "postponed":
+            assert nzo.add_parfile(deleted)
+        if state == "postponed_twice":
+            nzo.postpone_pars("set")
+            assert nzo.extrapars["set"].count(deleted) == 2
+
+        queue.remove_nzfs(nzo.nzo_id, [deleted.nzf_id])
+
+        assert nzo.extrapars["set"] == [kept]
+        assert not nzo.get_extra_blocks("set", deleted.blocks + kept.blocks)
+        assert nzo.promote_par2(kept)
+        assert deleted not in nzo.files
+
+    def test_deleted_completed_par2_volume_is_still_used(self):
+        """A par2 volume that is already on disk stays available for repair"""
+        nzo = NzbObject("job")
+        nzo.repair = True
+        for filename in ("data.bin", "set.vol0+1.par2"):
+            nzo.add_nzf(NzbFile(nzo.avg_date, f'"{filename}"', [[filename, 1000]], 1000, nzo))
+        queue = sabnzbd.NzbQueue
+        queue.add(nzo, quiet=True)
+        volume = next(nzf for nzf in nzo.files if nzf.filename != "data.bin")
+        nzo.postpone_pars("set")
+        nzo.remove_article(volume.decodetable[0], True)
+        assert volume.completed
+
+        queue.remove_nzfs(nzo.nzo_id, [volume.nzf_id])
+
+        assert nzo.extrapars["set"] == [volume]
+
     @pytest.mark.skipif(not sabnzbd.WINDOWS, reason="Legacy 3.0.0 queue fixture contains Windows-specific paths")
     def test_restore_legacy_queue_format_3_0_0(self, tmp_path, monkeypatch):
         fixture_path = Path(SAB_DATA_DIR) / "test_3_0_0_data_format"
