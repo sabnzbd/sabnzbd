@@ -1262,7 +1262,8 @@ class NzbObject(TryList):
     def remove_extrapar(self, parfile: NzbFile):
         """Remove par file from any/all sets"""
         for parset in list(self.extrapars):
-            if parfile in self.extrapars[parset]:
+            # Postponing a file again lists it twice
+            while parfile in self.extrapars[parset]:
                 self.extrapars[parset].remove(parfile)
             # Remove empty sets, when we found (based on md5of16k pack)
             # that all par2 files actually belong to a different set

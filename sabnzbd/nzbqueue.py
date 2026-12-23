@@ -440,6 +440,9 @@ class NzbQueue:
                 if nzf:
                     removed.append(nzf_id)
                     nzo.abort_direct_unpacker()
+                    # Do not add it back when repair needs more blocks
+                    if not nzf.completed:
+                        nzo.remove_extrapar(nzf)
                     post_done = nzo.remove_nzf(nzf)
                     sabnzbd.Assembler.clear_ready_bytes(nzf)
                     if post_done:
