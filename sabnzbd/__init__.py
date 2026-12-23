@@ -311,7 +311,6 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     sabnzbd.Scheduler.analyse(pause_downloader)
     sabnzbd.ArticleCache.new_limit(cfg.cache_limit.get_int())
     sabnzbd.Assembler.new_limit(sabnzbd.ArticleCache.cache_info().cache_limit)
-    misc.size_write_behind(sabnzbd.ArticleCache.cache_info().cache_limit)
 
     logging.info("All processes started")
     sabnzbd.RESTART_REQ = False
@@ -415,6 +414,9 @@ def halt():
         except Exception:
             logging.error(T("Fatal error at saving state"), exc_info=True)
 
+        # Only after saving, which records the writes that failed
+        sabnzbd.Assembler.close_all_writers()
+
         # The Scheduler cannot be stopped when the stop was scheduled.
         # Since all warm-restarts have been removed, it's not longer
         # needed to stop the scheduler.
@@ -471,7 +473,6 @@ def save_state():
     """Save all internal bookkeeping to disk"""
     config.save_config()
     sabnzbd.ArticleCache.flush_articles()
-    sabnzbd.Assembler.drain_writers()
     sabnzbd.NzbQueue.save()
     sabnzbd.BPSMeter.save()
     sabnzbd.DirScanner.save()

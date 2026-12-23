@@ -185,8 +185,7 @@ class NewsWrapper:
         file has no path to write to yet. Those articles take the cache path exactly as
         before, so the in-memory route stays live in every configuration.
 
-        It is also refused while the download directory is not keeping up with writes
-        placed where they belong.
+        It is also refused when the download directory is on a rotational disk.
         """
         if not article or not sabnzbd.cfg.direct_decode() or not sabnzbd.cfg.direct_write():
             return None

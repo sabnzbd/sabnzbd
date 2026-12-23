@@ -1769,6 +1769,9 @@ class NzbObject(TryList):
         """Save job's admin to disk"""
         self.save_attribs()
         if self.nzo_id and not self.removed_from_queue:
+            # on_disk is saved too, so the streamed writes it stands for have to be there
+            for nzf in list(self.files_table.values()):
+                sabnzbd.Assembler.flush_writer(nzf)
             save_data(self, NZO_FILE, self.admin_path)
 
     def save_attribs(self):

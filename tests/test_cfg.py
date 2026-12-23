@@ -28,6 +28,7 @@ import pytest
 import sabnzbd
 import sabnzbd.cfg as cfg
 from sabnzbd.articlecache import ArticleCache
+from sabnzbd.assembler import Assembler
 from sabnzbd.constants import (
     DEF_COMPLETE_DIR,
     DEF_DOWNLOAD_DIR,
@@ -205,9 +206,9 @@ class TestCacheLimit:
         with (
             mock.patch.object(sabnzbd, "__INITIALIZED__", True),
             mock.patch.object(sabnzbd, "ArticleCache", article_cache, create=True),
-            mock.patch.object(sabnzbd, "Assembler", create=True),
+            mock.patch.object(sabnzbd, "Assembler", Assembler(), create=True),
             mock.patch.object(cfg.cache_limit, "get", return_value=cache_limit),
-            mock.patch("sabnzbd.misc.sabctools.set_write_behind") as set_write_behind,
+            mock.patch("sabnzbd.assembler.sabctools.set_write_behind") as set_write_behind,
         ):
             cfg.new_limit()
         set_write_behind.assert_called_once_with(WRITE_BEHIND_THREADS, expected)
