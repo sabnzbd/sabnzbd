@@ -20,17 +20,22 @@ sabnzbd.nzb.file - NzbFile class for representing files in NZB downloads
 """
 
 import datetime
+import errno
 import itertools
 import logging
 import os
 import threading
+import weakref
+from collections import deque
 from operator import attrgetter
 from typing import Optional, Any
 
 import sabctools
+from sabnzbd.constants import ASSEMBLER_MAX_IDLE_WRITERS, ASSEMBLER_MAX_STREAM_WRITERS, Status
 from sabnzbd.nzb.article import TryList, Article
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import (
+    clip_path,
     sanitize_filename,
     remove_file,
     get_new_id,
@@ -76,11 +81,32 @@ NzbFileSaver = (
 )
 
 
+# The files open for writing. A file closes by itself once nothing holds its writer anymore: no
+# pending request, no queued write and not RECENT_WRITERS, which holds a limited number of them
+WRITERS: weakref.WeakValueDictionary[str, sabctools.FileWriter] = weakref.WeakValueDictionary()
+RECENT_WRITERS: deque[sabctools.FileWriter] = deque(maxlen=ASSEMBLER_MAX_IDLE_WRITERS)
+
+
+def close_all_writers() -> None:
+    """Close every file still open, on shutdown. A restart would otherwise keep them open"""
+    for writer in list(WRITERS.values()):
+        writer.close()
+
+
 class NzbFile(TryList):
     """Representation of one file consisting of multiple articles"""
 
     # Pre-define attributes to save memory
-    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated", "article_count")
+    __slots__ = (
+        *NzbFileSaver,
+        "lock",
+        "file_lock",
+        "assembler_next_index",
+        "preallocated",
+        "article_count",
+        "ready_bytes",
+        "next_assemble",
+    )
 
     def __init__(self, date, subject, raw_article_db, file_bytes, nzo):
         """Setup object"""
@@ -88,6 +114,10 @@ class NzbFile(TryList):
         self.lock: threading.RLock = threading.RLock()
         self.file_lock: threading.RLock = threading.RLock()
         self.preallocated: bool = False
+        # Decoded bytes that still have to be written to disk
+        self.ready_bytes: int = 0
+        # When the assembler writes what is ready, even if that is little
+        self.next_assemble: float = 0.0
 
         self.date: datetime.datetime = date
         self.type: Optional[str] = None
@@ -370,6 +400,75 @@ class NzbFile(TryList):
         return offset
 
     @synchronized()
+    def get_writer(self, stream: bool = False) -> Optional[sabctools.FileWriter]:
+        """The writer of this file, shared by everything that writes to it.
+
+        A stream gets no new writer once the file or job is finished, or with too many files
+        open, and nothing gets one once the job is deleted.
+        """
+        if (writer := WRITERS.get(self.nzf_id)) is None or writer.closed:
+            if stream and (self.deleted or self.nzo.removed_from_queue or len(WRITERS) >= ASSEMBLER_MAX_STREAM_WRITERS):
+                return None
+            if self.nzo.status is Status.DELETED:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), self.filepath)
+            writer = WRITERS[self.nzf_id] = sabctools.FileWriter(self.filepath)
+        # Once per file, or a busy file would push out all others
+        if writer not in RECENT_WRITERS:
+            RECENT_WRITERS.append(writer)
+        return writer
+
+    def flush_writer(self) -> None:
+        """Wait for the streamed writes of this file. If any failed, its article checksums can no
+        longer be trusted. Does not pause: that needs the queue lock, and a job being saved
+        already holds its own"""
+        # Not locked, the assembler and decoder can continue while this waits
+        if (writer := WRITERS.get(self.nzf_id)) is None:
+            return
+
+        try:
+            writer.flush()
+        except ValueError:
+            # Closed because the file or job was removed
+            pass
+        except OSError:
+            self.write_failed = True
+            with self.lock:
+                if WRITERS.get(self.nzf_id) is not writer:
+                    # Another thread already handled it
+                    return
+                # It refuses every later write, so those need a new one
+                del WRITERS[self.nzf_id]
+            # Otherwise this one stays open until enough others are used
+            RECENT_WRITERS.clear()
+            if not self.is_par2:
+                with self.nzo.lock:
+                    self.nzo.bytes_missing += sum(length for _, length in writer.failed_ranges())
+            if not self.nzo.pp_or_finished:
+                logging.error(T("Disk error on creating file %s"), clip_path(self.filepath))
+
+    def close_writer(self) -> None:
+        """Close the file, if it is open, waiting for writes still in flight. Post-processing reads,
+        renames or deletes it next, and Windows cannot replace a file that is open"""
+        self.flush_writer()
+        if writer := WRITERS.get(self.nzf_id):
+            writer.close()
+
+    @synchronized()
+    def add_ready_bytes(self, size: int) -> None:
+        """Count decoded bytes to write, or with a negative size those written or lost"""
+        # Not saved, so after a restart articles can be written that were never counted
+        self.ready_bytes = max(0, self.ready_bytes + size)
+
+    def lose_article(self, article: Article) -> None:
+        """Give up on a downloaded article that did not reach the file, counting it as missing"""
+        article.failed = True
+        article.crc32 = None
+        self.add_ready_bytes(-(article.decoded_size or 0))
+        if not self.is_par2:
+            with self.nzo.lock:
+                self.nzo.bytes_missing += article.bytes
+
+    @synchronized()
     def has_contiguous_ready_bytes(self, bytes_ready: int) -> bool:
         """Are there at least bytes_ready bytes from assembler_next_index onward ready to write to file contiguously?"""
         for article in self.decodetable[self.assembler_next_index :]:
@@ -451,6 +550,8 @@ class NzbFile(TryList):
         self.article_count = None
         if self.import_finished:
             self.article_count = len(self.decodetable)
+        self.ready_bytes = 0
+        self.next_assemble = 0.0
         if isinstance(self.articles, list):
             # Converted from list to dict
             self.articles = {x: x for x in self.articles}

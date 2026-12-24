@@ -444,7 +444,7 @@ class NzbQueue:
                     if not nzf.completed:
                         nzo.remove_extrapar(nzf)
                     post_done = nzo.remove_nzf(nzf)
-                    sabnzbd.Assembler.clear_ready_bytes(nzf)
+                    nzf.close_writer()
                     if post_done:
                         if nzo.finished_files:
                             self.end_job(nzo)
@@ -781,7 +781,7 @@ class NzbQueue:
         if not nzo.nzo_id:
             self.add(nzo, quiet=True)
         self.remove(nzo.nzo_id, cleanup=False)
-        sabnzbd.Assembler.clear_ready_bytes(*nzo.files_table.values())
+        nzo.close_writers()
         sabnzbd.PostProcessor.process(nzo)
 
     def actives(self, grabs: bool = True) -> int:

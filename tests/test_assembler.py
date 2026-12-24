@@ -35,9 +35,10 @@ import sabctools
 import sabnzbd
 from sabnzbd.assembler import Assembler, check_encrypted_and_unwanted_files
 from sabnzbd.constants import (
+    ASSEMBLER_MAX_IDLE_WRITERS,
+    ANFO,
     ASSEMBLER_DELAY_FILL,
     ASSEMBLER_MAX_DELAY,
-    ASSEMBLER_MAX_IDLE_WRITERS,
     GIGI,
     MEBI,
     Status,
@@ -46,6 +47,7 @@ from sabnzbd.filesystem import Diskspace
 from sabnzbd.misc import pp_to_opts
 from sabnzbd.newswrapper import NewsWrapper
 from sabnzbd.nzb import Article, NzbFile, NzbObject
+from sabnzbd.nzb.file import RECENT_WRITERS, WRITERS, close_all_writers
 from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import make_mock_nzo, SAB_DATA_DIR
 
@@ -389,7 +391,7 @@ class TestAssembler:
         self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
         assembled_at_flush = []
         with mock.patch.object(
-            sabnzbd.Assembler, "flush_writer", side_effect=lambda nzf: assembled_at_flush.append(nzf.assembled)
+            NzbFile, "flush_writer", autospec=True, side_effect=lambda nzf: assembled_at_flush.append(nzf.assembled)
         ):
             Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         assert assembled_at_flush == [False]
@@ -441,8 +443,8 @@ class TestAssembler:
         self.nzf.file_size = 10
         Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=True)
         assert self.nzf.preallocated
-        sabnzbd.Assembler.close_writer(self.nzf)
-        with mock.patch.object(sabnzbd.Assembler, "get_writer") as get_writer:
+        self.nzf.close_writer()
+        with mock.patch.object(NzbFile, "get_writer") as get_writer:
             Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         get_writer.assert_not_called()
 
@@ -533,7 +535,7 @@ class TestAssembler:
         Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=False)
 
         # The handle is closed in between, so the append offset comes from contiguous_offset
-        sabnzbd.Assembler.close_writer(self.nzf)
+        self.nzf.close_writer()
         self.nzf.decodetable[3].decoded = True
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
         with open(self.nzf.filepath, "rb") as f:
@@ -558,7 +560,7 @@ class TestAssembler:
         Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=False, direct_write=False)
 
         # The handle is closed in between, so the append offset comes from contiguous_offset
-        sabnzbd.Assembler.close_writer(self.nzf)
+        self.nzf.close_writer()
         self.nzf.decodetable[3].decoded = True
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
         with open(self.nzf.filepath, "rb") as f:
@@ -1044,48 +1046,42 @@ class TestDiskspaceCheckScenarios:
             assert result.required_space == pytest.approx(expect_required)
 
 
-class TestWriterCache:
-    """Handles are cached so an article does not cost an open and a close, which is the
-    dominant syscall cost of a write at the rates this is built for. The risks are all
-    about lifetime: a leaked handle, or one closed while a thread is still writing."""
+class TestWriter:
+    """Every write to a file shares one writer. The risks are all about lifetime: a file still
+    open when post-processing needs it, or opened again once it is gone."""
 
     @pytest.fixture
-    def assembler(self):
-        try:
-            sabnzbd.Assembler = Assembler()
-            yield sabnzbd.Assembler
-        finally:
-            sabnzbd.Assembler.close_all_writers()
-            del sabnzbd.Assembler
+    def make_nzf(self, tmp_path):
+        files = []
 
-    @staticmethod
-    def make_nzf(tmp_path, name):
-        nzf = mock.Mock()
-        nzf.nzf_id = name
-        nzf.filepath = str(tmp_path / name)
-        nzf.deleted = False
-        nzf.nzo.removed_from_queue = False
-        return nzf
+        def make(name: str) -> NzbFile:
+            nzf = NzbFile(date=nzo.avg_date, subject=name, raw_article_db=[], file_bytes=0, nzo=nzo)
+            nzf.filepath = str(tmp_path / name)
+            nzo.add_nzf(nzf)
+            files.append(nzf)
+            return nzf
 
-    def test_the_same_handle_is_reused(self, assembler, tmp_path):
-        nzf = self.make_nzf(tmp_path, "reused")
-        first = assembler.get_writer(nzf)
-        assert assembler.get_writer(nzf) is first
+        with mock.patch.object(NzbObject, "admin_path", new_callable=mock.PropertyMock, return_value=str(tmp_path)):
+            nzo = NzbObject("test.nzb")
+            yield make
+        WRITERS.clear()
+        RECENT_WRITERS.clear()
 
-    def test_each_file_gets_its_own_handle(self, assembler, tmp_path):
-        one = self.make_nzf(tmp_path, "one")
-        two = self.make_nzf(tmp_path, "two")
-        assert assembler.get_writer(one) is not assembler.get_writer(two)
+    def test_the_same_writer_is_reused(self, make_nzf):
+        one, two = make_nzf("one"), make_nzf("two")
+        assert one.get_writer() is one.get_writer(stream=True)
+        assert one.get_writer() is not two.get_writer()
 
-    def test_close_writer_releases_it(self, assembler, tmp_path):
-        nzf = self.make_nzf(tmp_path, "closed")
-        writer = assembler.get_writer(nzf)
-        assembler.close_writer(nzf)
+    def test_a_closed_file_gets_a_new_writer(self, make_nzf):
+        """Such as a par2 file added back to the queue"""
+        nzf = make_nzf("closed")
+        writer = nzf.get_writer()
+        nzf.close_writer()
         assert writer.closed is True
-        assert nzf.nzf_id not in assembler.writers
+        assert nzf.get_writer().closed is False
 
-    def test_close_writer_waits_for_a_close_in_progress(self, assembler, tmp_path):
-        nzf = self.make_nzf(tmp_path, "closing")
+    def test_close_writer_waits_for_a_close_in_progress(self, make_nzf):
+        nzf = make_nzf("closing")
         lock = threading.Lock()
         closing = threading.Event()
         finish = threading.Event()
@@ -1099,11 +1095,9 @@ class TestWriterCache:
                     closing.set()
                     finish.wait(10)
 
-        with mock.patch("sabctools.FileWriter", side_effect=lambda path: Writer()):
-            assembler.get_writer(nzf)
-
-        first = threading.Thread(target=assembler.close_writer, args=(nzf,))
-        second = threading.Thread(target=assembler.close_writer, args=(nzf,))
+        WRITERS[nzf.nzf_id] = writer = Writer()
+        first = threading.Thread(target=nzf.close_writer)
+        second = threading.Thread(target=nzf.close_writer)
         first.start()
         assert closing.wait(10)
         try:
@@ -1114,131 +1108,98 @@ class TestWriterCache:
             finish.set()
             first.join(10)
             second.join(10)
+        del writer
 
-        assert nzf.nzf_id not in assembler.writers
+    def test_close_writer_is_safe_without_one(self, make_nzf):
+        nzf = make_nzf("never_opened")
+        nzf.close_writer()
+        assert not os.path.exists(nzf.filepath)
 
-    def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
-        assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
+    def test_close_writers(self, make_nzf):
+        """Runs as a job completes, just before post-processing reads, renames or deletes its files"""
+        files = [make_nzf("one"), make_nzf("two"), make_nzf("never_opened")]
+        writers = [nzf.get_writer() for nzf in files[:2]]
+        files[0].nzo.close_writers()
+        assert all(writer.closed for writer in writers)
+        assert not os.path.exists(files[2].filepath)
 
-    def test_a_finished_file_gives_its_handle_back(self, assembler, tmp_path):
-        """clear_ready_bytes runs as a file completes, just before post-processing
-        reads, renames or deletes it"""
-        nzf = self.make_nzf(tmp_path, "finished")
-        writer = assembler.get_writer(nzf)
-        assembler.clear_ready_bytes(nzf)
-        assert writer.closed is True
+    def test_close_all_writers(self, make_nzf):
+        """On shutdown, as a restart keeps the process and every file it has open"""
+        writers = [make_nzf("shutdown%d" % index).get_writer() for index in range(5)]
+        close_all_writers()
+        assert all(writer.closed for writer in writers)
 
-    def test_the_cache_is_bounded(self, assembler, tmp_path):
-        """Handles are shared with every socket the downloader holds, so the cache
-        cannot be allowed to grow with the queue"""
-        files = [self.make_nzf(tmp_path, "file%d" % index) for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 10)]
+    def test_only_the_last_used_files_stay_open(self, make_nzf):
+        """The first article of every file is written long before the rest of the file"""
+        files = [make_nzf("file%d" % index) for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 10)]
         for nzf in files:
-            assembler.get_writer(nzf)
+            nzf.get_writer()
+        assert list(WRITERS) == [nzf.nzf_id for nzf in files[10:]]
 
-        assert len(assembler.writers) == ASSEMBLER_MAX_IDLE_WRITERS
-        # Oldest evicted, newest kept
-        assert files[0].nzf_id not in assembler.writers
-        assert files[-1].nzf_id in assembler.writers
+    def test_a_busy_file_does_not_close_the_others(self, make_nzf):
+        idle, busy = make_nzf("idle"), make_nzf("busy")
+        writer = weakref.ref(idle.get_writer())
+        for _ in range(ASSEMBLER_MAX_IDLE_WRITERS * 2):
+            busy.get_writer()
 
-    def test_eviction_drops_rather_than_closes(self, assembler, tmp_path):
-        """A thread may be inside a write on the handle being evicted. Closing it would
-        turn that write into an error; dropping the reference lets it close once the
-        write returns."""
-        victim = self.make_nzf(tmp_path, "victim")
-        held = assembler.get_writer(victim)  # a caller still holding it, mid-write
+        assert idle.get_writer() is writer()
+        assert list(RECENT_WRITERS) == [idle.get_writer(), busy.get_writer()]
 
-        for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 1):
-            assembler.get_writer(self.make_nzf(tmp_path, "filler%d" % index))
-
-        assert victim.nzf_id not in assembler.recent_writers, "should have been evicted"
-        assert held.closed is False, "evicting must not close a handle in use"
-        # And it still works for whoever is holding it
-        assert held.write(b"still valid", 0) == 11
-
-    def test_use_keeps_a_handle_from_being_evicted(self, assembler, tmp_path):
-        """Least recently used, so a file being actively written is not the one dropped"""
-        busy = self.make_nzf(tmp_path, "busy")
-        assembler.get_writer(busy)
-
-        for index in range(ASSEMBLER_MAX_IDLE_WRITERS - 1):
-            assembler.get_writer(self.make_nzf(tmp_path, "other%d" % index))
-            assembler.get_writer(busy)
-
-        assembler.get_writer(self.make_nzf(tmp_path, "one_too_many"))
-        assert busy.nzf_id in assembler.recent_writers
-
-    def test_an_evicted_handle_still_streaming_is_reused(self, assembler, tmp_path):
-        """A pipelined request keeps its handle until the response arrives, and the next
-        request for the same file must not open it a second time"""
-        victim = self.make_nzf(tmp_path, "victim")
+    def test_a_file_in_use_stays_open(self, make_nzf):
+        """A request keeps its writer until the response arrives, and the next one for the same
+        file must not open it a second time"""
+        nzf = make_nzf("streaming")
         decoder = sabctools.Decoder(1024)
-        decoder.expect(victim, assembler.get_writer(victim, stream=True))
-        held = weakref.ref(assembler.get_writer(victim, stream=True))
-
+        decoder.expect(None, nzf.get_writer(stream=True))
+        writer = weakref.ref(nzf.get_writer())
         for index in range(ASSEMBLER_MAX_IDLE_WRITERS):
-            assembler.get_writer(self.make_nzf(tmp_path, "filler%d" % index))
-        assert victim.nzf_id not in assembler.recent_writers
+            make_nzf("other%d" % index).get_writer()
 
-        assert assembler.get_writer(victim, stream=True) is held()
+        assert nzf.get_writer(stream=True) is writer()
+        assert writer().write(b"still open", 0) == 10
+        nzf.close_writer()
+        assert writer().closed is True
 
-    def test_close_writer_closes_an_evicted_handle_still_streaming(self, assembler, tmp_path):
-        victim = self.make_nzf(tmp_path, "victim")
-        held = assembler.get_writer(victim, stream=True)
-        for index in range(ASSEMBLER_MAX_IDLE_WRITERS):
-            assembler.get_writer(self.make_nzf(tmp_path, "filler%d" % index))
-
-        assembler.close_writer(victim)
-        assert held.closed is True
-
-    @mock.patch("sabnzbd.assembler.ASSEMBLER_MAX_STREAM_WRITERS", ASSEMBLER_MAX_IDLE_WRITERS + 8)
-    def test_a_stream_past_the_ceiling_falls_back_to_memory(self, assembler, tmp_path):
+    @mock.patch("sabnzbd.nzb.file.ASSEMBLER_MAX_STREAM_WRITERS", ASSEMBLER_MAX_IDLE_WRITERS + 8)
+    def test_with_too_many_files_open_a_stream_decodes_to_memory(self, make_nzf):
         decoder = sabctools.Decoder(1024)
         for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 8):
-            nzf = self.make_nzf(tmp_path, "pinned%d" % index)
-            decoder.expect(nzf, assembler.get_writer(nzf, stream=True))
+            decoder.expect(None, make_nzf("busy%d" % index).get_writer(stream=True))
 
-        assert assembler.get_writer(self.make_nzf(tmp_path, "one_more"), stream=True) is None
+        nzf = make_nzf("one_more")
+        assert nzf.get_writer(stream=True) is None
         # The assembler still gets one
-        assert assembler.get_writer(self.make_nzf(tmp_path, "assembled")) is not None
+        assert nzf.get_writer() is not None
 
     @pytest.mark.parametrize("is_par2, finished", [(False, False), (True, False), (False, True)])
     @pytest.mark.parametrize("method", ["flush_writer", "close_writer"])
-    def test_a_failed_write_is_recorded_once_and_replaces_the_handle(
-        self, assembler, tmp_path, caplog, method, is_par2, finished
-    ):
-        nzf = self.make_nzf(tmp_path, "failed")
+    def test_a_failed_write_is_recorded_once(self, make_nzf, caplog, method, is_par2, finished):
+        nzf = make_nzf("failed")
         nzf.is_par2 = is_par2
-        nzf.nzo = mock.Mock(lock=threading.RLock(), bytes_missing=0, pp_or_finished=finished, removed_from_queue=False)
-        writer = mock.Mock()
+        nzf.nzo = mock.Mock(lock=threading.RLock(), bytes_missing=0, pp_or_finished=finished)
+        WRITERS[nzf.nzf_id] = writer = mock.Mock()
+        RECENT_WRITERS.append(writer)
         writer.flush.side_effect = OSError(errno.EIO, "Input/output error", nzf.filepath)
         writer.failed_ranges.return_value = [(150, 100), (400, 50)]
-        assembler.writers[nzf.nzf_id] = writer
 
-        getattr(assembler, method)(nzf)
-        getattr(assembler, method)(nzf)
+        getattr(nzf, method)()
+        getattr(nzf, method)()
 
         assert nzf.write_failed is True
         assert nzf.nzo.bytes_missing == (0 if is_par2 else 150)
         assert sum("Disk error" in record.getMessage() for record in caplog.records) == (0 if finished else 1)
-        assert assembler.get_writer(nzf) is not writer
+        assert writer not in RECENT_WRITERS
+        assert nzf.get_writer() is not writer
 
-    def test_close_all_writers(self, assembler, tmp_path):
-        files = [self.make_nzf(tmp_path, "shutdown%d" % index) for index in range(5)]
-        writers = [assembler.get_writer(nzf) for nzf in files]
-        assembler.close_all_writers()
-
-        assert not assembler.writers
-        assert all(writer.closed for writer in writers)
-
-    def test_concurrent_get_writer_returns_one_handle(self, assembler, tmp_path):
+    def test_concurrent_get_writer_returns_one_writer(self, make_nzf):
         """Receive threads and the assembler thread both reach for the same file"""
-        nzf = self.make_nzf(tmp_path, "contended")
+        nzf = make_nzf("contended")
         seen = []
         barrier = threading.Barrier(8)
 
         def fetch():
             barrier.wait()
-            seen.append(assembler.get_writer(nzf))
+            seen.append(nzf.get_writer())
 
         threads = [threading.Thread(target=fetch) for _ in range(8)]
         for thread in threads:
@@ -1246,9 +1207,10 @@ class TestWriterCache:
         for thread in threads:
             thread.join()
 
+        assert len(seen) == 8
         assert len({id(writer) for writer in seen}) == 1
 
-    def test_postponed_par2_is_closed_before_post_processing(self, assembler, tmp_path):
+    def test_postponed_par2_is_closed_before_post_processing(self, tmp_path):
         """A par2 volume moved to extrapars after its first article was written never finishes,
         and post-processing deletes it once the set verifies"""
         with (
@@ -1256,6 +1218,7 @@ class TestWriterCache:
             mock.patch.object(sabnzbd, "NzbQueue", create=True),
             mock.patch.object(sabnzbd, "PostProcessor", create=True) as postprocessor,
         ):
+            assembler = Assembler()
             nzo = NzbObject("test.nzb")
             nzo.download_path = str(tmp_path)
             nzo.repair = True
@@ -1264,7 +1227,7 @@ class TestWriterCache:
                 nzf.filepath = os.path.join(nzo.download_path, nzf.filename)
                 nzo.add_nzf(nzf)
             data, volume = nzo.files
-            writers = [assembler.get_writer(nzf) for nzf in (data, volume)]
+            writers = [nzf.get_writer() for nzf in (data, volume)]
 
             nzo.postpone_pars("setname")
             assert volume in nzo.extrapars["setname"]
@@ -1279,25 +1242,59 @@ class TestWriterCache:
         assert closed_at_handover == [True, True]
 
     @pytest.mark.parametrize("deleted, removed_from_queue", [(True, False), (False, True)])
-    def test_a_stream_does_not_reopen_a_finished_file(self, assembler, tmp_path, deleted, removed_from_queue):
-        nzf = self.make_nzf(tmp_path, "finished")
+    def test_a_stream_does_not_reopen_a_finished_file(self, make_nzf, deleted, removed_from_queue):
+        nzf = make_nzf("finished")
         nzf.deleted = deleted
         nzf.nzo.removed_from_queue = removed_from_queue
 
-        assert assembler.get_writer(nzf, stream=True) is None
-        assert not assembler.writers
+        assert nzf.get_writer(stream=True) is None
         assert not os.path.exists(nzf.filepath)
         # The assembler still writes what is left of it
-        assert assembler.get_writer(nzf) is not None
+        assert nzf.get_writer() is not None
 
-    def test_a_deleted_job_gets_no_new_handle(self, assembler, tmp_path):
-        nzf = self.make_nzf(tmp_path, "deleted")
+    def test_a_deleted_job_gets_no_new_writer(self, make_nzf):
+        nzf = make_nzf("deleted")
         nzf.nzo.status = Status.DELETED
 
         with pytest.raises(FileNotFoundError):
-            assembler.get_writer(nzf)
-        assert not assembler.writers
+            nzf.get_writer()
+        assert not WRITERS
         assert not os.path.exists(nzf.filepath)
+
+
+class TestReadyBytes:
+    @pytest.fixture
+    def nzf(self, tmp_path):
+        with mock.patch.object(NzbObject, "admin_path", new_callable=mock.PropertyMock, return_value=str(tmp_path)):
+            nzo = NzbObject("test.nzb")
+            yield NzbFile(date=nzo.avg_date, subject="ready", raw_article_db=[], file_bytes=0, nzo=nzo)
+
+    def test_never_negative(self, nzf):
+        """An article decoded before a restart is written without having been counted"""
+        nzf.add_ready_bytes(100)
+        nzf.add_ready_bytes(-60)
+        assert nzf.ready_bytes == 40
+        nzf.add_ready_bytes(-60)
+        assert nzf.ready_bytes == 0
+
+    @pytest.mark.parametrize("data, file_size", [(None, 100), (b"x" * 100, 50)])
+    @pytest.mark.parametrize("is_par2", [False, True])
+    def test_an_article_given_up_on_is_missing(self, nzf, tmp_path, data, file_size, is_par2):
+        nzf.is_par2 = is_par2
+        article = Article("foo@bar", 100, nzf)
+        article.decoded, article.decoded_size, article.data_begin, article.data_size = True, 100, 0, 100
+        nzf.decodetable = [article]
+        nzf.type, nzf.file_size, nzf.filepath = "yenc", file_size, str(tmp_path / "ready")
+        nzf.add_ready_bytes(100)
+        with (
+            mock.patch.object(sabnzbd, "ArticleCache", mock.Mock(), create=True) as cache,
+            mock.patch.object(sabnzbd, "Downloader", SimpleNamespace(paused=False), create=True),
+        ):
+            cache.load_article.return_value = data
+            Assembler.assemble(nzf.nzo, nzf, file_done=False, allow_non_contiguous=False, direct_write=True)
+        assert article.failed
+        assert nzf.ready_bytes == 0
+        assert nzf.nzo.bytes_missing == (0 if is_par2 else 100)
 
 
 PASSWORD = "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a"
@@ -1379,15 +1376,16 @@ class TestDelay:
     @pytest.fixture
     def assembler(self):
         assembler = Assembler()
-        assembler.new_limit(self.LIMIT)
+        self.cache_limit = self.LIMIT
         with (
+            mock.patch.object(sabnzbd, "ArticleCache", mock.Mock(), create=True),
             mock.patch.object(sabnzbd, "WriteMonitor", SimpleNamespace(throughput=0.0), create=True),
             mock.patch.object(sabnzbd, "BPSMeter", SimpleNamespace(bps=0.0), create=True),
         ):
             yield assembler
 
     def set_levels(self, assembler, cache_fill: float, buffers_in_use: int):
-        assembler.ready_bytes = {"nzf": int(self.LIMIT * cache_fill)}
+        sabnzbd.ArticleCache.cache_info.return_value = ANFO(1, int(self.LIMIT * cache_fill), self.cache_limit)
         return mock.patch(
             "sabnzbd.assembler.sabctools.write_behind_stats",
             return_value={"buffers": self.BUFFERS, "allocated": buffers_in_use + 5, "free": 5},
@@ -1409,7 +1407,7 @@ class TestDelay:
             assert assembler.delay() == pytest.approx(cache_only)
 
     def test_write_behind_delays_without_a_cache_limit(self, assembler):
-        assembler.new_limit(0)
+        self.cache_limit = 0
         with self.set_levels(assembler, 0.0, self.BUFFERS - 5):
             assert assembler.delay() > 0.0
 

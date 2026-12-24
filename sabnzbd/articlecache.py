@@ -169,7 +169,7 @@ class ArticleCache(threading.Thread):
 
         # Count the decoded bytes before they can be written, so the assembler always
         # removes bytes that were added, even when we write straight to disk below
-        sabnzbd.Assembler.add_ready_bytes(article)
+        article.nzf.add_ready_bytes(article.decoded_size or 0)
 
         if article.lowest_partnum and not (article.nzf.import_finished or article.nzf.filename_checked):
             # Write the first-fetched articles to temporary file unless downloading
