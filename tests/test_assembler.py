@@ -1084,6 +1084,24 @@ class TestWriterCache:
         assert writer.closed is True
         assert nzf.nzf_id not in assembler.writers
 
+    def test_close_writer_closes_a_handle_nothing_else_holds(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "unheld")
+        closed = []
+
+        class Writer:
+            def flush(self):
+                pass
+
+            def close(self):
+                closed.append(True)
+
+        with mock.patch("sabctools.FileWriter", side_effect=lambda path: Writer()):
+            assembler.get_writer(nzf)
+        assembler.close_writer(nzf)
+
+        assert closed == [True]
+        assert nzf.nzf_id not in assembler.recent_writers
+
     def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
         assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
 
