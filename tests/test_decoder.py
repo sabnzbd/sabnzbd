@@ -343,9 +343,7 @@ class TestYencFileSize:
     @pytest.mark.parametrize("par2_size, expected", [(None, 1000), (600, 600)])
     def test_size_from_a_crc_failure_is_not_kept(self, par2_size, expected):
         payload = b"\x01" * 100
-        nzf = mock.Mock(
-            file_size=None, filename_checked=True, file_lock=threading.RLock(), import_finished=True, decodetable=[None]
-        )
+        nzf = mock.Mock(file_size=None, filename_checked=True, file_lock=threading.RLock(), article_count=1, bytes=5000)
         nzf.nzo.par2_file_size.return_value = par2_size
         with pytest.raises(decoder.BadData):
             decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 5000, crc_ok=False))
@@ -354,22 +352,24 @@ class TestYencFileSize:
         assert nzf.file_size == expected
 
     @pytest.mark.parametrize(
-        "size, import_finished, expected",
+        "size, article_count, expected",
         [
-            (1000, True, None),
-            (6500, True, None),
-            (6501, True, 6501),
-            (6600, False, None),
+            (1000, 66, None),
+            (6500, 66, None),
+            (6501, 66, 6501),
+            (6800, 66, 6800),
+            (6801, 66, None),
+            (6600, None, None),
         ],
     )
-    def test_size_too_small_for_the_articles_is_not_kept(self, size, import_finished, expected):
+    def test_size_that_does_not_fit_the_articles_is_not_kept(self, size, article_count, expected):
         payload = b"\x01" * 100
         nzf = mock.Mock(
             file_size=None,
             filename_checked=True,
             file_lock=threading.RLock(),
-            import_finished=import_finished,
-            decodetable=[None] * 66,
+            article_count=article_count,
+            bytes=6800,
         )
         nzf.nzo.par2_file_size.return_value = None
         decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size))
@@ -382,8 +382,8 @@ class TestYencFileSize:
             file_size=None,
             filename_checked=True,
             file_lock=threading.RLock(),
-            import_finished=True,
-            decodetable=[None] * 2,
+            article_count=2,
+            bytes=200,
         )
         nzf.nzo.par2_file_size.return_value = None
         decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size, begin=100))
