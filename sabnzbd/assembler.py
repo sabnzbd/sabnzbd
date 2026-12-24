@@ -19,14 +19,11 @@
 sabnzbd.assembler - threaded assembly of files
 """
 
-import errno
 import os
 import queue
 import logging
-from collections import OrderedDict
 import re
 import threading
-import weakref
 from threading import Thread
 from typing import Optional, NamedTuple
 import rars
@@ -54,8 +51,6 @@ from sabnzbd.constants import (
     DOWNLOADER_TICK,
     ASSEMBLER_WRITE_INTERVAL,
     ASSEMBLER_TRIGGER_PERCENTAGE,
-    ASSEMBLER_MAX_IDLE_WRITERS,
-    ASSEMBLER_MAX_STREAM_WRITERS,
     WRITE_BEHIND_MAX_MEMORY,
     WRITE_BEHIND_MIN_MEMORY,
     WRITE_BEHIND_THREADS,
@@ -78,29 +73,19 @@ class Assembler(Thread):
     def __init__(self):
         super().__init__()
         self.direct_write: bool = cfg.direct_write()
-        self.cache_limit: int = 0
         # Total bytes required per file to trigger the assembler
         self.assembler_trigger: int = 0
         self.queue: queue.Queue[AssemblerTask] = queue.Queue()
         self.queued_lock = threading.Lock()
         self.queued_nzf: set[str] = set()
         self.queued_nzf_non_contiguous: set[str] = set()
-        self.queued_next_time: dict[str, float] = {}
-        self.ready_bytes_lock = threading.Lock()
-        self.ready_bytes: dict[str, int] = {}
-        self.writers_lock = threading.Lock()
-        # Every handle still open, whether kept by recent_writers or by a pending request
-        self.writers: weakref.WeakValueDictionary[str, sabctools.FileWriter] = weakref.WeakValueDictionary()
-        # Keeps the most recently used handles open while nothing else holds them
-        self.recent_writers: OrderedDict[str, sabctools.FileWriter] = OrderedDict()
 
     def stop(self):
         self.queue.put(AssemblerTask())
 
     def new_limit(self, limit: int):
         """Called when cache limit changes"""
-        self.cache_limit = limit
-        self.assembler_trigger = max(1, int(self.cache_limit * ASSEMBLER_TRIGGER_PERCENTAGE))
+        self.assembler_trigger = max(1, int(limit * ASSEMBLER_TRIGGER_PERCENTAGE))
         self.change_direct_write(cfg.direct_write())
         write_behind = min(max(limit, WRITE_BEHIND_MIN_MEMORY), WRITE_BEHIND_MAX_MEMORY)
         sabctools.set_write_behind(WRITE_BEHIND_THREADS, write_behind)
@@ -112,140 +97,6 @@ class Assembler(Thread):
     def is_busy(self) -> bool:
         """Returns True if the assembler thread has at least one NzbFile it is assembling"""
         return bool(self.queued_nzf or self.queued_nzf_non_contiguous)
-
-    def total_ready_bytes(self) -> int:
-        with self.ready_bytes_lock:
-            return sum(self.ready_bytes.values())
-
-    def file_ready_bytes(self, nzf: NzbFile) -> int:
-        """Decoded bytes of this file that still have to be written to disk"""
-        with self.ready_bytes_lock:
-            return self.ready_bytes.get(nzf.nzf_id, 0)
-
-    def add_ready_bytes(self, article: Article) -> None:
-        """Start tracking the decoded bytes of an article that still have to be written to disk.
-        Called when the data enters the article cache, so it is always counted before the cache
-        can write it to disk, keeping it symmetrical with remove_ready_bytes"""
-        if not article.decoded_size:
-            return
-        nzf_id = article.nzf.nzf_id
-        with self.ready_bytes_lock:
-            self.ready_bytes[nzf_id] = self.ready_bytes.get(nzf_id, 0) + article.decoded_size
-
-    def remove_ready_bytes(self, article: Article) -> None:
-        """Stop tracking an article, its data is now on disk"""
-        nzf_id = article.nzf.nzf_id
-        with self.ready_bytes_lock:
-            # Could already be gone, for example when the file was finished or the job was removed
-            if (cur := self.ready_bytes.get(nzf_id, 0) - article.decoded_size) > 0:
-                self.ready_bytes[nzf_id] = cur
-            else:
-                self.ready_bytes.pop(nzf_id, None)
-
-    def clear_ready_bytes(self, *nzfs: NzbFile) -> None:
-        with self.ready_bytes_lock:
-            for nzf in nzfs:
-                self.ready_bytes.pop(nzf.nzf_id, None)
-                self.queued_next_time.pop(nzf.nzf_id, None)
-
-        # Called when a file finishes and when a job is removed, which are exactly the
-        # points where the handle has to go. Post-processing reads, renames or deletes
-        # the file immediately afterwards, and on Windows a file with an open handle
-        # cannot be replaced even though it can be read.
-        for nzf in nzfs:
-            self.close_writer(nzf)
-
-    def get_writer(self, nzf: NzbFile, stream: bool = False) -> Optional[sabctools.FileWriter]:
-        """Open handle for this file, reusing the one already open where there is one.
-
-        Opening per write costs an open and a close for every article, which at the
-        article rates this is built for outweighs the write itself. Handles are kept
-        instead, the ASSEMBLER_MAX_IDLE_WRITERS most recently used ones, because they
-        are a limited resource shared with every socket the downloader holds. A handle
-        dropped from those stays open while a pending request holds it, and is handed
-        out again rather than opening the file a second time.
-
-        A stream that would take the handles open past ASSEMBLER_MAX_STREAM_WRITERS
-        gets None and decodes to memory. The assembler always gets a handle.
-
-        A stream gets no new handle once the file or job is finished, and nothing gets
-        one once the job is deleted.
-        """
-        with self.writers_lock:
-            if (writer := self.writers.get(nzf.nzf_id)) is None:
-                if stream and (nzf.deleted or nzf.nzo.removed_from_queue):
-                    return None
-
-                if nzf.nzo.status is Status.DELETED:
-                    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), nzf.filepath)
-
-                if stream and len(self.writers) >= ASSEMBLER_MAX_STREAM_WRITERS:
-                    return None
-
-                writer = sabctools.FileWriter(nzf.filepath)
-                self.writers[nzf.nzf_id] = writer
-
-            self.recent_writers[nzf.nzf_id] = writer
-            self.recent_writers.move_to_end(nzf.nzf_id)
-            if len(self.recent_writers) > ASSEMBLER_MAX_IDLE_WRITERS:
-                # Dropped rather than closed. Another thread may be inside a write on
-                # this very handle, and closing it would turn that write into an error;
-                # letting the last reference go closes it once that write returns.
-                self.recent_writers.popitem(last=False)
-
-            return writer
-
-    def flush_writer(self, nzf: NzbFile) -> None:
-        """Wait for the streamed writes of this file. If any failed, its article checksums can no
-        longer be trusted and a new handle is needed, because this one refuses every later write.
-        Does not pause: that needs the queue lock, and a job being saved already holds its own"""
-        with self.writers_lock:
-            writer = self.writers.get(nzf.nzf_id)
-        if writer is None:
-            return
-
-        try:
-            writer.flush()
-        except ValueError:
-            # Closed because the file or job was removed
-            pass
-        except OSError:
-            nzf.write_failed = True
-            with self.writers_lock:
-                if self.writers.get(nzf.nzf_id) is not writer:
-                    # Another thread already handled it
-                    return
-                self.recent_writers.pop(nzf.nzf_id, None)
-                self.writers.pop(nzf.nzf_id)
-            if not nzf.is_par2:
-                with nzf.nzo.lock:
-                    nzf.nzo.bytes_missing += sum(length for _, length in writer.failed_ranges())
-            if not nzf.nzo.pp_or_finished:
-                logging.error(T("Disk error on creating file %s"), clip_path(nzf.filepath))
-
-    def close_writer(self, nzf: NzbFile) -> None:
-        """Close the handle for this file, if one is open"""
-        self.flush_writer(nzf)
-        with self.writers_lock:
-            writer = self.writers.get(nzf.nzf_id)
-            self.recent_writers.pop(nzf.nzf_id, None)
-
-        if writer is not None:
-            # Outside the lock: close waits for writes still in flight
-            writer.close()
-            with self.writers_lock:
-                if self.writers.get(nzf.nzf_id) is writer:
-                    self.writers.pop(nzf.nzf_id)
-
-    def close_all_writers(self) -> None:
-        """Release every open handle, on shutdown"""
-        with self.writers_lock:
-            writers = list(self.writers.values())
-            self.recent_writers.clear()
-            self.writers.clear()
-
-        for writer in writers:
-            writer.close()
 
     def process(
         self,
@@ -260,12 +111,9 @@ class Assembler(Thread):
             self.queue.put(AssemblerTask(nzo))
             return
 
-        # Bytes pending being written for this nzf
-        ready_bytes = self.file_ready_bytes(nzf)
-
         article_has_first_part = bool(article and article.lowest_partnum)
         if article_has_first_part:
-            self.queued_next_time[nzf.nzf_id] = time.monotonic() + ASSEMBLER_WRITE_INTERVAL
+            nzf.next_assemble = time.monotonic() + ASSEMBLER_WRITE_INTERVAL
 
         if not self.should_queue_nzf(
             nzf,
@@ -274,7 +122,6 @@ class Assembler(Thread):
             import_finished=nzf.import_finished,
             file_done=file_done,
             allow_non_contiguous=allow_non_contiguous,
-            ready_bytes=ready_bytes,
         ):
             return
 
@@ -288,7 +135,7 @@ class Assembler(Thread):
                 self.queued_nzf_non_contiguous.add(nzf.nzf_id)
             else:
                 self.queued_nzf.add(nzf.nzf_id)
-            self.queued_next_time[nzf.nzf_id] = time.monotonic() + ASSEMBLER_WRITE_INTERVAL
+            nzf.next_assemble = time.monotonic() + ASSEMBLER_WRITE_INTERVAL
         can_direct_write = self.direct_write and nzf.type == "yenc"
         self.queue.put(AssemblerTask(nzo, nzf, file_done, allow_non_contiguous, can_direct_write))
 
@@ -301,7 +148,6 @@ class Assembler(Thread):
         import_finished: bool,
         file_done: bool,
         allow_non_contiguous: bool,
-        ready_bytes: int,
     ) -> bool:
         # Always queue if done
         if file_done:
@@ -315,20 +161,20 @@ class Assembler(Thread):
             next_article.decoded or next_article.on_disk or next_article.failed
         )
         # Trigger every 5 seconds if next article is decoded or on_disk
-        if next_ready and time.monotonic() > self.queued_next_time.get(nzf.nzf_id, 0):
+        if next_ready and time.monotonic() > nzf.next_assemble:
             return True
         # Append
         if not self.direct_write or nzf.type != "yenc":
             return (
                 next_ready
-                and ready_bytes >= self.assembler_trigger
+                and nzf.ready_bytes >= self.assembler_trigger
                 and nzf.has_contiguous_ready_bytes(self.assembler_trigger)
             )
         # Direct Write
         if allow_non_contiguous:
             return True
         # Direct Write ready bytes trigger if next is also ready
-        if next_ready and ready_bytes >= self.assembler_trigger:
+        if next_ready and nzf.ready_bytes >= self.assembler_trigger:
             return True
         return False
 
@@ -340,8 +186,9 @@ class Assembler(Thread):
         """
         stats = sabctools.write_behind_stats()
         fill = (stats["allocated"] - stats["free"]) / max(1, stats["buffers"])
-        if (cache_limit := self.cache_limit) > 0:
-            fill = max(fill, self.total_ready_bytes() / cache_limit)
+        cache = sabnzbd.ArticleCache.cache_info()
+        if cache.cache_limit > 0:
+            fill = max(fill, cache.cache_size / cache.cache_limit)
         fill = min(1.0, fill)
         if fill <= ASSEMBLER_DELAY_FILL:
             return 0.0
@@ -407,7 +254,7 @@ class Assembler(Thread):
                             logging.debug("Ignoring error %s for %s, already finished or in post-proc", err, filepath)
                     finally:
                         if file_done:
-                            self.clear_ready_bytes(nzf)
+                            nzf.close_writer()
 
                             # Clean-up admin data
                             logging.info("Decoding finished %s", filepath)
@@ -433,7 +280,7 @@ class Assembler(Thread):
                             self.queued_nzf.discard(nzf.nzf_id)
             else:
                 sabnzbd.NzbQueue.remove(nzo.nzo_id, cleanup=False)
-                self.clear_ready_bytes(*nzo.files_table.values())
+                nzo.close_writers()
                 sabnzbd.PostProcessor.process(nzo)
 
     @staticmethod
@@ -539,16 +386,14 @@ class Assembler(Thread):
                 data = load_article(article)
                 if not data:
                     logging.info("No data found when trying to write %s", article)
-                    article.failed = True
-                    article.crc32 = None
+                    nzf.lose_article(article)
                     continue
 
                 # A range that does not fit the file means wrong offsets, which can only show
                 # once the size is known, so the article is not written and par2 repairs it
                 if article.data_size and nzf.file_size and article.data_begin + article.data_size > nzf.file_size:
                     logging.info("Range of %s does not fit its file, not writing it", article)
-                    article.failed = True
-                    article.crc32 = None
+                    nzf.lose_article(article)
                     continue
 
                 # If required open the file
@@ -570,18 +415,18 @@ class Assembler(Thread):
                     offset += Assembler.write(writer, idx, nzf, article, data, offset)
 
             if file_done:
-                sabnzbd.Assembler.flush_writer(nzf)
+                nzf.flush_writer()
 
             # Lost articles at the end leave the file short of its full size
             if file_done and cfg.direct_write():
                 with nzf.file_lock:
                     if nzf.file_size and not nzf.preallocated:
-                        Assembler.preallocate(nzf, writer or sabnzbd.Assembler.get_writer(nzf))
+                        Assembler.preallocate(nzf, writer or nzf.get_writer())
                     nzf.assembled = True
 
         finally:
             # Deliberately not closed here. The next articles for this file are moments
-            # away, and clear_ready_bytes() closes it when the file is actually done.
+            # away, and run() closes it when the file is actually done.
 
             # Final steps
             if file_done:
@@ -662,8 +507,8 @@ class Assembler(Thread):
             # Packed at a running offset rather than at article.data_begin
             nzf.direct_written = False
         article.on_disk = True
-        sabnzbd.Assembler.remove_ready_bytes(article)
         with nzf.lock:
+            nzf.add_ready_bytes(-article.decoded_size)
             # assembler_next_index is the lowest index that has not yet been written sequentially from the start of the file.
             # If this was the next required index to remain sequential, it can be incremented which allows the assembler to
             # resume without rechecking articles that are already known to be on disk.
@@ -684,7 +529,7 @@ class Assembler(Thread):
         :returns (writer, current_offset, can_direct_write)
         """
         with nzf.file_lock:
-            writer = sabnzbd.Assembler.get_writer(nzf)
+            writer = nzf.get_writer()
             # Every write carries its own offset, so the file position is never read and
             # does not need seeking to the append point
             offset = nzf.contiguous_offset()

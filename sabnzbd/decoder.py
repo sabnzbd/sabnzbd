@@ -137,8 +137,8 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
         else:
             logging.error(T("Disk error on creating file %s"), error.filename)
         logging.info("Traceback: ", exc_info=True)
-        # The handle refuses every later write, so the retry needs a new one
-        sabnzbd.Assembler.flush_writer(article.nzf)
+        # The writer refuses every later write, so the retry needs a new one
+        article.nzf.flush_writer()
         sabnzbd.Downloader.pause()
         article.allow_new_fetcher()
         return

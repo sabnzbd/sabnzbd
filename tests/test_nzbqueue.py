@@ -229,7 +229,7 @@ class TestNzbQueue:
         q.add(nzo)
         nzo.files_table = {nzf.nzf_id: nzf for nzf in nzo.files}
         calls = []
-        sabnzbd.Assembler.flush_writer.side_effect = lambda nzf: calls.append(nzf.nzf_id)
+        mocker.patch.object(NzbFile, "flush_writer", autospec=True, side_effect=lambda nzf: calls.append(nzf.nzf_id))
         mocker.patch("sabnzbd.nzb.object.save_data", side_effect=lambda data, *args, **kwargs: calls.append("save"))
 
         nzo.save_to_disk()
