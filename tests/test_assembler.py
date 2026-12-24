@@ -1045,23 +1045,38 @@ class TestWriterCache:
         assert writer.closed is True
         assert nzf.nzf_id not in assembler.writers
 
-    def test_close_writer_closes_a_handle_nothing_else_holds(self, assembler, tmp_path):
-        nzf = self.make_nzf(tmp_path, "unheld")
-        closed = []
+    def test_close_writer_waits_for_a_close_in_progress(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "closing")
+        lock = threading.Lock()
+        closing = threading.Event()
+        finish = threading.Event()
 
         class Writer:
             def flush(self):
                 pass
 
             def close(self):
-                closed.append(True)
+                with lock:
+                    closing.set()
+                    finish.wait(10)
 
         with mock.patch("sabctools.FileWriter", side_effect=lambda path: Writer()):
             assembler.get_writer(nzf)
-        assembler.close_writer(nzf)
 
-        assert closed == [True]
-        assert nzf.nzf_id not in assembler.recent_writers
+        first = threading.Thread(target=assembler.close_writer, args=(nzf,))
+        second = threading.Thread(target=assembler.close_writer, args=(nzf,))
+        first.start()
+        assert closing.wait(10)
+        try:
+            second.start()
+            second.join(0.2)
+            assert second.is_alive()
+        finally:
+            finish.set()
+            first.join(10)
+            second.join(10)
+
+        assert nzf.nzf_id not in assembler.writers
 
     def test_close_writer_is_safe_without_one(self, assembler, tmp_path):
         assembler.close_writer(self.make_nzf(tmp_path, "never_opened"))
