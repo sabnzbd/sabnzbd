@@ -1749,7 +1749,7 @@ class NzbObject(TryList):
 
         # Remove all cached files
         sabnzbd.ArticleCache.purge_articles(self.saved_articles)
-        sabnzbd.Assembler.clear_ready_bytes(*self.files_table.values())
+        self.close_writers()
 
         # Delete all, or just basic files
         if self.futuretype:
@@ -1800,6 +1800,11 @@ class NzbObject(TryList):
         # Make sure it's updated in the interface
         sabnzbd.misc.history_updated()
 
+    def close_writers(self):
+        """Close every file of the job, also the postponed par2 files"""
+        for nzf in list(self.files_table.values()):
+            nzf.close_writer()
+
     @synchronized()
     def save_to_disk(self):
         """Save job's admin to disk"""
@@ -1807,7 +1812,7 @@ class NzbObject(TryList):
         if self.nzo_id and not self.removed_from_queue:
             # on_disk is saved too, so the streamed writes it stands for have to be there
             for nzf in list(self.files_table.values()):
-                sabnzbd.Assembler.flush_writer(nzf)
+                nzf.flush_writer()
             save_data(self, NZO_FILE, self.admin_path)
 
     def save_attribs(self):

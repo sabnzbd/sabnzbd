@@ -207,7 +207,7 @@ class NewsWrapper:
             return None
 
         try:
-            writer = sabnzbd.Assembler.get_writer(nzf, stream=True)
+            writer = nzf.get_writer(stream=True)
             # Size the file before anything lands in it, so it can still be made sparse
             if writer and (nzf.preallocated or sabnzbd.Assembler.preallocate(nzf, writer)):
                 return writer

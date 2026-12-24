@@ -415,7 +415,7 @@ def halt():
             logging.error(T("Fatal error at saving state"), exc_info=True)
 
         # Only after saving, which records the writes that failed
-        sabnzbd.Assembler.close_all_writers()
+        sabnzbd.nzb.file.close_all_writers()
 
         # The Scheduler cannot be stopped when the stop was scheduled.
         # Since all warm-restarts have been removed, it's not longer
