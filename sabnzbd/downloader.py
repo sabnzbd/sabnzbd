@@ -839,9 +839,9 @@ class Downloader(Thread):
             self.next_delay_log = time.monotonic() + 1.0
             sabnzbd.BPSMeter.delayed_assembler += 1
             logging.debug(
-                "Delaying %.0f ms per pass - Assembler queue: %s - disk %s/s",
+                "Delaying %.0f ms per pass - Article cache: %s - disk %s/s",
                 delay * 1000,
-                to_units(sabnzbd.Assembler.total_ready_bytes()),
+                to_units(sabnzbd.ArticleCache.cache_info().cache_size),
                 to_units(sabnzbd.WriteMonitor.throughput),
             )
 
