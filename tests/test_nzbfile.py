@@ -130,3 +130,27 @@ class TestNzbFile:
 
         assert len(restored.decodetable) == 3
         assert all(article.lock is restored.lock for article in restored.decodetable)
+
+    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
+    @pytest.mark.parametrize("import_finished", [True, False])
+    def test_article_count_after_a_restart(self, import_finished):
+        """Only the first article is known until the import is finished"""
+        nzo = NzbObject("test")
+        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10), ("c", 10)], 30, nzo)
+        assert nzf.article_count == 3
+        if import_finished:
+            nzf.finish_import()
+
+        state = nzf.__getstate__()
+        state["nzo"] = None
+        with mock.patch.object(sabnzbd, "Downloader", mock.Mock(servers=[]), create=True):
+            restored = NzbFile.__new__(NzbFile)
+            restored.__setstate__(pickle.loads(pickle.dumps(state)))
+
+        if import_finished:
+            assert restored.article_count == 3
+        else:
+            assert restored.article_count is None
+            restored.nzo = nzo
+            restored.finish_import()
+            assert restored.article_count == 3
