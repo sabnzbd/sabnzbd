@@ -89,8 +89,10 @@ RECENT_WRITERS: deque[sabctools.FileWriter] = deque(maxlen=ASSEMBLER_MAX_IDLE_WR
 
 def close_all_writers() -> None:
     """Close every file still open, on shutdown. A restart would otherwise keep them open"""
-    for writer in list(WRITERS.values()):
-        writer.close()
+    # Before Python 3.14, values() fails when another thread opens or drops a file at the same time
+    for reference in WRITERS.valuerefs():
+        if writer := reference():
+            writer.close()
 
 
 class NzbFile(TryList):
