@@ -5272,7 +5272,7 @@ msgstr ""
 
 #: sabnzbd/skintext.py
 msgid "Get more out of SABnzbd:"
-msgstr ""
+msgstr "Exploitez tout le potentiel de SABnzbd :"
 
 #: sabnzbd/skintext.py
 msgid "Custom"
