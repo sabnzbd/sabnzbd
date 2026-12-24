@@ -34,7 +34,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 import sabnzbd
 import sabnzbd.cfg as cfg
 from sabnzbd.encoding import utob
-from sabnzbd.misc import is_local_addr, is_loopback_addr, xff_trusted_networks
+from sabnzbd.misc import is_local_addr, is_loopback_addr, strip_ipv4_mapped_notation, xff_trusted_networks
 from sabnzbd.sessionstore import credential_fingerprint
 
 _MSG_MISSING_SESSION = "Access denied - Missing or invalid session token, reload the page and try again"
@@ -151,7 +151,7 @@ def unresolved_client_reason(request: Request) -> Optional[str]:
         recorded_peer = request.scope.get(SCOPE_PEER)
         if recorded_peer is not None and recorded_peer != request.scope.get("client"):
             return None
-        peer = peer_address(request).host
+        peer = strip_ipv4_mapped_notation(peer_address(request).host)
         if not cfg.verify_xff_header():
             return (
                 T(
