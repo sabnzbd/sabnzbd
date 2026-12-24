@@ -227,12 +227,15 @@ class Assembler(Thread):
         """Close the handle for this file, if one is open"""
         self.flush_writer(nzf)
         with self.writers_lock:
-            writer = self.writers.pop(nzf.nzf_id, None)
+            writer = self.writers.get(nzf.nzf_id)
             self.recent_writers.pop(nzf.nzf_id, None)
 
         if writer is not None:
             # Outside the lock: close waits for writes still in flight
             writer.close()
+            with self.writers_lock:
+                if self.writers.get(nzf.nzf_id) is writer:
+                    self.writers.pop(nzf.nzf_id)
 
     def close_all_writers(self) -> None:
         """Release every open handle, on shutdown"""
