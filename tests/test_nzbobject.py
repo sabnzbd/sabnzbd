@@ -27,6 +27,7 @@ from unittest import mock
 import sabnzbd
 from tests.testhelper import SAB_CACHE_DIR, create_and_read_nzb_fp
 
+from sabnzbd.directunpacker import DirectUnpacker
 from sabnzbd.nzb import NzbObject
 from sabnzbd.nzb.article import Article
 from sabnzbd.nzb.file import NzbFile
@@ -332,7 +333,7 @@ class TestBlockAccounting:
     def _make_parfile(self, nzo: NzbObject, name: str, blocks: int) -> NzbFile:
         nzf = NzbFile(datetime.datetime(2026, 1, 1), name, [], 100, nzo)
         nzf.filename = name
-        nzf.set_par2("myset", 1, blocks)
+        nzf.set_par2("myset", blocks)
         # An article left outstanding, so the file does not count as downloaded
         article = Article("<p-%s>" % name, 100, nzf)
         nzf.articles[article] = article
@@ -470,8 +471,7 @@ class TestBlockAccounting:
         nzo.postpone_pars("myset")
         assert set(nzo.files) == {index, data}
         assert nzo.extrapars["myset"] == [small, large]
-        assert (small.vol, small.blocks) == (2, 3)
-        assert (large.vol, large.blocks) == (10, 20)
+        assert (small.blocks, large.blocks) == (3, 20)
 
     def test_postpone_pars_leaves_single_number_volumes_without_a_block_size(self):
         nzo = self._make_nzo()
@@ -491,6 +491,20 @@ class TestBlockAccounting:
             },
         )
         nzo.postpone_pars("myset")
+        assert nzo.blocks_destroyed("myset") == self.BLOCKCOUNT
+        assert nzo.blocks_beyond_recovery() is False
+
+    def test_direct_unpack_leaves_the_par2_set_of_a_volume_alone(self):
+        """Volumes stay among the files of the job when all par2 files are downloaded"""
+        nzo = self._make_nzo(failed_articles=(0, 1, 2, 3))
+        self._make_volumes(nzo, {"myset.vol00+20.par2": 20 * (self.BLOCKSIZE + 68) + 100, "myset.part03.rar": 100})
+        DirectUnpacker(nzo)
+        with (
+            mock.patch.object(sabnzbd.cfg.enable_all_par, "get", return_value=True),
+            mock.patch.object(sabnzbd.cfg.enable_par_cleanup, "get", return_value=False),
+        ):
+            nzo.postpone_pars("myset")
+        assert not nzo.extrapars["myset"]
         assert nzo.blocks_destroyed("myset") == self.BLOCKCOUNT
         assert nzo.blocks_beyond_recovery() is False
 

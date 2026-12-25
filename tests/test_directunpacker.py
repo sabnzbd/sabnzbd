@@ -93,7 +93,7 @@ class Job:
 
     def queue(self, volumes: list[str]):
         for volume in volumes:
-            nzf = types.SimpleNamespace(filename=os.path.basename(volume), setname=None, vol=None, assembled=False)
+            nzf = types.SimpleNamespace(filename=os.path.basename(volume), assembled=False)
             self.nzo.files.append(nzf)
 
     def assemble(self, volume: str):
@@ -203,6 +203,21 @@ class TestDirectUnpacker:
 
         assert not job.unpacker.is_alive()
         assert not os.path.exists(job.extraction_path)
+
+    def test_reads_volumes_finished_before_it_existed(self, job):
+        """After a restart the job has finished files and no DirectUnpacker"""
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        job.nzo.add_to_direct_unpacker = mock.Mock()
+        for volume in volumes[:3]:
+            job.assemble(volume)
+
+        job.unpacker = directunpacker.DirectUnpacker(job.nzo)
+        job.nzo.add_to_direct_unpacker = job.unpacker.add
+        for volume in volumes[3:]:
+            job.assemble(volume)
+        job.finish()
+        assert read_file(os.path.join(job.extraction_path, "show.mkv")) == self.PAYLOAD
 
     def test_has_work_while_running_and_once_a_set_is_unpacked(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})

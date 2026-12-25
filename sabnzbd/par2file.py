@@ -109,26 +109,24 @@ def is_par2_file(filepath: str) -> bool:
     return False
 
 
-def analyse_par2(name: str, filepath: Optional[str] = None, size: int = 0, blocksize: int = 0) -> tuple[str, int, int]:
-    """Parse the name of a par2-file into its set, volume number and number of recovery blocks
+def analyse_par2(name: str, filepath: Optional[str] = None, size: int = 0, blocksize: int = 0) -> tuple[str, int]:
+    """Parse the name of a par2-file into its set and number of recovery blocks
     Without a block count in the name, the blocks are counted in filepath or else
     estimated from the size and blocksize of a single-number volume (e.g. ".vol-01.par2")
-    return setname, vol, block
+    return setname, block
     """
     name = name.strip()
     m = PROBABLY_PAR2_RE.search(name)
     if m and m.group(2):
-        return m.group(1), int_conv(m.group(2)), int_conv(m.group(3))
+        return m.group(1), int_conv(m.group(3))
 
     block = 0
     if m:
         # Single-number volume, the number is an index and not a block count
         setname = m.group(1)
-        vol = int_conv(m.group(3))
     else:
         # Base-par2 file
         setname = get_basename(name).strip()
-        vol = 0
 
     # No block count in the name, need deep inspection
     # We already know it's a par2 from the is_parfile
@@ -146,7 +144,7 @@ def analyse_par2(name: str, filepath: Optional[str] = None, size: int = 0, block
     if m and not block and size and blocksize:
         # Each recovery block is the blocksize plus a 68 byte packet header
         block = size // (blocksize + 68)
-    return setname, vol, block
+    return setname, block
 
 
 def find_packet(f: BinaryIO) -> bool:

@@ -691,13 +691,13 @@ class NzbObject(TryList):
 
         for xnzf in self.files[:]:
             # Allow re-analysis in case the name was changed by yEnc-header
-            setname, vol, block = analyse_par2(xnzf.filename, size=xnzf.bytes, blocksize=blocksize)
+            setname, block = analyse_par2(xnzf.filename, size=xnzf.bytes, blocksize=blocksize)
             # Don't postpone header-only-files, so we can extract all
             # possible md5of16k and par2packs's even if the filenames are bad
             # Usually they are all downloaded as first_articles
             # We match on exact match
             if setname and block and parset.lower() == setname.lower():
-                xnzf.set_par2(parset, vol, block)
+                xnzf.set_par2(parset, block)
                 # Don't postpone if all par2 are desired and should be kept or not repairing
                 if self.repair and not (cfg.enable_all_par() and not cfg.enable_par_cleanup()):
                     self.extrapars[parset].append(xnzf)
@@ -719,8 +719,8 @@ class NzbObject(TryList):
         self.remove_extrapar(nzf)
 
         # Reparse
-        setname, vol, block = analyse_par2(nzf.filename, filepath)
-        nzf.set_par2(setname, vol, block)
+        setname, block = analyse_par2(nzf.filename, filepath)
+        nzf.set_par2(setname, block)
 
         # Parse the file contents for hashes
         set_id, pack = parse_par2_file(filepath, nzf.nzo.md5of16k)
@@ -746,7 +746,7 @@ class NzbObject(TryList):
                         break
 
                 # Change the properties
-                nzf.set_par2(setname, vol, block)
+                nzf.set_par2(setname, block)
                 logging.debug("Got additional par2pack for set %s", nzf.setname)
 
             # Make sure it exists, could be removed by newsunpack
@@ -772,7 +772,7 @@ class NzbObject(TryList):
         """In case of a broken par2 or missing par2, move another
         of the same set to the top (if we can find it)
         """
-        setname, _vol, _block = analyse_par2(nzf.filename)
+        setname, _block = analyse_par2(nzf.filename)
         # Now we need to identify if we have more in this set
         if setname and self.repair:
             # Maybe it was the first one

@@ -212,18 +212,17 @@ def external_processing(
 
 def rename_deobfuscated_nzf(nzo: NzbObject, nzf: NzbFile, new_filename: str):
     """Apply a de-obfuscation rename to the bookkeeping that was derived from the old name.
-    The rar set and volume number are re-derived, a running DirectUnpacker matches on those
-    to find the next volume. A set it already completed is keyed by the old name too, so
-    re-key it or rar_unpack() no longer recognizes it as done and extracts it a second time.
+    A set DirectUnpack already completed is keyed by the old name too, so re-key it or
+    rar_unpack() no longer recognizes it as done and extracts it a second time.
     """
-    old_setname = nzf.setname
+    old_setname, _vol = sabnzbd.directunpacker.analyze_rar_filename(nzf.filename)
+    new_setname, _vol = sabnzbd.directunpacker.analyze_rar_filename(new_filename)
     nzf.filename = new_filename
-    nzf.setname, nzf.vol = sabnzbd.directunpacker.analyze_rar_filename(new_filename)
 
-    if nzo.direct_unpacker and nzf.setname and nzf.setname != old_setname:
+    if nzo.direct_unpacker and new_setname and new_setname != old_setname:
         if success_set := nzo.direct_unpacker.success_sets.pop(old_setname, None):
-            logging.debug("DirectUnpack set %s was renamed to %s", old_setname, nzf.setname)
-            nzo.direct_unpacker.success_sets[nzf.setname] = success_set
+            logging.debug("DirectUnpack set %s was renamed to %s", old_setname, new_setname)
+            nzo.direct_unpacker.success_sets[new_setname] = success_set
 
 
 def wait_for_direct_unpacker(nzo: NzbObject):

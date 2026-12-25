@@ -70,7 +70,14 @@ class DirectUnpacker(threading.Thread):
         self.volumes: list[str] = []
 
         self.success_sets: dict[str, tuple[list[str], list[str]]] = {}
-        self.next_sets: list[NzbFile] = []
+        self.next_sets: list[str] = []
+
+        # Files written to disk, by set and volume number
+        self.finished_volumes: dict[tuple[str, int], NzbFile] = {}
+        for nzf in nzo.finished_files:
+            setname, vol = analyze_rar_filename(nzf.filename)
+            if setname and nzf.assembled:
+                self.finished_volumes[setname, vol] = nzf
 
         nzo.direct_unpacker = self
 
@@ -109,13 +116,13 @@ class DirectUnpacker(threading.Thread):
         none_counter = 0
         found_counter = 0
         for nzf in self.nzo.files + self.nzo.finished_files:
-            nzf.setname, nzf.vol = analyze_rar_filename(nzf.filename)
+            setname, vol = analyze_rar_filename(nzf.filename)
             # We matched?
-            if nzf.setname:
+            if setname:
                 found_counter += 1
-                if nzf.setname not in self.total_volumes:
-                    self.total_volumes[nzf.setname] = 0
-                self.total_volumes[nzf.setname] = max(self.total_volumes[nzf.setname], nzf.vol)
+                if setname not in self.total_volumes:
+                    self.total_volumes[setname] = 0
+                self.total_volumes[setname] = max(self.total_volumes[setname], vol)
             else:
                 none_counter += 1
 
@@ -126,6 +133,14 @@ class DirectUnpacker(threading.Thread):
     @synchronized(START_STOP_LOCK)
     def add(self, nzf: NzbFile):
         """Add jobs and start instance of DirectUnpack"""
+        setname, vol = analyze_rar_filename(nzf.filename)
+        # Not named as a volume of any set
+        if not setname:
+            return
+
+        with self.next_file_lock:
+            self.finished_volumes[setname, vol] = nzf
+
         if not cfg.direct_unpack_tested():
             test_disk_performance()
 
@@ -133,20 +148,13 @@ class DirectUnpacker(threading.Thread):
         if not self.check_requirements():
             return
 
-        # Analyze updated filenames
-        nzf.setname, nzf.vol = analyze_rar_filename(nzf.filename)
-
-        # Not named as a volume of any set
-        if not nzf.setname:
-            return
-
         # Is this the first set?
         if not self.cur_setname:
             self.set_volumes_for_nzo()
-            self.cur_setname = nzf.setname
+            self.cur_setname = setname
 
         # Are we doing this set?
-        if self.cur_setname and self.cur_setname == nzf.setname:
+        if self.cur_setname == setname:
             logging.debug("DirectUnpack queued %s for %s", nzf.filename, self.cur_setname)
             # Is this the first one of the first set?
             if not self.is_alive() and not self.killed and self.have_next_volume():
@@ -156,9 +164,9 @@ class DirectUnpacker(threading.Thread):
                     return
                 ACTIVE_UNPACKERS.append(self)
                 self.start()
-        elif not any(test_nzf.setname == nzf.setname for test_nzf in self.next_sets):
+        elif setname not in self.next_sets:
             # Need to store this for the future, only once per set!
-            self.next_sets.append(nzf)
+            self.next_sets.append(setname)
 
         # Wake up the thread to see if this is good to go
         with self.next_file_lock:
@@ -180,9 +188,9 @@ class DirectUnpacker(threading.Thread):
             with START_STOP_LOCK:
                 if self.killed or not self.next_sets:
                     break
-                nzf = self.next_sets.pop(0)
+                next_setname = self.next_sets.pop(0)
                 self.reset_active()
-                self.cur_setname = nzf.setname
+                self.cur_setname = next_setname
             # Wait for the 1st volume to appear
             self.wait_for_next_volume()
 
@@ -289,19 +297,13 @@ class DirectUnpacker(threading.Thread):
             yield path
 
     def have_next_volume(self):
-        """Check if next volume of set is available, start
-        from the end of the list where latest completed files are
-        Make sure that files are 100% written to disk by checking nzf.assembled
-        and that they are still there, post-processing could have moved them away
+        """Check if next volume of set is available and still there,
+        post-processing could have moved it away
         """
-        for nzf_search in reversed(self.nzo.finished_files):
-            if (
-                nzf_search.setname == self.cur_setname
-                and nzf_search.vol == (self.cur_volume + 1)
-                and nzf_search.assembled
-                and os.path.exists(os.path.join(self.nzo.download_path, nzf_search.filename))
-            ):
-                return nzf_search
+        with self.next_file_lock:
+            nzf = self.finished_volumes.get((self.cur_setname, self.cur_volume + 1))
+        if nzf and os.path.exists(os.path.join(self.nzo.download_path, nzf.filename)):
+            return nzf
         return False
 
     def wait_for_next_volume(self):
