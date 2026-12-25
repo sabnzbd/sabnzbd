@@ -887,7 +887,6 @@ class TestProcessJobMissingArticles:
                 build_filelists=mock.DEFAULT,
                 unpacker=mock.DEFAULT,
                 remove_unwanted_files=mock.DEFAULT,
-                wait_for_direct_unpacker=mock.DEFAULT,
                 sanitize_files=mock.DEFAULT,
                 fix_unix_encoding=mock.DEFAULT,
                 prepare_extraction_path=mock.DEFAULT,

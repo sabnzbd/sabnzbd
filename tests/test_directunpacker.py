@@ -21,6 +21,7 @@ tests.test_directunpacker - Direct Unpack through rars, fed volumes as they are 
 
 import os
 import random
+import time
 import types
 import unicodedata
 from typing import Optional
@@ -29,7 +30,10 @@ from unittest import mock
 import pytest
 import rars
 
-from sabnzbd import directunpacker, newsunpack
+import sabnzbd
+import sabnzbd.cfg
+from sabnzbd import directunpacker, newsunpack, postproc
+from sabnzbd.constants import Status
 from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import create_file, make_mock_nzo, wait_for
 
@@ -252,6 +256,45 @@ class TestDirectUnpacker:
         assert not job.unpacker.has_work
         assert not os.path.exists(job.extraction_path)
 
+    def test_progress_only_while_there_is_a_set(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        assert job.unpacker.progress is None
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        wait_for(lambda: job.unpacker.progress == "03/%02d" % len(volumes))
+        for volume in volumes[3:]:
+            job.assemble(volume)
+        job.finish()
+        assert job.unpacker.progress is None
+
+    def test_wait_ends_a_set_that_misses_a_volume(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:-1]:
+            job.assemble(volume)
+        assert job.unpacker.is_alive()
+
+        job.nzo.pp_active = True
+        job.unpacker.wait()
+
+        assert not job.unpacker.is_alive()
+        assert not job.unpacker.has_work
+
+    def test_wait_aborts_when_it_is_stuck(self, job, monkeypatch):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        wait_for(lambda: job.unpacker.cur_volume == 3)
+
+        # Without this every round takes 2 seconds
+        monkeypatch.setattr(job.unpacker, "join", lambda timeout=None: time.sleep(0.001))
+        job.unpacker.wait()
+
+        assert not job.unpacker.is_alive()
+        assert not os.path.exists(job.extraction_path)
+
     def test_abort_before_it_started_leaves_the_extraction_folder(self, job):
         """Post-processing unpacks there itself when there were too many DirectUnpackers"""
         directunpacker.cfg.direct_unpack_threads.return_value = 0
@@ -381,6 +424,65 @@ class TestHandOver:
             fail, newfiles = newsunpack.rar_unpack(job.nzo, job.extraction_path, False, volumes)
         assert not fail
         return newfiles, rar_extract.called
+
+    @pytest.fixture
+    def complete_dir(self, tmp_path, monkeypatch) -> str:
+        """Let the job choose its own extraction folder"""
+        path = os.path.join(tmp_path, "sabnzbd_complete")
+        os.mkdir(path)
+        monkeypatch.setattr(sabnzbd.cfg.complete_dir, "get_path", lambda: path)
+        monkeypatch.setattr(sabnzbd.cfg.deobfuscate_final_filenames, "get", lambda: False)
+        return path
+
+    @staticmethod
+    def _process_job(job: Job, par_error: bool = False) -> list[bool]:
+        """Post-process with a stubbed repair, returns if Direct Unpack still ran when that was called"""
+        running = []
+
+        def parring(_nzo) -> tuple[bool, bool]:
+            running.append(job.unpacker.is_alive())
+            return par_error, False
+
+        nzo = job.nzo
+        nzo.pp_active = nzo.repair = nzo.delete = True
+        nzo.sub_directories.return_value = set()
+        nzo.purge_data.side_effect = lambda delete_all_data: job.unpacker.abort()
+        with (
+            mock.patch.multiple(
+                postproc,
+                parring=parring,
+                try_alt_nzb=mock.DEFAULT,
+                notifier=mock.DEFAULT,
+                history_updated=mock.DEFAULT,
+            ),
+            mock.patch.object(sabnzbd, "NzbQueue", create=True),
+            mock.patch.object(sabnzbd, "db_pool", create=True),
+        ):
+            postproc.process_job(nzo)
+        return running
+
+    @pytest.mark.parametrize("folder_rename", [True, False])
+    def test_completed_job_keeps_what_was_unpacked(self, job, complete_dir, monkeypatch, folder_rename):
+        monkeypatch.setattr(sabnzbd.cfg.folder_rename, "get", lambda: folder_rename)
+        job.nzo.unpack_dir_info = None
+        self._direct_unpack(job)
+        with mock.patch.object(newsunpack, "rar_extract") as rar_extract:
+            self._process_job(job)
+
+        assert job.nzo.status == Status.COMPLETED
+        assert not rar_extract.called
+        assert os.listdir(complete_dir) == ["job"]
+        assert os.listdir(os.path.join(complete_dir, "job")) == ["show.mkv"]
+        assert read_file(os.path.join(complete_dir, "job", "show.mkv")) == self.PAYLOAD
+
+    def test_repair_starts_after_direct_unpack_has_ended(self, job):
+        """Repair can rename the volumes it is reading"""
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:-1]:
+            job.assemble(volume)
+        assert job.unpacker.is_alive()
+        assert self._process_job(job, par_error=True) == [False]
 
     def test_takes_a_finished_set_once(self, job):
         volumes = self._direct_unpack(job)

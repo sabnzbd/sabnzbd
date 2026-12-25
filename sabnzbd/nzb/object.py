@@ -1185,8 +1185,8 @@ class NzbObject(TryList):
     @property
     def direct_unpack_progress(self) -> Optional[str]:
         """Report status of current Direct Unpack, if one is active"""
-        if self.direct_unpacker and self.direct_unpacker.cancellation:
-            return self.direct_unpacker.get_formatted_stats()
+        if self.direct_unpacker:
+            return self.direct_unpacker.progress
 
     @property
     def pp_or_finished(self):
