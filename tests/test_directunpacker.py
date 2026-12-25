@@ -87,8 +87,7 @@ class Job:
                 }
             ),
         )
-        self.nzo.extraction_info = (self.extraction_path, self.extraction_path, None, flat_unpack, None)
-        monkeypatch.setattr(directunpacker, "prepare_extraction_path", lambda nzo: nzo.extraction_info)
+        self.nzo.unpack_dir_info = (self.extraction_path, self.extraction_path, None, flat_unpack, None)
         monkeypatch.setattr(directunpacker, "ACTIVE_UNPACKERS", [])
         self.unpacker = directunpacker.DirectUnpacker(self.nzo)
 
@@ -256,6 +255,20 @@ class TestDirectUnpacker:
         assert not job.unpacker.is_alive()
         assert not job.unpacker.success_sets
         assert not os.path.exists(job.extraction_path)
+
+    def test_abort_before_it_started_leaves_the_extraction_folder(self, job):
+        """Post-processing unpacks there itself when there were too many DirectUnpackers"""
+        directunpacker.cfg.direct_unpack_threads.return_value = 0
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes:
+            job.assemble(volume)
+        unpacked = create_file(os.path.join(job.extraction_path, "show.mkv"))
+
+        job.unpacker.abort()
+
+        assert not job.unpacker.is_alive()
+        assert os.path.exists(unpacked)
 
     def test_missing_volume_fails_once_post_processing_starts(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})

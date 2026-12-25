@@ -437,9 +437,11 @@ def make_mock_nzo(**overrides) -> mock.Mock:
     nzo.rar_cancellation = None
     nzo.par2_rewritten = set()
     nzo.files = []
+    nzo.finished_files = []
     nzo.repair = nzo.unpack = nzo.delete = False
     nzo.precheck = nzo.reuse = nzo.futuretype = nzo.pp_active = False
     nzo.direct_unpacker = None
+    nzo.unpack_dir_info = None
     nzo.bytes = nzo.bytes_downloaded = nzo.bytes_tried = nzo.bytes_par2 = nzo.bytes_missing = 0
     nzo.bad_articles = 0
     nzo.download_path = SAB_CACHE_DIR
