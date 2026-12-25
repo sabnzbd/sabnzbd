@@ -199,7 +199,7 @@ class PostProcessor(Thread):
             self.history_queue.append(nzo)
 
         # Fast-track if it has DirectUnpacked jobs or if it's still going
-        if nzo.direct_unpacker and (nzo.direct_unpacker.success_sets or not nzo.direct_unpacker.killed):
+        if nzo.direct_unpacker and nzo.direct_unpacker.has_work:
             self.fast_queue.put(nzo)
         else:
             self.slow_queue.put(nzo)
