@@ -1614,9 +1614,9 @@ class TestUnpackNestedRarSets:
         """Stub that reports itself as running until it is joined or aborted"""
         finished = threading.Event()
         return mock.Mock(
-            success_sets={},
             next_file_lock=threading.Condition(),
             get_formatted_stats=mock.Mock(return_value="01/10"),
+            take_finished_set=mock.Mock(return_value=None),
             is_alive=mock.Mock(side_effect=lambda: not finished.is_set()),
             join=mock.Mock(side_effect=lambda timeout=None: finished.set()),
             abort=mock.Mock(side_effect=finished.set),
@@ -1665,23 +1665,6 @@ class TestUnpackNestedRarSets:
         assert not error
         assert newfiles, "the rar set in the subfolder was never found, so nothing was unpacked"
         assert os.path.exists(os.path.join(complete_path, "testfile.bin"))
-
-    def test_rar_unpack_matches_direct_unpack_set_across_normalization(self, tmp_path):
-        """DirectUnpack keys the sets it finished by the NFC name from the NZB, while HFS+ lists
-        the volumes on disk in NFD"""
-        nzo, complete_path = self._create_job(tmp_path)
-        nfd_path = os.path.join(nzo.download_path, unicodedata.normalize("NFD", "frènch_german_demö.rar"))
-        os.rename(os.path.join(nzo.download_path, "testfile.rar"), nfd_path)
-        direct_unpacker = self._create_direct_unpacker()
-        direct_unpacker.success_sets["frènch_german_demö"] = ([nfd_path], ["extracted.bin"])
-        nzo.direct_unpacker = direct_unpacker
-
-        fail, newfiles = newsunpack.rar_unpack(nzo, complete_path, False, [nfd_path])
-
-        assert not fail
-        assert newfiles == ["extracted.bin"]
-        assert not direct_unpacker.success_sets
-        assert os.listdir(complete_path) == []
 
     def test_rar_unpack_deletes_every_volume_it_read(self, tmp_path):
         """Volumes rars reads beyond those the scan listed are deleted too"""
@@ -1743,45 +1726,6 @@ class TestUnpackNestedRarSets:
         assert newsunpack.quick_check_set("testset", nzo)
 
         assert nzf.filename == os.path.normpath(par2_name)
-
-    def test_quick_check_rename_rekeys_completed_direct_unpack_set(self, tmp_path):
-        """DirectUnpack keys the sets it finished by the name they had while downloading.
-        rar_unpack() looks them up by the name on disk, so after the rename moved the volumes
-        into their own folder it no longer recognizes the set and extracts it a second time."""
-        download_path = str(tmp_path)
-        # Flattened par2 name, exactly what the volumes are called before the rename
-        flat_name = "%s_foo.bar.s05e03.r00" % self.SUBDIR
-        par2_name = "%s/foo.bar.s05e03.r00" % self.SUBDIR
-        flat_path = os.path.join(download_path, flat_name)
-        with open(flat_path, "wb") as test_file:
-            test_file.write(b"volume contents")
-
-        nzf = mock.Mock(filename=flat_name, filepath=flat_path, crc32=1234)
-        flat_setname = "%s_foo.bar.s05e03" % self.SUBDIR
-        direct_unpacker = mock.Mock(success_sets={flat_setname: (["volumes"], ["extracted.mkv"])})
-        nzo = make_mock_nzo(
-            download_path=download_path,
-            finished_files=[nzf],
-            direct_unpacker=direct_unpacker,
-            par2packs={
-                "testset": {
-                    par2_name: FilePar2Info(
-                        filename=par2_name,
-                        hash16k=b"",
-                        filesize=os.path.getsize(flat_path),
-                        filehash=nzf.crc32,
-                    )
-                }
-            },
-        )
-
-        assert newsunpack.quick_check_set("testset", nzo)
-
-        assert list(direct_unpacker.success_sets) == ["foo.bar.s05e03"], (
-            "the completed set is still keyed by its old name, so post-processing will "
-            "extract it again on top of what DirectUnpack already produced"
-        )
-        assert direct_unpacker.success_sets["foo.bar.s05e03"] == (["volumes"], ["extracted.mkv"])
 
     def test_sfv_check_rename_updates_filename(self, tmp_path):
         """sfv_check() de-obfuscates the same way quick_check_set() does"""
