@@ -59,6 +59,7 @@ class DirectUnpacker(threading.Thread):
         self.nzo: NzbObject = nzo
         self.cancellation: Optional[rars.CancellationToken] = None
         self.killed: bool = False
+        self.taken_over: bool = False
         self.next_file_lock = threading.Condition(threading.RLock())
 
         self.rarfile_nzf: Optional[NzbFile] = None
@@ -339,10 +340,22 @@ class DirectUnpacker(threading.Thread):
                 return files
         return None
 
+    @synchronized(START_STOP_LOCK)
+    def take_over(self):
+        """The extraction folder is up to post-processing from here on, so nothing in it is deleted anymore"""
+        self.taken_over = True
+
     def abort(self):
-        """Abort running extraction, the worker deletes what it wrote"""
+        """Abort running extraction and delete what was written, unless post-processing took over"""
         with START_STOP_LOCK:
-            if self.killed or not self.cur_setname:
+            if self.taken_over:
+                return
+            if not self.cur_setname:
+                # Not running, only what it finished can be left
+                if self.finished_sets:
+                    self.clean_up([path for _nzf, files in self.finished_sets for path in files])
+                return
+            if self.killed:
                 return
             logging.info("Aborting DirectUnpack for %s", self.cur_setname)
             self.killed = True
@@ -359,7 +372,7 @@ class DirectUnpacker(threading.Thread):
             self.join(timeout=5)
 
     def clean_up(self, written: list[str]):
-        """Delete what the aborted extraction wrote"""
+        """Delete what was extracted"""
         # No new sets
         self.next_sets = []
         self.finished_sets = []

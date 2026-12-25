@@ -473,6 +473,9 @@ def process_job(nzo: NzbObject) -> bool:
                 # Try to get more par files
                 return False
 
+        if nzo.direct_unpacker:
+            nzo.direct_unpacker.take_over()
+
         # If we don't need extra par2, we can disconnect
         if not sabnzbd.NzbQueue.actives(grabs=False) and cfg.autodisconnect():
             # This was the last job, close server connections
@@ -589,6 +592,12 @@ def process_job(nzo: NzbObject) -> bool:
             if deobfuscated_unwanted_failed:
                 all_ok = False
                 unwanted_failed = True
+
+            # A job that failed before it was unpacked can have sets unpacked by Direct Unpack
+            if not all_ok and not tmp_workdir_complete and nzo.unpack_dir_info:
+                extraction_path, _, _, one_folder, _ = nzo.unpack_dir_info
+                if not one_folder:
+                    tmp_workdir_complete = workdir_complete = extraction_path
 
             # Give destination its final name
             if cfg.folder_rename() and tmp_workdir_complete and not one_folder:

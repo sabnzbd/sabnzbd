@@ -435,13 +435,13 @@ class TestHandOver:
         return path
 
     @staticmethod
-    def _process_job(job: Job, par_error: bool = False) -> list[bool]:
+    def _process_job(job: Job, par_error: bool = False, re_add: bool = False) -> list[bool]:
         """Post-process with a stubbed repair, returns if Direct Unpack still ran when that was called"""
         running = []
 
         def parring(_nzo) -> tuple[bool, bool]:
             running.append(job.unpacker.is_alive())
-            return par_error, False
+            return par_error, re_add
 
         nzo = job.nzo
         nzo.pp_active = nzo.repair = nzo.delete = True
@@ -474,6 +474,63 @@ class TestHandOver:
         assert os.listdir(complete_dir) == ["job"]
         assert os.listdir(os.path.join(complete_dir, "job")) == ["show.mkv"]
         assert read_file(os.path.join(complete_dir, "job", "show.mkv")) == self.PAYLOAD
+
+    def test_completed_job_keeps_a_set_that_was_not_recognised(self, job, complete_dir, monkeypatch):
+        """The files stay when the volumes got another name and the set is extracted again"""
+        monkeypatch.setattr(sabnzbd.cfg.folder_rename, "get", lambda: False)
+        job.nzo.unpack_dir_info = None
+        volumes = self._direct_unpack(job)
+        for index, volume in enumerate(volumes, start=1):
+            os.rename(volume, os.path.join(job.incoming, "renamed.part%02d.rar" % index))
+        self._process_job(job)
+
+        assert job.nzo.status == Status.COMPLETED
+        assert "show.mkv" in os.listdir(os.path.join(complete_dir, "job"))
+
+    @pytest.mark.parametrize("folder_rename, folder", [(True, "_FAILED_job"), (False, "job")])
+    def test_failed_job_keeps_what_was_unpacked(self, job, complete_dir, monkeypatch, folder_rename, folder):
+        monkeypatch.setattr(sabnzbd.cfg.folder_rename, "get", lambda: folder_rename)
+        job.nzo.unpack_dir_info = None
+        self._direct_unpack(job)
+        self._process_job(job, par_error=True)
+
+        assert job.nzo.status == Status.FAILED
+        assert os.listdir(complete_dir) == [folder]
+        assert read_file(os.path.join(complete_dir, folder, "show.mkv")) == self.PAYLOAD
+
+    def test_failed_job_keeps_every_file_in_a_shared_folder(self, make_job):
+        job = make_job(flat_unpack=True)
+        other = create_file(os.path.join(job.extraction_path, "other.mkv"))
+        self._direct_unpack(job, "first")
+        assert sorted(os.listdir(job.extraction_path)) == ["first.mkv", "other.mkv"]
+        self._process_job(job, par_error=True)
+
+        assert job.nzo.status == Status.FAILED
+        assert sorted(os.listdir(job.extraction_path)) == ["first.mkv", os.path.basename(other)]
+
+    def test_abort_after_it_ended_removes_the_output(self, job):
+        """A job deleted while it waits for post-processing"""
+        self._direct_unpack(job)
+        assert os.listdir(job.extraction_path) == ["show.mkv"]
+        job.unpacker.abort()
+        assert not os.path.exists(job.extraction_path)
+        assert job.nzo.unpack_dir_info is None
+        assert not job.unpacker.has_work
+
+    def test_deleted_job_that_went_back_for_more_par2_leaves_nothing(self, job, complete_dir):
+        job.nzo.unpack_dir_info = None
+        self._direct_unpack(job)
+        self._process_job(job, re_add=True)
+        assert os.listdir(complete_dir) == ["_UNPACK_job"]
+
+        job.unpacker.abort()
+        assert os.listdir(complete_dir) == []
+
+    def test_abort_after_the_take_over_removes_nothing(self, job):
+        self._direct_unpack(job)
+        job.unpacker.take_over()
+        job.unpacker.abort()
+        assert os.listdir(job.extraction_path) == ["show.mkv"]
 
     def test_repair_starts_after_direct_unpack_has_ended(self, job):
         """Repair can rename the volumes it is reading"""
