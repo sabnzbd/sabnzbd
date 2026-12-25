@@ -30,6 +30,7 @@ import rars
 
 import sabnzbd
 import sabnzbd.cfg as cfg
+from sabnzbd.encoding import unicode_nfc_normalize
 from sabnzbd.misc import int_conv, format_time_string
 from sabnzbd.filesystem import remove_all, remove_file, get_basename, get_filename
 from sabnzbd.nzb import NzbFile, NzbObject
@@ -66,9 +67,9 @@ class DirectUnpacker(threading.Thread):
         self.total_volumes: dict[str, int] = {}
         self.unpack_time: float = 0.0
         self.start_time: float = 0.0
-        self.volumes: list[str] = []
 
-        self.success_sets: dict[str, tuple[list[str], list[str]]] = {}
+        # The first volume of each set that was unpacked completely, with the files it gave
+        self.finished_sets: list[tuple[NzbFile, list[str]]] = []
         self.next_sets: list[str] = []
 
         # Files written to disk, by set and volume number
@@ -91,12 +92,11 @@ class DirectUnpacker(threading.Thread):
         self.cur_setname = None
         self.cur_volume = 0
         self.rarfile_nzf = None
-        self.volumes = []
 
     @property
     def has_work(self) -> bool:
         """Whether it is still unpacking or has unpacked a set"""
-        return bool((self.is_alive() and not self.killed) or self.success_sets)
+        return bool((self.is_alive() and not self.killed) or self.finished_sets)
 
     def check_requirements(self):
         if (
@@ -217,7 +217,6 @@ class DirectUnpacker(threading.Thread):
             if not self.rarfile_nzf:
                 return False
             first_volume = os.path.join(self.nzo.download_path, self.rarfile_nzf.filename)
-            self.volumes = [first_volume]
             self.cur_volume = 1
             cancellation = rars.CancellationToken()
             self.cancellation = cancellation
@@ -257,7 +256,7 @@ class DirectUnpacker(threading.Thread):
                 ACTIVE_UNPACKERS.remove(self)
             if self.killed:
                 return False
-            self.success_sets[setname] = (self.volumes, set_written)
+            self.finished_sets.append((self.rarfile_nzf, set_written))
 
         # Take note of the correct password
         if self.nzo.password and not self.nzo.correct_password:
@@ -288,7 +287,6 @@ class DirectUnpacker(threading.Thread):
                     logging.info("DirectUnpack has no volume %s for %s", self.cur_volume + 1, self.cur_setname)
                     return
                 path = os.path.join(self.nzo.download_path, nzf.filename)
-                self.volumes.append(path)
                 self.cur_volume += 1
             logging.info("DirectUnpacked volume %s for %s", self.cur_volume, self.cur_setname)
             yield path
@@ -309,6 +307,16 @@ class DirectUnpacker(threading.Thread):
         """
         with self.next_file_lock:
             self.next_file_lock.wait_for(lambda: self.have_next_volume() or self.killed or self.nzo.pp_active)
+
+    @synchronized(START_STOP_LOCK)
+    def take_finished_set(self, first_volume: str) -> Optional[list[str]]:
+        """Hand over the files unpacked from the set that starts with this volume, None if it did not finish"""
+        first_volume = unicode_nfc_normalize(get_filename(first_volume))
+        for index, (nzf, files) in enumerate(self.finished_sets):
+            if unicode_nfc_normalize(get_filename(nzf.filename)) == first_volume:
+                del self.finished_sets[index]
+                return files
+        return None
 
     def abort(self):
         """Abort running extraction, the worker deletes what it wrote"""
@@ -333,7 +341,7 @@ class DirectUnpacker(threading.Thread):
         """Delete what the aborted extraction wrote"""
         # No new sets
         self.next_sets = []
-        self.success_sets = {}
+        self.finished_sets = []
 
         # Remove files
         if self.nzo.unpack_dir_info:

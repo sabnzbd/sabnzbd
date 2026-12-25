@@ -22,13 +22,15 @@ tests.test_directunpacker - Direct Unpack through rars, fed volumes as they are 
 import os
 import random
 import types
+import unicodedata
 from typing import Optional
 from unittest import mock
 
 import pytest
 import rars
 
-from sabnzbd import directunpacker
+from sabnzbd import directunpacker, newsunpack
+from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import create_file, make_mock_nzo, wait_for
 
 
@@ -154,16 +156,12 @@ class TestDirectUnpacker:
         for volume in volumes:
             job.assemble(volume)
             # The extraction has to be waiting on the next volume, not on the whole set
-            wait_for(
-                lambda: job.unpacker.cur_volume >= volumes.index(volume) + 1 or "show" in job.unpacker.success_sets
-            )
+            wait_for(lambda: job.unpacker.cur_volume >= volumes.index(volume) + 1)
         job.finish()
 
         assert read_file(os.path.join(job.extraction_path, "dir", "show.mkv")) == self.PAYLOAD
         assert read_file(os.path.join(job.extraction_path, "show.nfo")) == b"nfo"
-        volume_paths, extracted = job.unpacker.success_sets["show"]
-        assert [os.path.basename(p) for p in volume_paths] == [os.path.basename(v) for v in volumes]
-        assert os.path.join(job.extraction_path, "dir", "show.mkv") in extracted
+        assert os.path.join(job.extraction_path, "dir", "show.mkv") in job.unpacker.take_finished_set(volumes[0])
 
     @pytest.mark.parametrize("fmt", ["rar29", "rar20"])
     def test_extracts_old_style_volume_names(self, job, fmt):
@@ -172,7 +170,6 @@ class TestDirectUnpacker:
         job.queue(volumes)
         for volume in volumes:
             job.assemble(volume)
-        wait_for(lambda: "show" in job.unpacker.success_sets)
         job.finish()
         assert read_file(os.path.join(job.extraction_path, "show.mkv")) == self.PAYLOAD
 
@@ -182,7 +179,6 @@ class TestDirectUnpacker:
         job.queue(first + second)
         for volume in first + second:
             job.assemble(volume)
-        wait_for(lambda: len(job.unpacker.success_sets) == 2)
         job.finish()
         assert read_file(os.path.join(job.extraction_path, "first.bin")) == self.PAYLOAD
         assert read_file(os.path.join(job.extraction_path, "second.bin")) == self.PAYLOAD[::-1]
@@ -196,7 +192,7 @@ class TestDirectUnpacker:
         job.queue(volumes)
         for volume in volumes:
             job.assemble(volume)
-        wait_for(lambda: len(job.unpacker.success_sets) == 2)
+        wait_for(lambda: len(job.unpacker.finished_sets) == 2)
 
         job.unpacker.abort()
         job.unpacker.join(timeout=10)
@@ -253,7 +249,7 @@ class TestDirectUnpacker:
         job.unpacker.join(timeout=10)
 
         assert not job.unpacker.is_alive()
-        assert not job.unpacker.success_sets
+        assert not job.unpacker.has_work
         assert not os.path.exists(job.extraction_path)
 
     def test_abort_before_it_started_leaves_the_extraction_folder(self, job):
@@ -283,7 +279,7 @@ class TestDirectUnpacker:
         job.unpacker.join(timeout=10)
 
         assert not job.unpacker.is_alive()
-        assert not job.unpacker.success_sets
+        assert not job.unpacker.has_work
         assert not os.path.exists(job.extraction_path)
 
     def test_wrong_password_aborts(self, job):
@@ -293,7 +289,7 @@ class TestDirectUnpacker:
         for volume in volumes:
             job.assemble(volume)
         job.unpacker.join(timeout=10)
-        assert not job.unpacker.success_sets
+        assert not job.unpacker.has_work
         assert not os.path.exists(job.extraction_path)
 
     def test_flat_unpack_moves_files_to_the_root(self, make_job):
@@ -302,10 +298,9 @@ class TestDirectUnpacker:
         job.queue(volumes)
         for volume in volumes:
             job.assemble(volume)
-        wait_for(lambda: "show" in job.unpacker.success_sets)
         job.finish()
         assert sorted(os.listdir(job.extraction_path)) == ["show.mkv"]
-        assert job.unpacker.success_sets["show"][1] == [os.path.join(job.extraction_path, "show.mkv")]
+        assert job.unpacker.take_finished_set(volumes[0]) == [os.path.join(job.extraction_path, "show.mkv")]
 
     def test_abort_flat_unpack_removes_the_first_volume_members(self, make_job):
         job = make_job(flat_unpack=True)
@@ -363,3 +358,67 @@ class TestDirectUnpacker:
 
         assert os.listdir(job.extraction_path) == ["show.mkv"]
         assert read_file(existing) == b"other job"
+
+
+class TestHandOver:
+    """Post-processing takes a finished set instead of extracting it again"""
+
+    PAYLOAD = random.Random(7).randbytes(100_000)
+
+    def _direct_unpack(self, job: Job, setname: str = "show") -> list[str]:
+        """Unpack a set completely, returns the volumes in the download folder"""
+        volumes = write_set(os.path.join(job.made, setname), setname, {"%s.mkv" % setname: self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes:
+            job.assemble(volume)
+        job.finish()
+        return [os.path.join(job.incoming, os.path.basename(volume)) for volume in volumes]
+
+    @staticmethod
+    def _rar_unpack(job: Job, volumes: list[str]) -> tuple[list[str], bool]:
+        """Returns the unpacked files and if a set was extracted for them"""
+        with mock.patch.object(newsunpack, "rar_extract", return_value=(0, ["extracted.mkv"], [])) as rar_extract:
+            fail, newfiles = newsunpack.rar_unpack(job.nzo, job.extraction_path, False, volumes)
+        assert not fail
+        return newfiles, rar_extract.called
+
+    def test_takes_a_finished_set_once(self, job):
+        volumes = self._direct_unpack(job)
+        assert self._rar_unpack(job, volumes) == ([os.path.join(job.extraction_path, "show.mkv")], False)
+        assert self._rar_unpack(job, volumes) == (["extracted.mkv"], True)
+
+    def test_removes_the_volumes_of_a_finished_set(self, job):
+        job.nzo.delete = True
+        self._rar_unpack(job, self._direct_unpack(job))
+        assert os.listdir(job.incoming) == []
+
+    def test_extracts_a_set_it_did_not_finish(self, job):
+        self._direct_unpack(job)
+        other = write_set(job.incoming, "other", {"other.mkv": self.PAYLOAD})
+        assert self._rar_unpack(job, other) == (["extracted.mkv"], True)
+
+    def test_takes_a_finished_set_listed_in_another_normalization(self, job):
+        """HFS+ lists the volumes in NFD"""
+        volumes = self._direct_unpack(job, "frènch_german_demö")
+        nfd_volumes = [unicodedata.normalize("NFD", volume) for volume in volumes]
+        assert nfd_volumes != volumes
+        _newfiles, extracted = self._rar_unpack(job, nfd_volumes)
+        assert not extracted
+
+    @pytest.mark.parametrize("par2_name", ["Foo.Bar/show.part%02d.rar", "Foo.Bar/foo.bar.part%02d.rar"])
+    def test_takes_a_finished_set_the_quick_check_renamed(self, job, par2_name):
+        self._direct_unpack(job)
+        par2pack = {}
+        for index, nzf in enumerate(job.nzo.finished_files, start=1):
+            nzf.filepath = os.path.join(job.incoming, nzf.filename)
+            nzf.crc32 = index
+            name = par2_name % index
+            par2pack[name] = FilePar2Info(name, b"", os.path.getsize(nzf.filepath), index)
+        job.nzo.par2packs = {"par2set": par2pack}
+
+        assert newsunpack.quick_check_set("par2set", job.nzo)
+
+        volumes = [os.path.join(job.incoming, os.path.normpath(name)) for name in par2pack]
+        assert all(os.path.exists(volume) for volume in volumes)
+        _newfiles, extracted = self._rar_unpack(job, volumes)
+        assert not extracted
