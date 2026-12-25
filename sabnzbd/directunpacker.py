@@ -128,13 +128,17 @@ class DirectUnpacker(threading.Thread):
         if not self.check_requirements():
             return
 
+        # Analyze updated filenames
+        nzf.setname, nzf.vol = analyze_rar_filename(nzf.filename)
+
+        # Not named as a volume of any set
+        if not nzf.setname:
+            return
+
         # Is this the first set?
         if not self.cur_setname:
             self.set_volumes_for_nzo()
             self.cur_setname = nzf.setname
-
-        # Analyze updated filenames
-        nzf.setname, nzf.vol = analyze_rar_filename(nzf.filename)
 
         # Are we doing this set?
         if self.cur_setname and self.cur_setname == nzf.setname:

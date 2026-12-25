@@ -187,6 +187,23 @@ class TestDirectUnpacker:
         assert read_file(os.path.join(job.extraction_path, "first.bin")) == self.PAYLOAD
         assert read_file(os.path.join(job.extraction_path, "second.bin")) == self.PAYLOAD[::-1]
 
+    def test_skips_a_rar_file_without_a_rar_name(self, job):
+        first = write_set(os.path.join(job.made, "a"), "first", {"first.bin": self.PAYLOAD})
+        unnamed = os.path.join(job.made, "0123456789abcdef")
+        os.replace(write_set(os.path.join(job.made, "b"), "unnamed", {"unnamed.bin": b"data"})[0], unnamed)
+        second = write_set(os.path.join(job.made, "c"), "second", {"second.bin": self.PAYLOAD[::-1]})
+        volumes = [*first, unnamed, *second]
+        job.queue(volumes)
+        for volume in volumes:
+            job.assemble(volume)
+        wait_for(lambda: len(job.unpacker.success_sets) == 2)
+
+        job.unpacker.abort()
+        job.unpacker.join(timeout=10)
+
+        assert not job.unpacker.is_alive()
+        assert not os.path.exists(job.extraction_path)
+
     def test_abort_while_waiting_for_a_volume_removes_the_output(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
         job.queue(volumes)
