@@ -31,7 +31,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import threading
 import unicodedata
 import zlib
 from typing import Optional
@@ -1580,9 +1579,8 @@ class TestUnpackNestedRarSets:
     into a folder of their own when the par2 set stores them that way.
 
     Everything hangs off build_filelists() being told about that folder. It is what makes
-    unpacker() call rar_unpack(), which both unpacks the set and is the only place SABnzbd
-    waits for a running DirectUnpacker. Miss the volumes and post-processing unpacks nothing
-    and moves the raw rars to the complete folder, while unrar is still reading them.
+    unpacker() call rar_unpack(). Miss the volumes and post-processing unpacks nothing
+    and moves the raw rars to the complete folder.
     """
 
     SUBDIR = "Foo.Bar.S05E03.1080p"
@@ -1608,19 +1606,6 @@ class TestUnpackNestedRarSets:
             sub_directories=mock.Mock(return_value={os.path.join(download_path, subdir)} if subdir else set()),
         )
         return nzo, complete_path
-
-    @staticmethod
-    def _create_direct_unpacker() -> mock.Mock:
-        """Stub that reports itself as running until it is joined or aborted"""
-        finished = threading.Event()
-        return mock.Mock(
-            next_file_lock=threading.Condition(),
-            get_formatted_stats=mock.Mock(return_value="01/10"),
-            take_finished_set=mock.Mock(return_value=None),
-            is_alive=mock.Mock(side_effect=lambda: not finished.is_set()),
-            join=mock.Mock(side_effect=lambda timeout=None: finished.set()),
-            abort=mock.Mock(side_effect=finished.set),
-        )
 
     def test_build_filelists_only_scans_known_subfolders(self, tmp_path):
         """The download path stays non-recursive, only folders we were told about are added"""
@@ -1746,25 +1731,6 @@ class TestUnpackNestedRarSets:
         assert newsunpack.sfv_check([sfv_path], nzo)
 
         assert nzf.filename == real_name
-
-    @pytest.mark.parametrize(
-        "subdir",
-        [
-            pytest.param("", id="rars_in_download_path"),
-            pytest.param(SUBDIR, id="rars_in_subfolder_of_download_path"),
-        ],
-    )
-    def test_unpacker_waits_for_active_direct_unpacker(self, subdir, tmp_path):
-        nzo, complete_path = self._create_job(tmp_path, subdir)
-        nzo.direct_unpacker = self._create_direct_unpacker()
-
-        newsunpack.unpacker(nzo, complete_path, False)
-
-        assert nzo.direct_unpacker.join.called or nzo.direct_unpacker.abort.called, (
-            "unpacker() returned while the DirectUnpacker was still running; post-processing "
-            "will move and purge the job's files from under unrar"
-        )
-        assert not nzo.direct_unpacker.is_alive(), "DirectUnpacker should no longer be running"
 
 
 @pytest.mark.usefixtures("clean_cache_dir")

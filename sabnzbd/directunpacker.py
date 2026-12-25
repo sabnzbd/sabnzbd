@@ -81,12 +81,6 @@ class DirectUnpacker(threading.Thread):
 
         nzo.direct_unpacker = self
 
-    def stop(self):
-        pass
-
-    def save(self):
-        pass
-
     def reset_active(self):
         self.cancellation = None
         self.cur_setname = None
@@ -307,6 +301,33 @@ class DirectUnpacker(threading.Thread):
         """
         with self.next_file_lock:
             self.next_file_lock.wait_for(lambda: self.have_next_volume() or self.killed or self.nzo.pp_active)
+
+    def wait(self):
+        """Wait until it is finished, aborting it if it seems stuck.
+        It reads the volumes straight from the download folder, so it has to be done before
+        post-processing starts renaming, moving or removing any of the job's files.
+        """
+        wait_count = 0
+        last_stats = self.get_formatted_stats()
+        while self.is_alive():
+            logging.debug("DirectUnpacker still alive for %s: %s", self.nzo.final_name, last_stats)
+
+            # Bump the file-lock in case it's stuck
+            with self.next_file_lock:
+                self.next_file_lock.notify()
+
+            # Returns as soon as it is done
+            self.join(timeout=2)
+
+            # Did something change? Might be stuck
+            if last_stats == self.get_formatted_stats():
+                wait_count += 1
+                if wait_count > 60:
+                    # We abort after 2 minutes of no changes
+                    self.abort()
+            else:
+                wait_count = 0
+            last_stats = self.get_formatted_stats()
 
     @synchronized(START_STOP_LOCK)
     def take_finished_set(self, volumes: list[str]) -> Optional[list[str]]:
