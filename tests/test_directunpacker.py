@@ -29,7 +29,7 @@ import pytest
 import rars
 
 from sabnzbd import directunpacker
-from tests.testhelper import make_mock_nzo, wait_for
+from tests.testhelper import create_file, make_mock_nzo, wait_for
 
 
 def write_set(
@@ -83,6 +83,7 @@ class Job:
                     "direct_unpack_tested.return_value": True,
                     "direct_unpack_threads.return_value": 3,
                     "flat_unpack.return_value": flat_unpack,
+                    "overwrite_files.return_value": False,
                 }
             ),
         )
@@ -315,3 +316,37 @@ class TestDirectUnpacker:
 
         assert not job.unpacker.is_alive()
         assert sorted(os.listdir(job.extraction_path)) == ["other.txt"]
+
+    @pytest.mark.parametrize("overwrite", [False, True])
+    def test_follows_the_overwrite_setting_in_a_shared_folder(self, make_job, overwrite):
+        job = make_job(flat_unpack=True)
+        directunpacker.cfg.overwrite_files.return_value = overwrite
+        existing = create_file(os.path.join(job.extraction_path, "show.mkv"), b"other job")
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes:
+            job.assemble(volume)
+        job.finish()
+
+        if overwrite:
+            assert os.listdir(job.extraction_path) == ["show.mkv"]
+            assert read_file(existing) == self.PAYLOAD
+        else:
+            assert sorted(os.listdir(job.extraction_path)) == ["show(1).mkv", "show.mkv"]
+            assert read_file(existing) == b"other job"
+            assert read_file(os.path.join(job.extraction_path, "show(1).mkv")) == self.PAYLOAD
+
+    def test_abort_leaves_an_existing_file_in_a_shared_folder(self, make_job):
+        job = make_job(flat_unpack=True)
+        existing = create_file(os.path.join(job.extraction_path, "show.mkv"), b"other job")
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        wait_for(lambda: job.unpacker.cur_volume == 3)
+
+        job.unpacker.abort()
+        job.unpacker.join(timeout=10)
+
+        assert os.listdir(job.extraction_path) == ["show.mkv"]
+        assert read_file(existing) == b"other job"

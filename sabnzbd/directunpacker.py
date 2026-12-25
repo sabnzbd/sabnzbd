@@ -236,7 +236,7 @@ class DirectUnpacker(threading.Thread):
                 set_written = rarfile.extractall(
                     extraction_path,
                     password=password,
-                    overwrite=True,
+                    overwrite=bool(cfg.overwrite_files()) or "rename",
                     cancellation=cancellation,
                     volumes=self.next_volumes(),
                     restore_times=not cfg.ignore_unrar_dates(),
