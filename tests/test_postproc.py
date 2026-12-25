@@ -396,6 +396,11 @@ class TestPostProc:
         assert not os.path.exists(outside)
 
     @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
+    def test_prepare_extraction_path_once_per_job(self):
+        nzo = make_mock_nzo(final_name="once_per_job")
+        assert postproc.prepare_extraction_path(nzo) is postproc.prepare_extraction_path(nzo)
+
+    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
     def test_prepare_extraction_path_absolute_sort_string(self):
         """An absolute sort string is a choice of the user"""
         nzo = self._sorted_nzo(os.path.join(SAB_CACHE_DIR, "sorted", "%t"))

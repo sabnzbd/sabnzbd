@@ -60,7 +60,6 @@ class DirectUnpacker(threading.Thread):
         self.killed: bool = False
         self.next_file_lock = threading.Condition(threading.RLock())
 
-        self.unpack_dir_info = None
         self.rarfile_nzf: Optional[NzbFile] = None
         self.cur_setname: Optional[str] = None
         self.cur_volume: int = 0
@@ -209,16 +208,14 @@ class DirectUnpacker(threading.Thread):
         with START_STOP_LOCK:
             if self.killed:
                 return False
-            if not self.unpack_dir_info:
-                try:
-                    self.unpack_dir_info = prepare_extraction_path(self.nzo)
-                except Exception:
-                    self.abort()
-                    return False
+            try:
+                extraction_path, _, _, one_folder, _ = prepare_extraction_path(self.nzo)
+            except Exception:
+                self.abort()
+                return False
             self.rarfile_nzf = self.have_next_volume()
             if not self.rarfile_nzf:
                 return False
-            extraction_path, _, _, one_folder, _ = self.unpack_dir_info
             first_volume = os.path.join(self.nzo.download_path, self.rarfile_nzf.filename)
             self.volumes = [first_volume]
             self.cur_volume = 1
@@ -323,7 +320,6 @@ class DirectUnpacker(threading.Thread):
             if self.cancellation:
                 self.cancellation.cancel()
             if not self.is_alive():
-                self.clean_up([])
                 return
 
         # Wake up the thread
@@ -340,8 +336,8 @@ class DirectUnpacker(threading.Thread):
         self.success_sets = {}
 
         # Remove files
-        if self.unpack_dir_info:
-            extraction_path, _, _, one_folder, _ = self.unpack_dir_info
+        if self.nzo.unpack_dir_info:
+            extraction_path, _, _, one_folder, _ = self.nzo.unpack_dir_info
             # In case of flat-unpack we need to remove the files manually
             if one_folder:
                 for path in written:
@@ -357,7 +353,7 @@ class DirectUnpacker(threading.Thread):
                 except OSError:
                     logging.info("Failed to remove %s after aborting", extraction_path, exc_info=True)
             # Remove dir-info
-            self.unpack_dir_info = None
+            self.nzo.unpack_dir_info = None
 
         # Reset settings
         self.reset_active()
