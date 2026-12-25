@@ -35,6 +35,7 @@ from sabnzbd import postproc
 from sabnzbd.constants import Status
 from sabnzbd.config import ConfigCat, ConfigSorter
 from sabnzbd.deobfuscate_filenames import deobfuscate
+from sabnzbd.directunpacker import DirectUnpacker
 from sabnzbd.filesystem import clip_path, globber_full
 from sabnzbd.misc import sort_to_opts
 from sabnzbd.nzb import NzbObject
@@ -404,6 +405,33 @@ class TestPostProc:
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
+class TestQueueChoice:
+    @staticmethod
+    def _process(nzo) -> postproc.PostProcessor:
+        with (
+            mock.patch.object(postproc.PostProcessor, "load"),
+            mock.patch.object(postproc.PostProcessor, "save"),
+            mock.patch("sabnzbd.postproc.history_updated"),
+        ):
+            post_processor = postproc.PostProcessor()
+            post_processor.process(nzo)
+        return post_processor
+
+    def test_direct_unpack_that_never_started_is_not_fast_tracked(self):
+        """Every job with a RAR file gets a DirectUnpacker, also when Direct Unpack is disabled"""
+        nzo = make_mock_nzo(finished_files=[])
+        DirectUnpacker(nzo)
+        post_processor = self._process(nzo)
+        assert post_processor.fast_queue.empty()
+        assert post_processor.slow_queue.get_nowait() is nzo
+
+    def test_direct_unpack_with_work_is_fast_tracked(self):
+        nzo = make_mock_nzo(direct_unpacker=mock.Mock(has_work=True))
+        post_processor = self._process(nzo)
+        assert post_processor.fast_queue.get_nowait() is nzo
+        assert post_processor.slow_queue.empty()
+
+
 class TestGetLastLine:
     @pytest.mark.parametrize(
         "txt, expected",

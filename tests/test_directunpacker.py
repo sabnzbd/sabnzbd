@@ -204,6 +204,29 @@ class TestDirectUnpacker:
         assert not job.unpacker.is_alive()
         assert not os.path.exists(job.extraction_path)
 
+    def test_has_work_while_running_and_once_a_set_is_unpacked(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        assert not job.unpacker.has_work
+
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        assert job.unpacker.has_work
+
+        for volume in volumes[3:]:
+            job.assemble(volume)
+        job.finish()
+        assert job.unpacker.has_work
+
+    def test_has_no_work_after_an_abort(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        job.unpacker.abort()
+        job.unpacker.join(timeout=10)
+        assert not job.unpacker.has_work
+
     def test_abort_while_waiting_for_a_volume_removes_the_output(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
         job.queue(volumes)

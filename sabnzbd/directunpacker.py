@@ -87,6 +87,11 @@ class DirectUnpacker(threading.Thread):
         self.rarfile_nzf = None
         self.volumes = []
 
+    @property
+    def has_work(self) -> bool:
+        """Whether it is still unpacking or has unpacked a set"""
+        return bool((self.is_alive() and not self.killed) or self.success_sets)
+
     def check_requirements(self):
         if (
             not cfg.direct_unpack()
