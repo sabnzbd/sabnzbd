@@ -856,3 +856,40 @@ class TestNzbQueue:
         queue.add(make_dummy_nzo("a"), save=False, quiet=True)
 
         queue.update_sort_order()
+
+    @staticmethod
+    def _queue_job(q: NzbQueue, name: str, files: int, articles: int) -> NzbObject:
+        """Queued job that can write its files"""
+        nzo = make_dummy_nzo(name, files=files, articles=articles)
+        nzo.download_path = os.path.dirname(nzo.admin_path)
+        nzo.files_table = {nzf.nzf_id: nzf for nzf in nzo.files}
+        for index, nzf in enumerate(nzo.files):
+            nzf.filename = f"file{index}.bin"
+        q.add(nzo)
+        return nzo
+
+    @staticmethod
+    def _restore(nzo: NzbObject) -> NzbObject:
+        """The job as it was last saved, as after an unclean stop"""
+        q = NzbQueue()
+        q.read_queue(0)
+        restored = q.get_nzo(nzo.nzo_id)
+        assert restored and restored is not nzo
+        return restored
+
+    def test_restore_requests_articles_that_were_in_flight(self):
+        server = sabnzbd.Downloader.servers[0]
+        q = NzbQueue()
+        nzo = self._queue_job(q, "in-flight", files=1, articles=3)
+        nzf = nzo.files[0]
+        nzf.finish_import()
+        # The second time there is nothing left to request, so the server is not asked again
+        nzf.get_articles(server, [server], 10)
+        nzf.get_articles(server, [server], 10)
+        assert nzf.server_in_try_list(server)
+        q.save()
+
+        restored = self._restore(nzo)
+        server.article_queue.clear()
+        restored.get_articles(server, [server], 10)
+        assert list(server.article_queue) == restored.files[0].decodetable
