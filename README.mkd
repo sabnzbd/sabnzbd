@@ -1,4 +1,4 @@
-Release Notes - SABnzbd 5.2.1 Release Candidate 1
+Release Notes - SABnzbd 5.2.1 Release Candidate 2
 =========================================================
 
 This release of SABnzbd contains several major improvements to the
@@ -9,9 +9,15 @@ restrictions and the removal of some functionality for security reasons.
 ## Features and bug fixes in 5.2.1
 
 * Nested and obfuscated 7zip archives were not unpacked.
+* 7zip archives that only differed in extension could be deleted without being unpacked.
+* Deleting a `.par2` file from the queue could prevent a job from finishing.
+* Deleting files from a job could block Direct Unpack.
 * Sort RSS feeds by enabled status.
+* Firefox could show outdated values after reloading a Config page.
 * Resolve DNS rebinding vulnerability (GHSA-xjqv-pjjv-q6xg).
 * Windows: Some API-requests from external tools were dropped.
+* Windows: Unable to start if a configured folder was on an unreadable drive.
+* Windows/macOS: Updated Python to 3.15.3.
 
 ## New features in 5.2.0
 
