@@ -309,6 +309,43 @@ class TestAssembler:
             assert f.read() == b"hello" + bytes(5) + b"12345"
         assert self.nzf.direct_written
 
+    def test_append_after_a_damaged_article_with_a_wrong_offset(self, assembler):
+        """The header of a damaged article cannot move the articles after it"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"wrong")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"12345")),
+            ],
+        )
+        damaged = self.nzf.decodetable[1]
+        damaged.failed, damaged.crc32 = True, None
+        self.nzo.saved_articles.add(damaged)
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello" + bytes(5) + b"12345"
+        assert self.nzf.direct_written
+
+    def test_append_fills_the_gap_of_a_retried_file(self, assembler):
+        """The articles a retry found on disk have no offset or size"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello"), decoded=False),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"12345"), decoded=False),
+            ],
+        )
+        with open(self.nzf.filepath, "wb") as f:
+            f.write(b"hello" + bytes(5) + b"12345")
+        for article in (self.nzf.decodetable[0], self.nzf.decodetable[2]):
+            article.on_disk = True
+            article.data_begin = article.data_size = article.decoded_size = article.crc32 = None
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"helloworld12345"
+
     def test_an_article_whose_data_was_lost_fails(self, assembler):
         """A decoded article that has no data left cannot vouch for the file in the quick check"""
         self._make_request(
