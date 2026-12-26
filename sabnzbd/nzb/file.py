@@ -162,7 +162,8 @@ class NzbFile(TryList):
             # Unknown which articles are lost, so a retry fetches the whole file
             return [False] * len(self.decodetable)
         if self.import_finished and any(not article.on_disk for article in self.decodetable):
-            return [bool(article.on_disk) for article in self.decodetable]
+            # Without offsets the missing articles left no gaps to fill
+            return [bool(article.on_disk and self.direct_written) for article in self.decodetable]
         return None
 
     def finish_import(self):
@@ -198,6 +199,7 @@ class NzbFile(TryList):
                 self.bytes_left -= article.bytes
             else:
                 article.failed = True
+                article.on_disk = False
         # Only on fully loaded files we can know if it's really done
         if self.import_finished and not self.articles:
             # Popping never shrinks a dict, clear it to release its table
@@ -270,6 +272,16 @@ class NzbFile(TryList):
             # Leaves quick-check nothing to pass on, and par2 reads the file in full
             for article in self.decodetable:
                 article.crc32 = None
+        # Articles written over each other, so par2 reads the file in full
+        end = 0
+        for begin, size in sorted(
+            (x.data_begin, x.data_size) for x in self.decodetable if x.data_size and x.data_begin is not None
+        ):
+            if begin < end:
+                self.direct_written = False
+                self.crc32 = None
+                return
+            end = begin + size
         for article in self.decodetable:
             if article.crc32 is None or article.decoded_size is None:
                 self.crc32 = None

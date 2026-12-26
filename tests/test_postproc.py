@@ -32,10 +32,10 @@ import rars
 import sabnzbd
 import sabnzbd.config
 from sabnzbd import postproc
-from sabnzbd.constants import Status
+from sabnzbd.constants import ONDISK_FILE, ONDISK_VERSION, VERIFIED_FILE, Status
 from sabnzbd.config import ConfigCat, ConfigSorter
 from sabnzbd.deobfuscate_filenames import deobfuscate
-from sabnzbd.filesystem import clip_path, globber_full
+from sabnzbd.filesystem import clip_path, globber_full, load_data, save_data
 from sabnzbd.misc import sort_to_opts
 from sabnzbd.nzb import NzbObject
 from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, create_file, make_mock_nzo
@@ -819,6 +819,19 @@ class TestNzbOnlyDownload:
 
         # Verify process_single_nzb was NOT called
         mock_process_single_nzb.assert_not_called()
+
+
+class TestParring:
+    @pytest.mark.parametrize("direct_write", [True, False])
+    def test_saves_the_articles_on_disk_for_a_retry(self, tmp_path, direct_write):
+        sabnzbd.cfg.direct_write.set(direct_write)
+        save_data({"done": True, "failed": False}, VERIFIED_FILE, str(tmp_path))
+        nzo = mock.Mock(admin_path=str(tmp_path), download_path=str(tmp_path), finished_files=[], extrapars={})
+        nzo.sub_directories.return_value = []
+        nzo.on_disk.return_value = {"file.bin": [True, False]}
+        with mock.patch("sabnzbd.postproc.rar_renamer"):
+            assert postproc.parring(nzo) == (False, False)
+        assert load_data(ONDISK_FILE, str(tmp_path)) == (ONDISK_VERSION, {"file.bin": [True, False]})
 
 
 class TestProcessJobMissingArticles:

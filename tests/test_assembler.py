@@ -23,6 +23,7 @@ import errno
 import os
 import threading
 import weakref
+from io import BytesIO
 from types import SimpleNamespace
 from typing import NamedTuple, Optional
 from unittest import mock
@@ -33,6 +34,8 @@ import rars
 import sabctools
 
 import sabnzbd
+import sabnzbd.decoder as decoder
+from sabnzbd.articlecache import ArticleCache
 from sabnzbd.assembler import Assembler, check_encrypted_and_unwanted_files
 from sabnzbd.constants import (
     ASSEMBLER_DELAY_FILL,
@@ -305,6 +308,43 @@ class TestAssembler:
         with open(self.nzf.filepath, "rb") as f:
             assert f.read() == b"hello" + bytes(5) + b"12345"
         assert self.nzf.direct_written
+
+    def test_append_after_a_damaged_article_with_a_wrong_offset(self, assembler):
+        """The header of a damaged article cannot move the articles after it"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"wrong")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"12345")),
+            ],
+        )
+        damaged = self.nzf.decodetable[1]
+        damaged.failed, damaged.crc32 = True, None
+        self.nzo.saved_articles.add(damaged)
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"hello" + bytes(5) + b"12345"
+        assert self.nzf.direct_written
+
+    def test_append_fills_the_gap_of_a_retried_file(self, assembler):
+        """The articles a retry found on disk have no offset or size"""
+        self._make_request(
+            self.nzf,
+            [
+                self._make_article(self.nzf, offset=0, data=bytearray(b"hello"), decoded=False),
+                self._make_article(self.nzf, offset=5, data=bytearray(b"world")),
+                self._make_article(self.nzf, offset=10, data=bytearray(b"12345"), decoded=False),
+            ],
+        )
+        with open(self.nzf.filepath, "wb") as f:
+            f.write(b"hello" + bytes(5) + b"12345")
+        for article in (self.nzf.decodetable[0], self.nzf.decodetable[2]):
+            article.on_disk = True
+            article.data_begin = article.data_size = article.decoded_size = article.crc32 = None
+        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
+        with open(self.nzf.filepath, "rb") as f:
+            assert f.read() == b"helloworld12345"
 
     def test_an_article_whose_data_was_lost_fails(self, assembler):
         """A decoded article that has no data left cannot vouch for the file in the quick check"""
@@ -648,6 +688,109 @@ class TestAssembler:
         self.nzf.decodetable[1].crc32 = None
         self.nzf.finalize_crc32()
         assert self.nzf.crc32 is None
+
+
+class TestDamagedArticle:
+    """An article that failed its CRC check on every server still has data par2 can use"""
+
+    SIZE = 10
+
+    @pytest.fixture
+    def download(self, monkeypatch, tmp_path):
+        """Decode a file of 3 articles of which the second is damaged, and assemble it"""
+        monkeypatch.setattr(NzbObject, "admin_path", str(tmp_path / "admin"))
+        os.mkdir(tmp_path / "admin")
+        monkeypatch.setattr(sabnzbd, "Downloader", mock.Mock(paused=False), raising=False)
+        monkeypatch.setattr(sabnzbd, "ArticleCache", ArticleCache(), raising=False)
+        monkeypatch.setattr(sabnzbd, "Assembler", Assembler(), raising=False)
+        monkeypatch.setattr(sabnzbd, "NzbQueue", mock.Mock(), raising=False)
+        monkeypatch.setattr(decoder, "search_new_server", mock.Mock(return_value=False))
+
+        def run(cache_limit: int, direct_write: bool = True, stream: bool = False) -> tuple[NzbFile, bytes]:
+            sabnzbd.ArticleCache.new_limit(cache_limit)
+            sabnzbd.ArticleCache.change_direct_write(direct_write)
+            sabnzbd.Assembler.direct_write = direct_write
+
+            nzo = NzbObject("test.nzb")
+            nzo.download_path = str(tmp_path)
+            nzf = NzbFile(nzo.avg_date, "test.bin", [[str(i), self.SIZE] for i in range(3)], 3 * self.SIZE, nzo)
+            nzf.finish_import()
+            nzf.filename_checked = True
+            nzf.filepath = str(tmp_path / "test.bin")
+            nzo.add_nzf(nzf)
+
+            def register(article: Article, success: bool):
+                file_done, _ = nzo.remove_article(article, success)
+                sabnzbd.Assembler.process(nzo, nzf, file_done, article=article)
+
+            sabnzbd.NzbQueue.register_article = register
+
+            expected = b""
+            for index, article in enumerate(nzf.decodetable):
+                payload = bytes([index + 1]) * self.SIZE
+                encoded, crc = sabctools.yenc_encode(payload)
+                if index == 1:
+                    encoded = encoded.replace(b"\x2c", b"\x2d", 1)
+                    payload = b"\x03" + payload[1:]
+                expected += payload
+                raw_data = (
+                    f"222 0 <foo@bar>\r\n=ybegin part={index + 1} line=128 size={3 * self.SIZE} name=test.bin\r\n"
+                    f"=ypart begin={index * self.SIZE + 1} end={(index + 1) * self.SIZE}\r\n".encode()
+                    + encoded
+                    + f"\r\n=yend size={self.SIZE} part={index + 1} pcrc32={crc:08x}\r\n.\r\n".encode()
+                )
+                article.tries = 1
+                writer = None
+                if stream and index:
+                    writer = sabnzbd.Assembler.get_writer(nzf, stream=True)
+                dec = sabctools.Decoder(len(raw_data))
+                dec.expect(None, writer)
+                BytesIO(raw_data).readinto(dec)
+                dec.process(len(raw_data))
+                decoder.decode(article, next(dec))
+
+            sabnzbd.Assembler.stop()
+            sabnzbd.Assembler.run()
+            return nzf, expected
+
+        return run
+
+    @pytest.mark.parametrize(
+        "route",
+        [
+            {"cache_limit": MEBI},
+            {"cache_limit": 0},
+            {"cache_limit": MEBI, "stream": True},
+            {"cache_limit": MEBI, "direct_write": False},
+            {"cache_limit": 0, "direct_write": False},
+        ],
+        ids=["cached", "no_cache", "streamed", "append_cached", "append_no_cache"],
+    )
+    def test_written_but_downloaded_again_on_a_retry(self, download, route):
+        nzf, expected = download(**route)
+        with open(nzf.filepath, "rb") as f:
+            assert f.read() == expected
+        assert nzf.direct_written
+
+        damaged = nzf.decodetable[1]
+        assert damaged.failed
+        assert damaged.crc32 is None
+        assert nzf.on_disk() == [True, False, True]
+
+        assert sabnzbd.ArticleCache.cache_info().article_sum == 0
+        assert sabnzbd.ArticleCache.cache_info().cache_size == 0
+        assert not nzf.nzo.saved_articles
+
+    def test_without_a_position_is_not_kept(self, download, monkeypatch):
+        """A uu article does not say where its data belongs"""
+        monkeypatch.setattr(decoder, "decode_uu", mock.Mock(side_effect=decoder.BadData(bytearray(b"damaged"))))
+        nzf, _ = download(cache_limit=MEBI)
+        article = Article("uu", self.SIZE, nzf)
+        sabnzbd.NzbQueue.register_article = mock.Mock()
+        decoder.decode(article, mock.Mock(format=sabctools.EncodingFormat.UU))
+        sabnzbd.NzbQueue.register_article.assert_called_once_with(article, False)
+        assert sabnzbd.ArticleCache.cache_info().article_sum == 0
+        assert not article.decoded
 
 
 class TestDiskspaceCheck:

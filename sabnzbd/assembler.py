@@ -511,8 +511,8 @@ class Assembler(Thread):
                 if allow_non_contiguous and not article.tries and not downloader.paused:
                     break
 
-                # Skip already written articles
-                if article.on_disk or article.failed:
+                # Skip already written articles, and failed ones without data
+                if article.on_disk or (article.failed and article not in nzo.saved_articles):
                     if writer is not None and article.on_disk and article.decoded_size is not None:
                         # Move the append offset forward past this article, unless it was never written
                         offset += article.decoded_size
@@ -564,8 +564,8 @@ class Assembler(Thread):
                     if direct_write and skipped and not file_done:
                         # If we have already skipped an article then need to abort, unless this is the final assemble
                         break
-                    # Still only forward, but past any missing article to where this one belongs
-                    if article.data_size and article.data_begin is not None and article.data_begin >= offset:
+                    # Only an article without a position goes after the previous one
+                    if article.data_size and article.data_begin is not None:
                         offset = article.data_begin
                     offset += Assembler.write(writer, idx, nzf, article, data, offset)
 
@@ -661,9 +661,10 @@ class Assembler(Thread):
         if pos != article.data_begin:
             # Packed at a running offset rather than at article.data_begin
             nzf.direct_written = False
-        article.on_disk = True
         sabnzbd.Assembler.remove_ready_bytes(article)
         with nzf.lock:
+            # A damaged article is downloaded again on a retry
+            article.on_disk = not article.failed
             # assembler_next_index is the lowest index that has not yet been written sequentially from the start of the file.
             # If this was the next required index to remain sequential, it can be incremented which allows the assembler to
             # resume without rechecking articles that are already known to be on disk.
