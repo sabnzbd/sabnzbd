@@ -1287,10 +1287,19 @@ def save_data(data: Any, _id: str, path: str, do_pickle: bool = True, silent: bo
     # We try 3 times, to avoid any dict or access problems
     for t in range(3):
         try:
-            with open(path, "wb") as data_file:
-                if do_pickle:
-                    pickle.dump(data, data_file, protocol=pickle.HIGHEST_PROTOCOL)
-                else:
+            if do_pickle:
+                # Preserve the last complete snapshot if serialization fails.
+                folder = os.path.dirname(path) or "."
+                snapshot = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+                try:
+                    with snapshot as data_file:
+                        pickle.dump(data, data_file, protocol=pickle.HIGHEST_PROTOCOL)
+                    os.replace(snapshot.name, path)
+                except BaseException:
+                    os.unlink(snapshot.name)
+                    raise
+            else:
+                with open(path, "wb") as data_file:
                     data_file.write(data)
             break
         except Exception:

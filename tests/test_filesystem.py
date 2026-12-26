@@ -1714,6 +1714,41 @@ class TestRenamer:
         assert not os.path.exists(escaped)
 
 
+class TestSaveData:
+    @pytest.mark.parametrize("failure", ["serialize", "replace"])
+    def test_failed_save_preserves_previous_snapshot(self, tmp_path, monkeypatch, failure):
+        target = tmp_path / "queue.sab"
+        previous = pickle.dumps(["previous"])
+        target.write_bytes(previous)
+
+        def partial_write(data, output, protocol):
+            output.write(b"partial")
+            raise pickle.PicklingError
+
+        def fail(*args):
+            raise OSError(errno.ENOSPC, "disk full")
+
+        if failure == "serialize":
+            monkeypatch.setattr(pickle, "dump", partial_write)
+        else:
+            monkeypatch.setattr(os, "replace", fail)
+        filesystem.save_data(["new"], target.name, str(tmp_path), silent=True)
+        assert target.read_bytes() == previous
+        assert list(tmp_path.iterdir()) == [target]
+
+    def test_replace_snapshot(self, tmp_path):
+        for value in (["first"], ["second"]):
+            filesystem.save_data(value, "queue.sab", str(tmp_path))
+            assert filesystem.load_data("queue.sab", str(tmp_path), remove=False) == value
+        assert list(tmp_path.iterdir()) == [tmp_path / "queue.sab"]
+
+    def test_raw_articles_do_not_sync(self, tmp_path):
+        with mock.patch.object(os, "fsync") as sync:
+            filesystem.save_data(b"article", "part", str(tmp_path), do_pickle=False)
+            sync.assert_not_called()
+        assert (tmp_path / "part").read_bytes() == b"article"
+
+
 class TestRestrictedUnpickler:
     def test_round_trip(self, tmp_path):
         data = {"a": 1, "s": {1, 2}, "when": datetime.datetime(2024, 1, 1), "t": time.gmtime(0), "st": os.stat(".")}
