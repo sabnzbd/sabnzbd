@@ -456,15 +456,29 @@ def create_real_path(
         return False, path, None
 
 
-def same_directory(a: str, b: str) -> int:
+def resolve_path(path: str, allow_unreadable: bool = False) -> str:
+    """Resolve links in path. On Windows this raises on some device errors, like an
+    empty card reader (WinError 1117), unless allow_unreadable is set.
+    Only set it for non-critical checks: the fallback does not see links or 8.3 aliases
+    """
+    try:
+        path = os.path.realpath(path)
+    except OSError:
+        if not allow_unreadable:
+            raise
+        path = os.path.abspath(path)
+    # realpath() only keeps the \\?\ prefix if it was there to begin with
+    return clip_path(path)
+
+
+def same_directory(a: str, b: str, allow_unreadable: bool = False) -> int:
     """Return 0 if A and B have nothing in common
     return 1 if A and B are actually the same path
     return 2 if B is a sub-folder of A
     Both sides are resolved, so a link cannot hide that they overlap.
     """
-    # realpath() only keeps the \\?\ prefix if it was there to begin with, so clip both
-    a = clip_path(os.path.realpath(a))
-    b = clip_path(os.path.realpath(b))
+    a = resolve_path(a, allow_unreadable)
+    b = resolve_path(b, allow_unreadable)
 
     if sabnzbd.WINDOWS or sabnzbd.MACOS:
         a = a.lower()
@@ -519,7 +533,7 @@ def points_outside(root: str, path: str) -> bool:
     return same_directory(root, os.path.dirname(os.path.realpath(path))) == 0
 
 
-def points_into_program_dir(path: str, without_job_folder: bool = False) -> bool:
+def points_into_program_dir(path: str, without_job_folder: bool = False, allow_unreadable: bool = False) -> bool:
     """Return True if path resolves to inside the program folder, which holds code and templates.
     Only the default download folders are allowed there, as that is where they end up when
     the INI is stored in the program folder. For example in daemon-mode or portable mode.
@@ -528,12 +542,11 @@ def points_into_program_dir(path: str, without_job_folder: bool = False) -> bool
     """
     if not sabnzbd.DIR_PROG:
         return False
-    # Clip both, comparing a \\?\ prefixed path to a plain one fails
-    prog_dir = clip_path(os.path.realpath(sabnzbd.DIR_PROG))
-    path = clip_path(os.path.realpath(path))
-    if without_job_folder and same_directory(path, prog_dir):
+    prog_dir = resolve_path(sabnzbd.DIR_PROG, allow_unreadable)
+    path = resolve_path(path, allow_unreadable)
+    if without_job_folder and same_directory(path, prog_dir, allow_unreadable):
         return True
-    if not same_directory(prog_dir, path):
+    if not same_directory(prog_dir, path, allow_unreadable):
         return False
     for allowed_dir in (DEF_DOWNLOAD_DIR, DEF_COMPLETE_DIR):
         # Plain string compare, so a resolved path only matches if it is physically there

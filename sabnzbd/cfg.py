@@ -291,9 +291,9 @@ def validate_category_dir(root: str, value: str, default: str) -> ValidateResult
     """Category folders are relative to the Completed Download Folder"""
     if value:
         path = real_path(complete_dir.get_path(), value.removesuffix("*"))
-        if same_directory(download_dir.get_path(), path):
+        if same_directory(download_dir.get_path(), path, allow_unreadable=True):
             return T("Category folder cannot be a subfolder of the Temporary Download Folder."), None
-        if points_into_program_dir(path, without_job_folder=value.endswith("*")):
+        if points_into_program_dir(path, without_job_folder=value.endswith("*"), allow_unreadable=True):
             return T("Folder %s is inside the program folder, this is not allowed") % clip_path(path), None
     return None, value
 
@@ -302,7 +302,7 @@ def validate_download_vs_complete_dir(root: str, value: str, default: str):
     """Make sure download_dir and complete_dir are not identical
     or that download_dir is not a subfolder of complete_dir"""
     # Downloads should never be able to overwrite code or templates
-    if points_into_program_dir(path := real_path(root, value or default)):
+    if points_into_program_dir(path := real_path(root, value or default), allow_unreadable=True):
         return T("Folder %s is inside the program folder, this is not allowed") % clip_path(path), None
 
     # Check what new value we are trying to set
@@ -315,7 +315,7 @@ def validate_download_vs_complete_dir(root: str, value: str, default: str):
     else:
         raise ValueError("Validator can only be used for download_dir/complete_dir")
 
-    if same_directory(check_download_dir, check_complete_dir):
+    if same_directory(check_download_dir, check_complete_dir, allow_unreadable=True):
         return (
             T("The Completed Download Folder cannot be the same or a subfolder of the Temporary Download Folder"),
             None,
@@ -330,7 +330,7 @@ def validate_download_vs_complete_dir(root: str, value: str, default: str):
 def validate_scriptdir_not_appdir(root: str, value: str, default: str) -> tuple[None, str]:
     """Warn users to not use the Program Files folder for their scripts"""
     # Need to add separator so /mnt/sabnzbd and /mnt/sabnzbd-data are not detected as equal
-    if value and same_directory(sabnzbd.DIR_PROG, os.path.join(root, value)):
+    if value and same_directory(sabnzbd.DIR_PROG, os.path.join(root, value), allow_unreadable=True):
         # Warn, but do not block
         sabnzbd.misc.helpful_warning(
             T(
