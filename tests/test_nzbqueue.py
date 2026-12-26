@@ -223,6 +223,62 @@ class TestNzbQueue:
             assert rnzf.bytes_left == lost.bytes
         assert restored.bytes_downloaded == 2 * (written.bytes + cached.bytes)
 
+    @staticmethod
+    def _queue_job(q: NzbQueue, name: str, files: int, articles: int) -> NzbObject:
+        """Queued job that can write its files"""
+        nzo = make_dummy_nzo(name, files=files, articles=articles)
+        nzo.download_path = os.path.dirname(nzo.admin_path)
+        nzo.files_table = {nzf.nzf_id: nzf for nzf in nzo.files}
+        for index, nzf in enumerate(nzo.files):
+            nzf.filename = f"file{index}.bin"
+        q.add(nzo)
+        return nzo
+
+    @staticmethod
+    def _restore(nzo: NzbObject) -> NzbObject:
+        """The job as it was last saved, as after an unclean stop"""
+        q = NzbQueue()
+        q.read_queue(0)
+        restored = q.get_nzo(nzo.nzo_id)
+        assert restored and restored is not nzo
+        return restored
+
+    def test_restore_replaces_files_written_after_the_last_save(self):
+        """The saved job does not know it wrote them, and they still have the names its files need"""
+        q = NzbQueue()
+        nzo = self._queue_job(q, "unsaved", files=2, articles=1)
+        for nzf in nzo.files:
+            Path(nzf.prepare_filepath()).write_bytes(b"partial")
+            # Only the first one is saved with its path
+            if nzf is nzo.files[0]:
+                q.save()
+
+        known, unknown = self._restore(nzo).files
+        assert known.prepare_filepath() == nzo.files[0].filepath
+        assert os.path.exists(known.filepath)
+        assert not unknown.filepath
+        assert unknown.prepare_filepath() == nzo.files[1].filepath
+        assert not os.path.exists(unknown.filepath)
+
+    @pytest.mark.parametrize("name", ["file0.bin", "FILE0.bin"])
+    @pytest.mark.parametrize("has_path", [True, False])
+    def test_restore_keeps_files_that_belong_to_another_file(self, has_path, name):
+        q = NzbQueue()
+        nzo = self._queue_job(q, "owned", files=2, articles=1)
+        owner, other = nzo.files
+        filepath = Path(owner.prepare_filepath())
+        filepath.write_bytes(b"owned")
+        other.filename = name
+        if not has_path:
+            # As a retry adds files that are not in the NZB
+            owner.filepath = None
+            nzo.remove_nzf(owner)
+        q.save()
+
+        restored = self._restore(nzo)
+        assert restored.files[-1].prepare_filepath() != str(filepath)
+        assert filepath.read_bytes() == b"owned"
+
     def test_every_file_of_a_job_is_flushed_before_the_job_is_saved(self, mocker):
         q = NzbQueue()
         nzo = make_dummy_nzo("streamed", files=2, articles=1)
