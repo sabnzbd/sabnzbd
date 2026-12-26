@@ -32,7 +32,6 @@ from sabnzbd.nzb.article import TryList, Article
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import (
     sanitize_filename,
-    remove_file,
     get_new_id,
     save_data,
     load_data,
@@ -330,14 +329,6 @@ class NzbFile(TryList):
             return False
         with self.lock:
             return not self.articles
-
-    def remove_admin(self):
-        """Remove article database from disk (sabnzbd_nzf_<id>)"""
-        try:
-            logging.debug("Removing article database for %s", self.nzf_id)
-            remove_file(os.path.join(self.nzo.admin_path, self.nzf_id))
-        except Exception:
-            pass
 
     @synchronized()
     def contiguous_offset(self) -> int:
