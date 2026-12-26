@@ -153,12 +153,6 @@ class TestBlocksFromArticles:
         blocks = blocks_of(FakeNzf(articles), 640, datafile(640))
         assert blocks == [True, True, False, False, False, True, True, True, True, True]
 
-    def test_a_failed_article_over_an_intact_one(self, datafile):
-        """A failed article may have written its data where its header says"""
-        articles = [FakeArticle(0, 160), FakeArticle(0, 160, good=False), FakeArticle(320, 320)]
-        blocks = blocks_of(FakeNzf(articles), 640, datafile(640))
-        assert blocks == [False] * 5 + [True] * 5
-
     def test_article_not_on_disk(self, datafile):
         """Decoded and checksummed, but never written out, so nothing is known of it."""
         articles = [FakeArticle(0, 320), FakeArticle(320, 320, on_disk=False)]

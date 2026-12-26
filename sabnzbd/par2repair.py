@@ -622,10 +622,10 @@ def _blocks_from_articles(
             end = min(start + blocksize, filesize)
             if start >= filesize:
                 blocks.append(False)
-            elif any(lost_start < end and lost_end > start for lost_start, lost_end in lost):
-                blocks.append(False)
             elif _block_matches(pieces.get(block, []), start, end, blocksize, checksums[block]):
                 blocks.append(True)
+            elif any(lost_start < end and lost_end > start for lost_start, lost_end in lost):
+                blocks.append(False)
             else:
                 blocks.append(None)
 

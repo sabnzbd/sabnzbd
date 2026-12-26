@@ -272,6 +272,16 @@ class NzbFile(TryList):
             # Leaves quick-check nothing to pass on, and par2 reads the file in full
             for article in self.decodetable:
                 article.crc32 = None
+        # Articles written over each other, so par2 reads the file in full
+        end = 0
+        for begin, size in sorted(
+            (x.data_begin, x.data_size) for x in self.decodetable if x.data_size and x.data_begin is not None
+        ):
+            if begin < end:
+                self.direct_written = False
+                self.crc32 = None
+                return
+            end = begin + size
         for article in self.decodetable:
             if article.crc32 is None or article.decoded_size is None:
                 self.crc32 = None
