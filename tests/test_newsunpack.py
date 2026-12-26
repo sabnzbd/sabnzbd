@@ -31,7 +31,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import threading
 import unicodedata
 import zlib
 from typing import Optional
@@ -1580,9 +1579,8 @@ class TestUnpackNestedRarSets:
     into a folder of their own when the par2 set stores them that way.
 
     Everything hangs off build_filelists() being told about that folder. It is what makes
-    unpacker() call rar_unpack(), which both unpacks the set and is the only place SABnzbd
-    waits for a running DirectUnpacker. Miss the volumes and post-processing unpacks nothing
-    and moves the raw rars to the complete folder, while unrar is still reading them.
+    unpacker() call rar_unpack(). Miss the volumes and post-processing unpacks nothing
+    and moves the raw rars to the complete folder.
     """
 
     SUBDIR = "Foo.Bar.S05E03.1080p"
@@ -1608,19 +1606,6 @@ class TestUnpackNestedRarSets:
             sub_directories=mock.Mock(return_value={os.path.join(download_path, subdir)} if subdir else set()),
         )
         return nzo, complete_path
-
-    @staticmethod
-    def _create_direct_unpacker() -> mock.Mock:
-        """Stub that reports itself as running until it is joined or aborted"""
-        finished = threading.Event()
-        return mock.Mock(
-            success_sets={},
-            next_file_lock=threading.Condition(),
-            get_formatted_stats=mock.Mock(return_value="01/10"),
-            is_alive=mock.Mock(side_effect=lambda: not finished.is_set()),
-            join=mock.Mock(side_effect=lambda timeout=None: finished.set()),
-            abort=mock.Mock(side_effect=finished.set),
-        )
 
     def test_build_filelists_only_scans_known_subfolders(self, tmp_path):
         """The download path stays non-recursive, only folders we were told about are added"""
@@ -1666,23 +1651,6 @@ class TestUnpackNestedRarSets:
         assert newfiles, "the rar set in the subfolder was never found, so nothing was unpacked"
         assert os.path.exists(os.path.join(complete_path, "testfile.bin"))
 
-    def test_rar_unpack_matches_direct_unpack_set_across_normalization(self, tmp_path):
-        """DirectUnpack keys the sets it finished by the NFC name from the NZB, while HFS+ lists
-        the volumes on disk in NFD"""
-        nzo, complete_path = self._create_job(tmp_path)
-        nfd_path = os.path.join(nzo.download_path, unicodedata.normalize("NFD", "frènch_german_demö.rar"))
-        os.rename(os.path.join(nzo.download_path, "testfile.rar"), nfd_path)
-        direct_unpacker = self._create_direct_unpacker()
-        direct_unpacker.success_sets["frènch_german_demö"] = ([nfd_path], ["extracted.bin"])
-        nzo.direct_unpacker = direct_unpacker
-
-        fail, newfiles = newsunpack.rar_unpack(nzo, complete_path, False, [nfd_path])
-
-        assert not fail
-        assert newfiles == ["extracted.bin"]
-        assert not direct_unpacker.success_sets
-        assert os.listdir(complete_path) == []
-
     def test_rar_unpack_deletes_every_volume_it_read(self, tmp_path):
         """Volumes rars reads beyond those the scan listed are deleted too"""
         nzo, complete_path = self._create_job(tmp_path)
@@ -1711,10 +1679,8 @@ class TestUnpackNestedRarSets:
         assert not fail
         assert [call.args[0] for call in rar_extract.call_args_list] == [nfc_path, nfd_path]
 
-    def test_quick_check_rename_updates_setname_and_vol(self, tmp_path):
-        """The rename is what puts the volumes in the subfolder, so the set and volume number
-        derived from the obfuscated name go stale. A DirectUnpacker looks up the next volume by
-        those, and would hand unrar a path built from the new name."""
+    def test_quick_check_rename_updates_filename(self, tmp_path):
+        """The rename is what puts the volumes in the subfolder"""
         download_path = str(tmp_path)
         obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
         par2_name = "%s/foo.bar.s05e03.r00" % self.SUBDIR
@@ -1726,8 +1692,6 @@ class TestUnpackNestedRarSets:
             filename=obfuscated_name,
             filepath=obfuscated_path,
             crc32=1234,
-            setname=obfuscated_name,
-            vol=1,
         )
         nzo = make_mock_nzo(
             download_path=download_path,
@@ -1747,50 +1711,8 @@ class TestUnpackNestedRarSets:
         assert newsunpack.quick_check_set("testset", nzo)
 
         assert nzf.filename == os.path.normpath(par2_name)
-        # The setname is the name of the set, never the folder it happens to live in, so it
-        # matches what rar_unpack() derives from the path on disk
-        assert (nzf.setname, nzf.vol) == ("foo.bar.s05e03", 2)
 
-    def test_quick_check_rename_rekeys_completed_direct_unpack_set(self, tmp_path):
-        """DirectUnpack keys the sets it finished by the name they had while downloading.
-        rar_unpack() looks them up by the name on disk, so after the rename moved the volumes
-        into their own folder it no longer recognizes the set and extracts it a second time."""
-        download_path = str(tmp_path)
-        # Flattened par2 name, exactly what the volumes are called before the rename
-        flat_name = "%s_foo.bar.s05e03.r00" % self.SUBDIR
-        par2_name = "%s/foo.bar.s05e03.r00" % self.SUBDIR
-        flat_path = os.path.join(download_path, flat_name)
-        with open(flat_path, "wb") as test_file:
-            test_file.write(b"volume contents")
-
-        nzf = mock.Mock(filename=flat_name, filepath=flat_path, crc32=1234, vol=2)
-        nzf.setname = "%s_foo.bar.s05e03" % self.SUBDIR
-        direct_unpacker = mock.Mock(success_sets={nzf.setname: (["volumes"], ["extracted.mkv"])})
-        nzo = make_mock_nzo(
-            download_path=download_path,
-            finished_files=[nzf],
-            direct_unpacker=direct_unpacker,
-            par2packs={
-                "testset": {
-                    par2_name: FilePar2Info(
-                        filename=par2_name,
-                        hash16k=b"",
-                        filesize=os.path.getsize(flat_path),
-                        filehash=nzf.crc32,
-                    )
-                }
-            },
-        )
-
-        assert newsunpack.quick_check_set("testset", nzo)
-
-        assert list(direct_unpacker.success_sets) == ["foo.bar.s05e03"], (
-            "the completed set is still keyed by its old name, so post-processing will "
-            "extract it again on top of what DirectUnpack already produced"
-        )
-        assert direct_unpacker.success_sets["foo.bar.s05e03"] == (["volumes"], ["extracted.mkv"])
-
-    def test_sfv_check_rename_updates_setname_and_vol(self, tmp_path):
+    def test_sfv_check_rename_updates_filename(self, tmp_path):
         """sfv_check() de-obfuscates the same way quick_check_set() does"""
         download_path = str(tmp_path)
         obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
@@ -1803,32 +1725,12 @@ class TestUnpackNestedRarSets:
         with open(sfv_path, "wb") as sfv_file:
             sfv_file.write(b"; generated by test\n%s %08x\n" % (real_name.encode(), crc32))
 
-        nzf = mock.Mock(filename=obfuscated_name, crc32=crc32, setname=obfuscated_name, vol=1)
+        nzf = mock.Mock(filename=obfuscated_name, crc32=crc32)
         nzo = make_mock_nzo(download_path=download_path, finished_files=[nzf])
 
         assert newsunpack.sfv_check([sfv_path], nzo)
 
         assert nzf.filename == real_name
-        assert (nzf.setname, nzf.vol) == ("foo.bar.s05e03", 2)
-
-    @pytest.mark.parametrize(
-        "subdir",
-        [
-            pytest.param("", id="rars_in_download_path"),
-            pytest.param(SUBDIR, id="rars_in_subfolder_of_download_path"),
-        ],
-    )
-    def test_unpacker_waits_for_active_direct_unpacker(self, subdir, tmp_path):
-        nzo, complete_path = self._create_job(tmp_path, subdir)
-        nzo.direct_unpacker = self._create_direct_unpacker()
-
-        newsunpack.unpacker(nzo, complete_path, False)
-
-        assert nzo.direct_unpacker.join.called or nzo.direct_unpacker.abort.called, (
-            "unpacker() returned while the DirectUnpacker was still running; post-processing "
-            "will move and purge the job's files from under unrar"
-        )
-        assert not nzo.direct_unpacker.is_alive(), "DirectUnpacker should no longer be running"
 
 
 @pytest.mark.usefixtures("clean_cache_dir")

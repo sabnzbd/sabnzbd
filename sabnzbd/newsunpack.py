@@ -36,7 +36,7 @@ from typing import BinaryIO, Optional, Any
 
 import sabnzbd
 import sabnzbd.par2repair as par2repair
-from sabnzbd.encoding import correct_unknown_encoding, ubtou, unicode_nfc_normalize
+from sabnzbd.encoding import correct_unknown_encoding, ubtou
 from sabnzbd.misc import (
     format_time_string,
     find_on_path,
@@ -70,7 +70,7 @@ from sabnzbd.filesystem import (
     get_unique_filename,
     points_outside,
 )
-from sabnzbd.nzb import NzbObject, NzbFile
+from sabnzbd.nzb import NzbObject
 import sabnzbd.cfg as cfg
 from sabnzbd.constants import Status
 
@@ -210,53 +210,6 @@ def external_processing(
     return output, ret
 
 
-def rename_deobfuscated_nzf(nzo: NzbObject, nzf: NzbFile, new_filename: str):
-    """Apply a de-obfuscation rename to the bookkeeping that was derived from the old name.
-    The rar set and volume number are re-derived, a running DirectUnpacker matches on those
-    to find the next volume. A set it already completed is keyed by the old name too, so
-    re-key it or rar_unpack() no longer recognizes it as done and extracts it a second time.
-    """
-    old_setname = nzf.setname
-    nzf.filename = new_filename
-    nzf.setname, nzf.vol = sabnzbd.directunpacker.analyze_rar_filename(new_filename)
-
-    if nzo.direct_unpacker and nzf.setname and nzf.setname != old_setname:
-        if success_set := nzo.direct_unpacker.success_sets.pop(old_setname, None):
-            logging.debug("DirectUnpack set %s was renamed to %s", old_setname, nzf.setname)
-            nzo.direct_unpacker.success_sets[nzf.setname] = success_set
-
-
-def wait_for_direct_unpacker(nzo: NzbObject):
-    """Wait for the DirectUnpacker of this job to finish, aborting it if it seems stuck.
-    It reads the volumes straight from the download folder, so it has to be done before
-    post-processing starts renaming, moving or removing any of the job's files.
-    """
-    if not nzo.direct_unpacker or not nzo.direct_unpacker.is_alive():
-        return
-
-    wait_count = 0
-    last_stats = nzo.direct_unpacker.get_formatted_stats()
-    while nzo.direct_unpacker.is_alive():
-        logging.debug("DirectUnpacker still alive for %s: %s", nzo.final_name, last_stats)
-
-        # Bump the file-lock in case it's stuck
-        with nzo.direct_unpacker.next_file_lock:
-            nzo.direct_unpacker.next_file_lock.notify()
-
-        # Returns as soon as it is done
-        nzo.direct_unpacker.join(timeout=2)
-
-        # Did something change? Might be stuck
-        if last_stats == nzo.direct_unpacker.get_formatted_stats():
-            wait_count += 1
-            if wait_count > 60:
-                # We abort after 2 minutes of no changes
-                nzo.direct_unpacker.abort()
-        else:
-            wait_count = 0
-        last_stats = nzo.direct_unpacker.get_formatted_stats()
-
-
 def unpacker(
     nzo: NzbObject,
     workdir_complete: str,
@@ -277,10 +230,6 @@ def unpacker(
     depth += 1
 
     if depth == 1:
-        # Never unpack while the DirectUnpacker is still working on the same files.
-        # Also makes sure we pick up whatever it left behind in the download folder.
-        wait_for_direct_unpacker(nzo)
-
         # First time, ignore anything in workdir_complete
         xjoinables, xrars, xsevens, xts, xtars = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
     else:
@@ -549,23 +498,15 @@ def rar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, rars: li
         else:
             extraction_path = get_filepath(rarpath)
 
-        # Is the direct-unpacker still running? We wait for it
-        wait_for_direct_unpacker(nzo)
-
         # Did we already direct-unpack it? Not when recursive-unpacking
-        direct_unpack_set = None
+        direct_unpacked = None
         if nzo.direct_unpacker:
-            nfc_rar_set = unicode_nfc_normalize(rar_set)
-            direct_unpack_set = next(
-                (name for name in nzo.direct_unpacker.success_sets if unicode_nfc_normalize(name) == nfc_rar_set),
-                None,
-            )
-        if direct_unpack_set is not None:
+            direct_unpacked = nzo.direct_unpacker.take_finished_set(rarpath)
+        if direct_unpacked is not None:
             logging.info("Set %s completed by DirectUnpack", rar_set)
             fail = 0
             success = True
-            _volumes, newfiles = nzo.direct_unpacker.success_sets.pop(direct_unpack_set)
-            # The volumes it listed can have been renamed since, so clean up what is there now
+            newfiles = direct_unpacked
             rars = rar_sets[rar_set]
         else:
             logging.info("Extracting rarfile %s (belonging to %s) to %s", rarpath, rar_set, extraction_path)
@@ -1301,7 +1242,7 @@ def quick_check_set(setname: str, nzo: NzbObject) -> bool:
                         create_local_directories=True,
                     )
                     renames[file] = nzf.filename
-                    rename_deobfuscated_nzf(nzo, nzf, file)
+                    nzf.filename = file
                     result &= True
                     found = True
                     found_paths.add(nzf.filepath)
@@ -1449,7 +1390,7 @@ def sfv_check(sfvs: list[str], nzo: NzbObject) -> bool:
                         create_local_directories=True,
                     )
                     renames[file] = nzf.filename
-                    rename_deobfuscated_nzf(nzo, nzf, file)
+                    nzf.filename = file
                     result &= True
                     found = True
                     break

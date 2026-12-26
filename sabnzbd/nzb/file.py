@@ -56,7 +56,6 @@ NzbFileSaver = (
     "filepath",
     "type",
     "is_par2",
-    "vol",
     "blocks",
     "setname",
     "articles",
@@ -97,7 +96,6 @@ class NzbFile(TryList):
 
         # Identifiers for par2 files
         self.is_par2: bool = False
-        self.vol: Optional[int] = None
         self.blocks: Optional[int] = None
         self.setname: Optional[str] = None
 
@@ -205,11 +203,10 @@ class NzbFile(TryList):
             return True
         return False
 
-    def set_par2(self, setname, vol, blocks):
+    def set_par2(self, setname, blocks):
         """Designate this file as a par2 file"""
         self.is_par2 = True
         self.setname = setname
-        self.vol = vol
         self.blocks = int_conv(blocks)
 
     def apply_par2_file_size(self, old_filename: Optional[str] = None):
