@@ -404,7 +404,9 @@ class TestNzbQueue:
         # No files to download so goes straight to post-processing
         assert not nzo
 
-    def test_nzo_reuse_failed_articles(self, make_nzb_workdir):
+    @pytest.mark.parametrize("direct_write", [True, False])
+    def test_nzo_reuse_failed_articles(self, make_nzb_workdir, direct_write):
+        sabnzbd.cfg.direct_write.set(direct_write)
         wdir = make_nzb_workdir("basic_rar5", {"testfile.rar": [False]})
 
         nzo_id = sabnzbd.NzbQueue.repair_job(wdir, None, None)

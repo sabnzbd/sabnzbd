@@ -991,7 +991,7 @@ class NzbObject(TryList):
 
         # Mapping of filename to bitmap of articles already on disk
         on_disk_lookup: dict[str, list[bool]] = {}
-        if cfg.direct_write() and (on_disk_data := load_data(ONDISK_FILE, self.admin_path, remove=True)):
+        if on_disk_data := load_data(ONDISK_FILE, self.admin_path, remove=True):
             _, mapping = on_disk_data
             on_disk_lookup: dict[str, list[bool]] = mapping
 
