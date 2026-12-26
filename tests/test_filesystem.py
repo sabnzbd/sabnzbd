@@ -1744,7 +1744,6 @@ class TestQueuePickleTypes:
             "filepath": "/downloads/incomplete/test/test.part01.rar",
             "type": "yenc",
             "is_par2": False,
-            "vol": 1,
             "blocks": 2,
             "setname": "test",
             "articles": {article: article},

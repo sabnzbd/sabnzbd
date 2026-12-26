@@ -29,7 +29,7 @@ import pytest
 import rars
 
 from sabnzbd import directunpacker
-from tests.testhelper import make_mock_nzo, wait_for
+from tests.testhelper import create_file, make_mock_nzo, wait_for
 
 
 def write_set(
@@ -83,6 +83,7 @@ class Job:
                     "direct_unpack_tested.return_value": True,
                     "direct_unpack_threads.return_value": 3,
                     "flat_unpack.return_value": flat_unpack,
+                    "overwrite_files.return_value": False,
                 }
             ),
         )
@@ -93,7 +94,7 @@ class Job:
 
     def queue(self, volumes: list[str]):
         for volume in volumes:
-            nzf = types.SimpleNamespace(filename=os.path.basename(volume), setname=None, vol=None, assembled=False)
+            nzf = types.SimpleNamespace(filename=os.path.basename(volume), assembled=False)
             self.nzo.files.append(nzf)
 
     def assemble(self, volume: str):
@@ -187,6 +188,61 @@ class TestDirectUnpacker:
         assert read_file(os.path.join(job.extraction_path, "first.bin")) == self.PAYLOAD
         assert read_file(os.path.join(job.extraction_path, "second.bin")) == self.PAYLOAD[::-1]
 
+    def test_skips_a_rar_file_without_a_rar_name(self, job):
+        first = write_set(os.path.join(job.made, "a"), "first", {"first.bin": self.PAYLOAD})
+        unnamed = os.path.join(job.made, "0123456789abcdef")
+        os.replace(write_set(os.path.join(job.made, "b"), "unnamed", {"unnamed.bin": b"data"})[0], unnamed)
+        second = write_set(os.path.join(job.made, "c"), "second", {"second.bin": self.PAYLOAD[::-1]})
+        volumes = [*first, unnamed, *second]
+        job.queue(volumes)
+        for volume in volumes:
+            job.assemble(volume)
+        wait_for(lambda: len(job.unpacker.success_sets) == 2)
+
+        job.unpacker.abort()
+        job.unpacker.join(timeout=10)
+
+        assert not job.unpacker.is_alive()
+        assert not os.path.exists(job.extraction_path)
+
+    def test_reads_volumes_finished_before_it_existed(self, job):
+        """After a restart the job has finished files and no DirectUnpacker"""
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        job.nzo.add_to_direct_unpacker = mock.Mock()
+        for volume in volumes[:3]:
+            job.assemble(volume)
+
+        job.unpacker = directunpacker.DirectUnpacker(job.nzo)
+        job.nzo.add_to_direct_unpacker = job.unpacker.add
+        for volume in volumes[3:]:
+            job.assemble(volume)
+        job.finish()
+        assert read_file(os.path.join(job.extraction_path, "show.mkv")) == self.PAYLOAD
+
+    def test_has_work_while_running_and_once_a_set_is_unpacked(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        assert not job.unpacker.has_work
+
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        assert job.unpacker.has_work
+
+        for volume in volumes[3:]:
+            job.assemble(volume)
+        job.finish()
+        assert job.unpacker.has_work
+
+    def test_has_no_work_after_an_abort(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        job.unpacker.abort()
+        job.unpacker.join(timeout=10)
+        assert not job.unpacker.has_work
+
     def test_abort_while_waiting_for_a_volume_removes_the_output(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
         job.queue(volumes)
@@ -260,3 +316,37 @@ class TestDirectUnpacker:
 
         assert not job.unpacker.is_alive()
         assert sorted(os.listdir(job.extraction_path)) == ["other.txt"]
+
+    @pytest.mark.parametrize("overwrite", [False, True])
+    def test_follows_the_overwrite_setting_in_a_shared_folder(self, make_job, overwrite):
+        job = make_job(flat_unpack=True)
+        directunpacker.cfg.overwrite_files.return_value = overwrite
+        existing = create_file(os.path.join(job.extraction_path, "show.mkv"), b"other job")
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes:
+            job.assemble(volume)
+        job.finish()
+
+        if overwrite:
+            assert os.listdir(job.extraction_path) == ["show.mkv"]
+            assert read_file(existing) == self.PAYLOAD
+        else:
+            assert sorted(os.listdir(job.extraction_path)) == ["show(1).mkv", "show.mkv"]
+            assert read_file(existing) == b"other job"
+            assert read_file(os.path.join(job.extraction_path, "show(1).mkv")) == self.PAYLOAD
+
+    def test_abort_leaves_an_existing_file_in_a_shared_folder(self, make_job):
+        job = make_job(flat_unpack=True)
+        existing = create_file(os.path.join(job.extraction_path, "show.mkv"), b"other job")
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for volume in volumes[:3]:
+            job.assemble(volume)
+        wait_for(lambda: job.unpacker.cur_volume == 3)
+
+        job.unpacker.abort()
+        job.unpacker.join(timeout=10)
+
+        assert os.listdir(job.extraction_path) == ["show.mkv"]
+        assert read_file(existing) == b"other job"
