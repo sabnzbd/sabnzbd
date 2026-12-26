@@ -32,6 +32,7 @@ import sabnzbd
 from sabnzbd.constants import (
     AddNzbFileResult,
     JOB_ADMIN,
+    NZO_FILE,
     ONDISK_VERSION,
     ONDISK_FILE,
     RENAMES_FILE,
@@ -278,6 +279,47 @@ class TestNzbQueue:
         restored = self._restore(nzo)
         assert restored.files[-1].prepare_filepath() != str(filepath)
         assert filepath.read_bytes() == b"owned"
+
+    def test_restore_keeps_a_file_known_under_another_name(self):
+        """A filesystem that ignores case can do this on any platform, a link stands in for it"""
+        q = NzbQueue()
+        nzo = self._queue_job(q, "alias", files=2, articles=1)
+        owner, other = nzo.files
+        filepath = Path(owner.prepare_filepath())
+        filepath.write_bytes(b"owned")
+        alias = filepath.with_name(other.filename)
+        os.link(filepath, alias)
+        q.save()
+
+        restored = self._restore(nzo)
+        assert restored.files[1].prepare_filepath() != str(alias)
+        assert alias.read_bytes() == b"owned"
+
+    def test_restore_uses_another_name_when_a_file_cannot_be_removed(self, monkeypatch):
+        q = NzbQueue()
+        nzo = self._queue_job(q, "locked", files=1, articles=1)
+        q.save()
+        filepath = Path(nzo.files[0].prepare_filepath())
+        filepath.write_bytes(b"partial")
+
+        def locked(path):
+            raise PermissionError(path)
+
+        restored = self._restore(nzo)
+        monkeypatch.setattr("sabnzbd.nzb.object.remove_file", locked)
+        assert restored.files[0].prepare_filepath() != str(filepath)
+        assert filepath.read_bytes() == b"partial"
+
+    def test_restore_keeps_the_admin_files(self):
+        q = NzbQueue()
+        nzo = self._queue_job(q, "admin", files=1, articles=1)
+        q.save()
+
+        restored = self._restore(nzo)
+        saved_job = os.path.join(JOB_ADMIN, NZO_FILE)
+        with pytest.raises(ValueError):
+            restored.get_unique_filepath(saved_job)
+        assert os.path.exists(os.path.join(restored.download_path, saved_job))
 
     def test_restore_requests_articles_that_were_in_flight(self):
         server = sabnzbd.Downloader.servers[0]

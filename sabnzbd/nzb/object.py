@@ -1654,15 +1654,24 @@ class NzbObject(TryList):
                     sub_dirs.add(path)
         return sub_dirs
 
-    def is_leftover_file(self, path: str) -> bool:
-        """Whether an unclean stop left this file behind, so a restored job does not know it"""
+    def remove_leftover_file(self, path: str) -> bool:
+        """Remove a file an unclean stop left behind, that a restored job does not know it wrote.
+        Returns False when the file has to stay"""
         if not self.restored or os.path.islink(path) or not os.path.isfile(path):
             return False
-        return not any(
-            same_directory(os.path.join(self.download_path, nzf.filename), path) == 1
-            for nzf in self.files_table.values()
-            if nzf.filepath or nzf.deleted
-        )
+        if points_outside(self.download_path, path) or points_into_admin_dir(path, self.download_path):
+            return False
+        try:
+            for nzf in self.files_table.values():
+                if nzf.filepath or nzf.deleted:
+                    known = os.path.join(self.download_path, nzf.filename)
+                    if os.path.exists(known) and os.path.samefile(known, path):
+                        return False
+            remove_file(path)
+        except OSError:
+            logging.info("Could not remove %s, using another name", path, exc_info=True)
+            return False
+        return True
 
     @synchronized()
     def get_unique_filepath(self, filename: str) -> tuple[str, str]:
@@ -1676,7 +1685,7 @@ class NzbObject(TryList):
         candidate = filename
         path = os.path.join(directory, candidate)
         num = 1
-        while candidate in self.filenames or (os.path.lexists(path) and not self.is_leftover_file(path)):
+        while candidate in self.filenames or (os.path.lexists(path) and not self.remove_leftover_file(path)):
             candidate = f"{base_name}.{num}{ext}"
             path = os.path.join(directory, candidate)
             num += 1
@@ -1688,13 +1697,6 @@ class NzbObject(TryList):
             if points_into_admin_dir(path, directory):
                 raise ValueError("Refusing to write %s into the admin folder" % candidate)
             create_all_dirs(os.path.join(directory, subdir))
-
-        if os.path.lexists(path):
-            logging.info("Replacing %s, written after %s was last saved", path, self.final_name)
-            try:
-                remove_file(path)
-            except OSError:
-                logging.info("Could not remove %s, writing over it", path, exc_info=True)
 
         self.filenames.add(candidate)
         return candidate, path
