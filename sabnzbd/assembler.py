@@ -564,8 +564,8 @@ class Assembler(Thread):
                     if direct_write and skipped and not file_done:
                         # If we have already skipped an article then need to abort, unless this is the final assemble
                         break
-                    # Still only forward, but past any missing article to where this one belongs
-                    if article.data_size and article.data_begin is not None and article.data_begin >= offset:
+                    # Only an article without a position goes after the previous one
+                    if article.data_size and article.data_begin is not None:
                         offset = article.data_begin
                     offset += Assembler.write(writer, idx, nzf, article, data, offset)
 
