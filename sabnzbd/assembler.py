@@ -511,8 +511,8 @@ class Assembler(Thread):
                 if allow_non_contiguous and not article.tries and not downloader.paused:
                     break
 
-                # Skip already written articles
-                if article.on_disk or article.failed:
+                # Skip already written articles, and failed ones without data
+                if article.on_disk or (article.failed and article not in nzo.saved_articles):
                     if writer is not None and article.on_disk and article.decoded_size is not None:
                         # Move the append offset forward past this article, unless it was never written
                         offset += article.decoded_size
@@ -661,9 +661,10 @@ class Assembler(Thread):
         if pos != article.data_begin:
             # Packed at a running offset rather than at article.data_begin
             nzf.direct_written = False
-        article.on_disk = True
         sabnzbd.Assembler.remove_ready_bytes(article)
         with nzf.lock:
+            # A damaged article is downloaded again on a retry
+            article.on_disk = not article.failed
             # assembler_next_index is the lowest index that has not yet been written sequentially from the start of the file.
             # If this was the next required index to remain sequential, it can be incremented which allows the assembler to
             # resume without rechecking articles that are already known to be on disk.

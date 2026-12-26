@@ -135,7 +135,7 @@ class Article(TryList):
         self.data_size: Optional[int] = None
         self.decoded_size: Optional[int] = None  # Size of the decoded article
         self.on_disk: bool = False
-        self.failed: bool = False  # Download failed, assembler should skip this article
+        self.failed: bool = False  # Not found or damaged on every server
         self.crc32: Optional[int] = None
         self.block_size: Optional[int] = None  # The par2 block size block_crcs is split at
         self.block_crcs: Optional[array.array] = None  # CRC of each piece between multiples of block_size
