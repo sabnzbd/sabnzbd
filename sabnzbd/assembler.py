@@ -507,7 +507,7 @@ class Assembler(Thread):
         with nzf.lock:
             # A damaged article is downloaded again on a retry
             article.on_disk = not article.failed
-            nzf.add_ready_bytes(-article.decoded_size)
+            nzf.change_ready_bytes(-article.decoded_size)
             # assembler_next_index is the lowest index that has not yet been written sequentially from the start of the file.
             # If this was the next required index to remain sequential, it can be incremented which allows the assembler to
             # resume without rechecking articles that are already known to be on disk.
