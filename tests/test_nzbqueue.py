@@ -279,6 +279,23 @@ class TestNzbQueue:
         assert restored.files[-1].prepare_filepath() != str(filepath)
         assert filepath.read_bytes() == b"owned"
 
+    def test_restore_requests_articles_that_were_in_flight(self):
+        server = sabnzbd.Downloader.servers[0]
+        q = NzbQueue()
+        nzo = self._queue_job(q, "in-flight", files=1, articles=3)
+        nzf = nzo.files[0]
+        nzf.finish_import()
+        # The second time there is nothing left to request, so the server is not asked again
+        nzf.get_articles(server, [server], 10)
+        nzf.get_articles(server, [server], 10)
+        assert nzf.server_in_try_list(server)
+        q.save()
+
+        restored = self._restore(nzo)
+        server.article_queue.clear()
+        restored.get_articles(server, [server], 10)
+        assert list(server.article_queue) == restored.files[0].decodetable
+
     def test_every_file_of_a_job_is_flushed_before_the_job_is_saved(self, mocker):
         q = NzbQueue()
         nzo = make_dummy_nzo("streamed", files=2, articles=1)

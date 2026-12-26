@@ -1215,7 +1215,8 @@ class NzbObject(TryList):
 
     @synchronized()
     def reset_lost_articles(self):
-        """Download again the decoded articles of a restored job that were neither written nor saved"""
+        """Download again the articles of a restored job that were requested or decoded, but neither
+        written nor saved"""
         refetch = []
         for nzf in itertools.chain(self.files, self.finished_files):
             # A finished file with articles left was removed by the user
@@ -1242,6 +1243,9 @@ class NzbObject(TryList):
             self.finished_files.remove(nzf)
             self.files.insert(0, nzf)
             nzf.deleted = False
+        # The servers they list can have been given articles that never arrived
+        for nzf in self.files:
+            nzf.reset_try_list()
 
     @synchronized()
     def add_parfile(self, parfile: NzbFile) -> bool:
