@@ -198,6 +198,7 @@ class NzbFile(TryList):
                 self.bytes_left -= article.bytes
             else:
                 article.failed = True
+                article.on_disk = False
         # Only on fully loaded files we can know if it's really done
         if self.import_finished and not self.articles:
             # Popping never shrinks a dict, clear it to release its table

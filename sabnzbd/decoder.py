@@ -110,7 +110,8 @@ def decode(article: Article, decoder: sabctools.NNTPResponse):
             return
 
         # Store data, maybe par2 can still fix it
-        decoded_data = error.data
+        if article.data_size:
+            decoded_data = error.data
 
     except BadUu:
         logging.info("Badly formed uu article in %s", art_id)
