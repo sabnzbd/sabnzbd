@@ -162,7 +162,8 @@ class NzbFile(TryList):
             # Unknown which articles are lost, so a retry fetches the whole file
             return [False] * len(self.decodetable)
         if self.import_finished and any(not article.on_disk for article in self.decodetable):
-            return [bool(article.on_disk) for article in self.decodetable]
+            # Without offsets the missing articles left no gaps to fill
+            return [bool(article.on_disk and self.direct_written) for article in self.decodetable]
         return None
 
     def finish_import(self):

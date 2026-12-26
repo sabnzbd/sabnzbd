@@ -171,3 +171,15 @@ class TestNzbFile:
         assert [article.crc32 for article in nzf.decodetable] == [None, None]
         assert nzf.on_disk() == [False, False]
         assert nzf.__getstate__()["write_failed"] is True
+
+    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
+    def test_a_packed_file_is_retried_in_full(self):
+        """Without offsets the missing articles left no gap that can be filled"""
+        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10)], 20, NzbObject("test"))
+        nzf.finish_import()
+        nzf.decodetable[1].on_disk = True
+        assert nzf.on_disk() == [False, True]
+        nzf.direct_written = False
+        assert nzf.on_disk() == [False, False]
+        nzf.decodetable[0].on_disk = True
+        assert nzf.on_disk() is None
