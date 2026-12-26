@@ -92,6 +92,7 @@ from sabnzbd.filesystem import (
     save_compressed,
     backup_nzb,
     remove_data,
+    remove_file,
     get_ext,
     create_work_name,
     points_outside,
@@ -368,6 +369,7 @@ class NzbObject(TryList):
 
         self.next_save = None
         self.save_timeout = None
+        self.restored = False
         self.encrypted = 0
         self.url_wait: Optional[float] = None
         self.url_tries = 0
@@ -1213,7 +1215,8 @@ class NzbObject(TryList):
 
     @synchronized()
     def reset_lost_articles(self):
-        """Download again the decoded articles of a restored job that were neither written nor saved"""
+        """Download again the articles of a restored job that were requested or decoded, but neither
+        written nor saved"""
         refetch = []
         for nzf in itertools.chain(self.files, self.finished_files):
             # A finished file with articles left was removed by the user
@@ -1240,6 +1243,9 @@ class NzbObject(TryList):
             self.finished_files.remove(nzf)
             self.files.insert(0, nzf)
             nzf.deleted = False
+        # The servers they list can have been given articles that never arrived
+        for nzf in self.files:
+            nzf.reset_try_list()
 
     @synchronized()
     def add_parfile(self, parfile: NzbFile) -> bool:
@@ -1648,6 +1654,25 @@ class NzbObject(TryList):
                     sub_dirs.add(path)
         return sub_dirs
 
+    def remove_leftover_file(self, path: str) -> bool:
+        """Remove a file an unclean stop left behind, that a restored job does not know it wrote.
+        Returns False when the file has to stay"""
+        if not self.restored or os.path.islink(path) or not os.path.isfile(path):
+            return False
+        if points_outside(self.download_path, path) or points_into_admin_dir(path, self.download_path):
+            return False
+        try:
+            for nzf in self.files_table.values():
+                if nzf.filepath or nzf.deleted:
+                    known = os.path.join(self.download_path, nzf.filename)
+                    if os.path.exists(known) and os.path.samefile(known, path):
+                        return False
+            remove_file(path)
+        except OSError:
+            logging.info("Could not remove %s, using another name", path, exc_info=True)
+            return False
+        return True
+
     @synchronized()
     def get_unique_filepath(self, filename: str) -> tuple[str, str]:
         """
@@ -1660,7 +1685,7 @@ class NzbObject(TryList):
         candidate = filename
         path = os.path.join(directory, candidate)
         num = 1
-        while candidate in self.filenames or os.path.lexists(path):
+        while candidate in self.filenames or (os.path.lexists(path) and not self.remove_leftover_file(path)):
             candidate = f"{base_name}.{num}{ext}"
             path = os.path.join(directory, candidate)
             num += 1
@@ -1976,6 +2001,7 @@ class NzbObject(TryList):
         super().__setstate__(dict_.get("try_list", []))
 
         # Set non-transferable values
+        self.restored = True
         self.pp_active = False
         self.avg_stamp = time.mktime(self.avg_date.timetuple())
         self.url_wait = None

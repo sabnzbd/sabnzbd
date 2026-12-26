@@ -32,6 +32,7 @@ import sabnzbd
 from sabnzbd.constants import (
     AddNzbFileResult,
     JOB_ADMIN,
+    NZO_FILE,
     ONDISK_VERSION,
     ONDISK_FILE,
     RENAMES_FILE,
@@ -222,6 +223,120 @@ class TestNzbQueue:
             assert not rnzf.deleted
             assert rnzf.bytes_left == lost.bytes
         assert restored.bytes_downloaded == 2 * (written.bytes + cached.bytes)
+
+    @staticmethod
+    def _queue_job(q: NzbQueue, name: str, files: int, articles: int) -> NzbObject:
+        """Queued job that can write its files"""
+        nzo = make_dummy_nzo(name, files=files, articles=articles)
+        nzo.download_path = os.path.dirname(nzo.admin_path)
+        nzo.files_table = {nzf.nzf_id: nzf for nzf in nzo.files}
+        for index, nzf in enumerate(nzo.files):
+            nzf.filename = f"file{index}.bin"
+        q.add(nzo)
+        return nzo
+
+    @staticmethod
+    def _restore(nzo: NzbObject) -> NzbObject:
+        """The job as it was last saved, as after an unclean stop"""
+        q = NzbQueue()
+        q.read_queue(0)
+        restored = q.get_nzo(nzo.nzo_id)
+        assert restored and restored is not nzo
+        return restored
+
+    def test_restore_replaces_files_written_after_the_last_save(self):
+        """The saved job does not know it wrote them, and they still have the names its files need"""
+        q = NzbQueue()
+        nzo = self._queue_job(q, "unsaved", files=2, articles=1)
+        for nzf in nzo.files:
+            Path(nzf.prepare_filepath()).write_bytes(b"partial")
+            # Only the first one is saved with its path
+            if nzf is nzo.files[0]:
+                q.save()
+
+        known, unknown = self._restore(nzo).files
+        assert known.prepare_filepath() == nzo.files[0].filepath
+        assert os.path.exists(known.filepath)
+        assert not unknown.filepath
+        assert unknown.prepare_filepath() == nzo.files[1].filepath
+        assert not os.path.exists(unknown.filepath)
+
+    @pytest.mark.parametrize("name", ["file0.bin", "FILE0.bin"])
+    @pytest.mark.parametrize("has_path", [True, False])
+    def test_restore_keeps_files_that_belong_to_another_file(self, has_path, name):
+        q = NzbQueue()
+        nzo = self._queue_job(q, "owned", files=2, articles=1)
+        owner, other = nzo.files
+        filepath = Path(owner.prepare_filepath())
+        filepath.write_bytes(b"owned")
+        other.filename = name
+        if not has_path:
+            # As a retry adds files that are not in the NZB
+            owner.filepath = None
+            nzo.remove_nzf(owner)
+        q.save()
+
+        restored = self._restore(nzo)
+        assert restored.files[-1].prepare_filepath() != str(filepath)
+        assert filepath.read_bytes() == b"owned"
+
+    def test_restore_keeps_a_file_known_under_another_name(self):
+        """A filesystem that ignores case can do this on any platform, a link stands in for it"""
+        q = NzbQueue()
+        nzo = self._queue_job(q, "alias", files=2, articles=1)
+        owner, other = nzo.files
+        filepath = Path(owner.prepare_filepath())
+        filepath.write_bytes(b"owned")
+        alias = filepath.with_name(other.filename)
+        os.link(filepath, alias)
+        q.save()
+
+        restored = self._restore(nzo)
+        assert restored.files[1].prepare_filepath() != str(alias)
+        assert alias.read_bytes() == b"owned"
+
+    def test_restore_uses_another_name_when_a_file_cannot_be_removed(self, monkeypatch):
+        q = NzbQueue()
+        nzo = self._queue_job(q, "locked", files=1, articles=1)
+        q.save()
+        filepath = Path(nzo.files[0].prepare_filepath())
+        filepath.write_bytes(b"partial")
+
+        def locked(path):
+            raise PermissionError(path)
+
+        restored = self._restore(nzo)
+        monkeypatch.setattr("sabnzbd.nzb.object.remove_file", locked)
+        assert restored.files[0].prepare_filepath() != str(filepath)
+        assert filepath.read_bytes() == b"partial"
+
+    def test_restore_keeps_the_admin_files(self):
+        q = NzbQueue()
+        nzo = self._queue_job(q, "admin", files=1, articles=1)
+        q.save()
+
+        restored = self._restore(nzo)
+        saved_job = os.path.join(JOB_ADMIN, NZO_FILE)
+        with pytest.raises(ValueError):
+            restored.get_unique_filepath(saved_job)
+        assert os.path.exists(os.path.join(restored.download_path, saved_job))
+
+    def test_restore_requests_articles_that_were_in_flight(self):
+        server = sabnzbd.Downloader.servers[0]
+        q = NzbQueue()
+        nzo = self._queue_job(q, "in-flight", files=1, articles=3)
+        nzf = nzo.files[0]
+        nzf.finish_import()
+        # The second time there is nothing left to request, so the server is not asked again
+        nzf.get_articles(server, [server], 10)
+        nzf.get_articles(server, [server], 10)
+        assert nzf.server_in_try_list(server)
+        q.save()
+
+        restored = self._restore(nzo)
+        server.article_queue.clear()
+        restored.get_articles(server, [server], 10)
+        assert list(server.article_queue) == restored.files[0].decodetable
 
     def test_every_file_of_a_job_is_flushed_before_the_job_is_saved(self, mocker):
         q = NzbQueue()

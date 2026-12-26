@@ -409,9 +409,7 @@ class Assembler(Thread):
                         if file_done:
                             self.clear_ready_bytes(nzf)
 
-                            # Clean-up admin data
                             logging.info("Decoding finished %s", filepath)
-                            nzf.remove_admin()
 
                             # Do rar-related processing
                             if rars.is_rarfile(filepath):

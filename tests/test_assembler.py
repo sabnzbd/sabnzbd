@@ -42,7 +42,7 @@ from sabnzbd.constants import (
     MEBI,
     Status,
 )
-from sabnzbd.filesystem import Diskspace
+from sabnzbd.filesystem import Diskspace, save_data
 from sabnzbd.misc import pp_to_opts
 from sabnzbd.newswrapper import NewsWrapper
 from sabnzbd.nzb import Article, NzbFile, NzbObject
@@ -393,6 +393,19 @@ class TestAssembler:
         ):
             Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         assert assembled_at_flush == [False]
+
+    def test_a_finished_file_can_still_be_imported(self, assembler):
+        """The job can be restored from before the file was imported, if it was not saved since"""
+        self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
+        save_data([["second-article", 5]], self.nzf.nzf_id, self.nzo.admin_path)
+        with mock.patch.object(Assembler, "diskspace_check"):
+            sabnzbd.Assembler.process(self.nzo, self.nzf, file_done=True)
+            sabnzbd.Assembler.stop()
+            sabnzbd.Assembler.run()
+        assert self.nzf.assembled
+
+        self.nzf.finish_import()
+        assert self.nzf.decodetable[-1].article == "second-article"
 
     def test_failed_write_on_the_last_pass_drops_the_crc(self, assembler):
         self._make_request(
