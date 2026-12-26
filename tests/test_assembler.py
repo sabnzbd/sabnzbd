@@ -33,7 +33,7 @@ import sabctools
 import sabnzbd
 from sabnzbd.assembler import Assembler
 from sabnzbd.constants import ASSEMBLER_MAX_IDLE_WRITERS, GIGI, Status
-from sabnzbd.filesystem import Diskspace
+from sabnzbd.filesystem import Diskspace, save_data
 from sabnzbd.misc import pp_to_opts
 from sabnzbd.newswrapper import NewsWrapper
 from sabnzbd.nzb import Article, NzbFile, NzbObject
@@ -609,6 +609,19 @@ class TestAssembler:
         self.nzf.decodetable[1].crc32 = None
         self.nzf.finalize_crc32()
         assert self.nzf.crc32 is None
+
+    def test_a_finished_file_can_still_be_imported(self, assembler):
+        """The job can be restored from before the file was imported, if it was not saved since"""
+        self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
+        save_data([["second-article", 5]], self.nzf.nzf_id, self.nzo.admin_path)
+        with mock.patch.object(Assembler, "diskspace_check"):
+            sabnzbd.Assembler.process(self.nzo, self.nzf, file_done=True)
+            sabnzbd.Assembler.stop()
+            sabnzbd.Assembler.run()
+        assert self.nzf.assembled
+
+        self.nzf.finish_import()
+        assert self.nzf.decodetable[-1].article == "second-article"
 
 
 class TestDiskspaceCheck:
