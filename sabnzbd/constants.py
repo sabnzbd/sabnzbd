@@ -120,7 +120,7 @@ ASSEMBLER_TRIGGER_PERCENTAGE = 0.05
 ASSEMBLER_MAX_IDLE_WRITERS = 32
 # Soft limit on open files raised to at startup, within the hard limit
 OPEN_FILE_LIMIT_TARGET = 4096
-# Most handles open at once before a stream decodes to memory instead
+# From about this many open handles, a stream decodes to memory instead of opening another
 ASSEMBLER_MAX_STREAM_WRITERS = 512
 ASSEMBLER_WRITE_INTERVAL = 5.0
 NNTP_BUFFER_SIZE = int(256 * KIBI)

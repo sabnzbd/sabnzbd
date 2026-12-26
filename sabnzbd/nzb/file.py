@@ -19,6 +19,7 @@
 sabnzbd.nzb.file - NzbFile class for representing files in NZB downloads
 """
 
+import contextlib
 import datetime
 import errno
 import itertools
@@ -80,9 +81,9 @@ NzbFileSaver = (
 
 
 # The files open for writing. A file closes by itself once nothing holds its writer anymore: no
-# pending request, no queued write and not RECENT_WRITERS, which holds a limited number of them
+# pending request, no queued write and not KEPT_WRITERS, which holds a limited number of them
 WRITERS: weakref.WeakValueDictionary[str, sabctools.FileWriter] = weakref.WeakValueDictionary()
-RECENT_WRITERS: deque[sabctools.FileWriter] = deque(maxlen=ASSEMBLER_MAX_IDLE_WRITERS)
+KEPT_WRITERS: deque[sabctools.FileWriter] = deque(maxlen=ASSEMBLER_MAX_IDLE_WRITERS)
 
 
 def close_all_writers() -> None:
@@ -415,8 +416,8 @@ class NzbFile(TryList):
                 raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), self.filepath)
             writer = WRITERS[self.nzf_id] = sabctools.FileWriter(self.filepath)
         # Once per file, or a busy file would push out all others
-        if writer not in RECENT_WRITERS:
-            RECENT_WRITERS.append(writer)
+        if writer not in KEPT_WRITERS:
+            KEPT_WRITERS.append(writer)
         return writer
 
     def flush_writer(self) -> None:
@@ -440,8 +441,7 @@ class NzbFile(TryList):
                     return
                 # It refuses every later write, so those need a new one
                 del WRITERS[self.nzf_id]
-            # Otherwise this one stays open until enough others are used
-            RECENT_WRITERS.clear()
+            self.release_kept_writer(writer)
             if not self.is_par2:
                 with self.nzo.lock:
                     self.nzo.bytes_missing += sum(length for _, length in writer.failed_ranges())
@@ -454,21 +454,30 @@ class NzbFile(TryList):
         self.flush_writer()
         if writer := WRITERS.get(self.nzf_id):
             writer.close()
+            self.release_kept_writer(writer)
+
+    @staticmethod
+    def release_kept_writer(writer: sabctools.FileWriter) -> None:
+        """Make room for another file, as this writer is of no more use"""
+        # Other files can already have pushed it out
+        with contextlib.suppress(ValueError):
+            KEPT_WRITERS.remove(writer)
 
     @synchronized()
-    def add_ready_bytes(self, size: int) -> None:
+    def change_ready_bytes(self, size: int) -> None:
         """Count decoded bytes to write, or with a negative size those written or lost"""
         # Not saved, so after a restart articles can be written that were never counted
         self.ready_bytes = max(0, self.ready_bytes + size)
 
     def lose_article(self, article: Article) -> None:
         """Give up on a downloaded article that did not reach the file, counting it as missing"""
-        article.failed = True
         article.crc32 = None
-        self.add_ready_bytes(-(article.decoded_size or 0))
-        if not self.is_par2:
-            with self.nzo.lock:
+        self.change_ready_bytes(-(article.decoded_size or 0))
+        with self.nzo.lock:
+            # Already counted if it was damaged
+            if not article.failed and not self.is_par2:
                 self.nzo.bytes_missing += article.bytes
+            article.failed = True
 
     @synchronized()
     def has_contiguous_ready_bytes(self, bytes_ready: int) -> bool:

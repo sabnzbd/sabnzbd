@@ -50,7 +50,7 @@ from sabnzbd.filesystem import Diskspace, save_data
 from sabnzbd.misc import pp_to_opts
 from sabnzbd.newswrapper import NewsWrapper
 from sabnzbd.nzb import Article, NzbFile, NzbObject
-from sabnzbd.nzb.file import RECENT_WRITERS, WRITERS, close_all_writers
+from sabnzbd.nzb.file import KEPT_WRITERS, WRITERS, close_all_writers
 from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import make_mock_nzo, SAB_DATA_DIR
 
@@ -1221,7 +1221,7 @@ class TestWriter:
             nzo = NzbObject("test.nzb")
             yield make
         WRITERS.clear()
-        RECENT_WRITERS.clear()
+        KEPT_WRITERS.clear()
 
     def test_the_same_writer_is_reused(self, make_nzf):
         one, two = make_nzf("one"), make_nzf("two")
@@ -1285,7 +1285,7 @@ class TestWriter:
         close_all_writers()
         assert all(writer.closed for writer in writers)
 
-    def test_only_the_last_used_files_stay_open(self, make_nzf):
+    def test_only_the_last_opened_files_stay_open(self, make_nzf):
         """The first article of every file is written long before the rest of the file"""
         files = [make_nzf("file%d" % index) for index in range(ASSEMBLER_MAX_IDLE_WRITERS + 10)]
         for nzf in files:
@@ -1299,7 +1299,24 @@ class TestWriter:
             busy.get_writer()
 
         assert idle.get_writer() is writer()
-        assert list(RECENT_WRITERS) == [idle.get_writer(), busy.get_writer()]
+        assert list(KEPT_WRITERS) == [idle.get_writer(), busy.get_writer()]
+
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_only_a_finished_or_failed_file_makes_room(self, make_nzf, failed):
+        idle = [make_nzf("idle%d" % index) for index in range(ASSEMBLER_MAX_IDLE_WRITERS - 1)]
+        writers = [weakref.ref(nzf.get_writer()) for nzf in idle]
+        for index in range(20):
+            nzf = make_nzf("other%d" % index)
+            nzf.get_writer()
+            if failed:
+                WRITERS[nzf.nzf_id] = writer = mock.Mock(closed=False)
+                writer.flush.side_effect = OSError(errno.EIO, "Input/output error")
+                writer.failed_ranges.return_value = []
+                KEPT_WRITERS[-1] = writer
+            nzf.close_writer()
+
+        assert all(writer() for writer in writers)
+        assert len(KEPT_WRITERS) == len(idle)
 
     def test_a_file_in_use_stays_open(self, make_nzf):
         """A request keeps its writer until the response arrives, and the next one for the same
@@ -1334,7 +1351,7 @@ class TestWriter:
         nzf.is_par2 = is_par2
         nzf.nzo = mock.Mock(lock=threading.RLock(), bytes_missing=0, pp_or_finished=finished)
         WRITERS[nzf.nzf_id] = writer = mock.Mock()
-        RECENT_WRITERS.append(writer)
+        KEPT_WRITERS.append(writer)
         writer.flush.side_effect = OSError(errno.EIO, "Input/output error", nzf.filepath)
         writer.failed_ranges.return_value = [(150, 100), (400, 50)]
 
@@ -1344,7 +1361,7 @@ class TestWriter:
         assert nzf.write_failed is True
         assert nzf.nzo.bytes_missing == (0 if is_par2 else 150)
         assert sum("Disk error" in record.getMessage() for record in caplog.records) == (0 if finished else 1)
-        assert writer not in RECENT_WRITERS
+        assert writer not in KEPT_WRITERS
         assert nzf.get_writer() is not writer
 
     def test_concurrent_get_writer_returns_one_writer(self, make_nzf):
@@ -1427,11 +1444,17 @@ class TestReadyBytes:
 
     def test_never_negative(self, nzf):
         """An article decoded before a restart is written without having been counted"""
-        nzf.add_ready_bytes(100)
-        nzf.add_ready_bytes(-60)
+        nzf.change_ready_bytes(100)
+        nzf.change_ready_bytes(-60)
         assert nzf.ready_bytes == 40
-        nzf.add_ready_bytes(-60)
+        nzf.change_ready_bytes(-60)
         assert nzf.ready_bytes == 0
+
+    def test_a_damaged_article_is_counted_as_missing_once(self, nzf):
+        article = Article("foo@bar", 100, nzf)
+        article.failed = True
+        nzf.lose_article(article)
+        assert nzf.nzo.bytes_missing == 0
 
     @pytest.mark.parametrize("data, file_size", [(None, 100), (b"x" * 100, 50)])
     @pytest.mark.parametrize("is_par2", [False, True])
@@ -1441,7 +1464,7 @@ class TestReadyBytes:
         article.decoded, article.decoded_size, article.data_begin, article.data_size = True, 100, 0, 100
         nzf.decodetable = [article]
         nzf.type, nzf.file_size, nzf.filepath = "yenc", file_size, str(tmp_path / "ready")
-        nzf.add_ready_bytes(100)
+        nzf.change_ready_bytes(100)
         with (
             mock.patch.object(sabnzbd, "ArticleCache", mock.Mock(), create=True) as cache,
             mock.patch.object(sabnzbd, "Downloader", SimpleNamespace(paused=False), create=True),
