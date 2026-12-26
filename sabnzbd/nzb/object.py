@@ -92,6 +92,7 @@ from sabnzbd.filesystem import (
     save_compressed,
     backup_nzb,
     remove_data,
+    remove_file,
     get_ext,
     create_work_name,
     points_outside,
@@ -368,6 +369,7 @@ class NzbObject(TryList):
 
         self.next_save = None
         self.save_timeout = None
+        self.restored = False
         self.encrypted = 0
         self.url_wait: Optional[float] = None
         self.url_tries = 0
@@ -1648,6 +1650,16 @@ class NzbObject(TryList):
                     sub_dirs.add(path)
         return sub_dirs
 
+    def is_leftover_file(self, path: str) -> bool:
+        """Whether an unclean stop left this file behind, so a restored job does not know it"""
+        if not self.restored or os.path.islink(path) or not os.path.isfile(path):
+            return False
+        return not any(
+            same_directory(os.path.join(self.download_path, nzf.filename), path) == 1
+            for nzf in self.files_table.values()
+            if nzf.filepath or nzf.deleted
+        )
+
     @synchronized()
     def get_unique_filepath(self, filename: str) -> tuple[str, str]:
         """
@@ -1660,7 +1672,7 @@ class NzbObject(TryList):
         candidate = filename
         path = os.path.join(directory, candidate)
         num = 1
-        while candidate in self.filenames or os.path.lexists(path):
+        while candidate in self.filenames or (os.path.lexists(path) and not self.is_leftover_file(path)):
             candidate = f"{base_name}.{num}{ext}"
             path = os.path.join(directory, candidate)
             num += 1
@@ -1672,6 +1684,13 @@ class NzbObject(TryList):
             if points_into_admin_dir(path, directory):
                 raise ValueError("Refusing to write %s into the admin folder" % candidate)
             create_all_dirs(os.path.join(directory, subdir))
+
+        if os.path.lexists(path):
+            logging.info("Replacing %s, written after %s was last saved", path, self.final_name)
+            try:
+                remove_file(path)
+            except OSError:
+                logging.info("Could not remove %s, writing over it", path, exc_info=True)
 
         self.filenames.add(candidate)
         return candidate, path
@@ -1976,6 +1995,7 @@ class NzbObject(TryList):
         super().__setstate__(dict_.get("try_list", []))
 
         # Set non-transferable values
+        self.restored = True
         self.pp_active = False
         self.avg_stamp = time.mktime(self.avg_date.timetuple())
         self.url_wait = None
