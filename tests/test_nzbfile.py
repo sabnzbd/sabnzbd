@@ -183,3 +183,38 @@ class TestNzbFile:
         assert nzf.on_disk() == [False, False]
         nzf.decodetable[0].on_disk = True
         assert nzf.on_disk() is None
+
+    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
+    @pytest.mark.parametrize(
+        "crc32, failed, on_disk",
+        [
+            (1, False, None),  # Offset is wrong
+            (None, False, None),  # Decoded to more than its offsets allow
+            (None, True, [False, False, False]),  # Damaged
+        ],
+    )
+    def test_overlapping_articles_are_not_trusted(self, crc32, failed, on_disk):
+        """One was written over the other, so neither the crc32 nor a retry can rely on them"""
+        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10), ("c", 10)], 30, NzbObject("test"))
+        nzf.finish_import()
+        for index, article in enumerate(nzf.decodetable):
+            article.on_disk, article.crc32, article.decoded_size = True, 1, 10
+            article.data_begin, article.data_size = index * 10, 10
+        nzf.finalize_crc32()
+        assert nzf.crc32 is not None
+        assert nzf.direct_written
+
+        # Restored from an old queue
+        nzf.decodetable[2].data_begin = None
+        nzf.finalize_crc32()
+        assert nzf.direct_written
+
+        overlapping = nzf.decodetable[1]
+        overlapping.data_begin, overlapping.crc32 = 5, crc32
+        overlapping.failed, overlapping.on_disk = failed, not failed
+        # Post-processing can run again when more par2 is downloaded
+        for _ in range(2):
+            nzf.finalize_crc32()
+            assert nzf.crc32 is None
+            assert not nzf.direct_written
+            assert nzf.on_disk() == on_disk
