@@ -34,6 +34,7 @@ import sabnzbd
 import sabnzbd.cfg
 from sabnzbd import directunpacker, newsunpack, postproc
 from sabnzbd.constants import Status
+from sabnzbd.filesystem import clip_path
 from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import create_file, make_mock_nzo, wait_for
 
@@ -502,6 +503,21 @@ class TestHandOver:
         assert job.nzo.status == Status.FAILED
         assert os.listdir(complete_dir) == []
         assert all(os.path.exists(volume) for volume in volumes)
+
+    def test_failed_job_that_cannot_be_renamed_still_runs_the_script(self, job, complete_dir):
+        job.nzo.unpack_dir_info = None
+        self._direct_unpack(job)
+        with (
+            mock.patch.object(postproc, "unpacker", return_value=(1, [])),
+            mock.patch.object(postproc, "rename_and_collapse_folder", side_effect=OSError),
+            mock.patch.object(postproc, "make_script_path", return_value="script"),
+            mock.patch.object(postproc, "external_processing", return_value=("", 0)) as external_processing,
+        ):
+            self._process_job(job)
+
+        assert job.nzo.status == Status.FAILED
+        assert os.listdir(complete_dir) == ["_UNPACK_job"]
+        assert clip_path(external_processing.call_args.args[2]) == os.path.join(complete_dir, "_UNPACK_job")
 
     def test_failed_job_keeps_every_file_in_a_shared_folder(self, make_job):
         job = make_job(flat_unpack=True)
