@@ -219,6 +219,28 @@ class TestSortingFunctions:
         assert sorting.to_lowercase(path) == result
 
     @pytest.mark.parametrize(
+        "word_input, one, two, result",
+        [
+            ("Law And Order", "And", "and", "Law and Order"),
+            ("Me And You And Them", "And", "and", "Me and You and Them"),  # Multiple
+            ("Tom And And Jerry", "And", "and", "Tom and and Jerry"),  # Multiple, adjacent
+            ("Rocky Ii", "Ii", "II", "Rocky II"),  # End of the string
+            ("Me-And-You (And Them)", "And", "and", "Me-and-You (and Them)"),  # Punctuation
+            ("And Then There Were None", "And", "and", "And Then There Were None"),  # First word is left alone
+            ("And Now And Then", "And", "and", "And Now and Then"),
+            ("Amos And Andrew", "And", "and", "Amos and Andrew"),  # Only whole words
+            ("Touched By An Angel", "An", "an", "Touched By an Angel"),
+            ("I Am A Killer", "A", "a", "I Am a Killer"),
+            ("One On One", "On", "on", "One on One"),
+            ("Ivan Iv", "Iv", "IV", "Ivan IV"),
+            ("Foo Bar", "And", "and", "Foo Bar"),  # Nothing to do
+            ("", "And", "and", ""),
+        ],
+    )
+    def test_replace_word(self, word_input, one, two, result):
+        assert sorting.replace_word(word_input, one, two) == result
+
+    @pytest.mark.parametrize(
         "path, result",
         [
             ("/Foo/Bar", False),
@@ -338,6 +360,9 @@ class TestSortingFunctions:
                 "sabnzbd.ftw.2023.480i-Team/Original Filename.ext",
             ),
             ("%dn_%1.%ext", "SABnzbd.ftw.2023.divx.480i-Team", "cd%1", "SABnzbd.ftw.2023.divx.480i-Team_cd1.ext"),
+            ("%sn/Season %s", "Touched.By.An.Angel.S01E02.720p-Team", "", "Touched By an Angel/Season 1/"),
+            ("%s.n.(%y)", "Once.Upon.A.Time.In.America.1984.1080p-Team", "", "Once.Upon.a.Time.In.America.(1984)/"),
+            ("%s_n_(%y)", "Amos.And.Andrew.1993.720p-Team", "", "Amos_and_Andrew_(1993)/"),
         ],
     )
     def test_eval_sort(self, sort_string, job_name, multipart_label, result):
