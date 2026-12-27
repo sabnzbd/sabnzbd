@@ -255,7 +255,6 @@ class PostProcessor(Thread):
                     except Exception:
                         pass
                 result = True
-            return result
         return result
 
     def empty(self) -> bool:
