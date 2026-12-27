@@ -111,7 +111,6 @@ try:
     import win32api
     import win32serviceutil
     import win32evtlogutil
-    import win32event
     import win32service
     import win32ts
     import servicemanager
@@ -149,11 +148,11 @@ class GUIHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord):
         """Emit a record by adding it to our private queue"""
-        # If % is part of the msg, this could fail
         try:
-            parsed_msg = record.msg % record.args
-        except TypeError:
-            parsed_msg = record.msg + str(record.args)
+            parsed_msg = record.getMessage()
+        except Exception:
+            # The arguments do not match the message
+            parsed_msg = "%s%s" % (str(record.msg), str(record.args))
 
         warning = {
             "type": record.levelname,
@@ -461,7 +460,8 @@ def all_localhosts():
         # Only return IPv6 when enabled
         if item not in ips and ("::1" not in item or sabnzbd.cfg.ipv6_hosting()):
             ips.append(item)
-    return ips
+    # Nothing left if localhost is only known as IPv6, while that is not enabled
+    return ips or ["127.0.0.1"]
 
 
 def check_resolve(host):
@@ -670,7 +670,7 @@ def commandline_handler():
     """
     service = ""
     sab_opts = []
-    serv_opts = [os.path.normpath(os.path.abspath(sys.argv[0]))]
+    serv_opts = []
     upload_nzbs = []
 
     try:
@@ -719,7 +719,6 @@ def commandline_handler():
     # Check for Win32 service commands
     if args and args[0] in ("install", "update", "remove", "start", "stop", "restart", "debug"):
         service = args[0]
-        serv_opts.extend(args)
 
     if not service:
         # Get and remove any NZB file names
@@ -728,16 +727,29 @@ def commandline_handler():
                 upload_nzbs.append(os.path.abspath(entry))
 
     for opt, arg in opts:
-        if opt in ("password", "username", "startup", "perfmonini", "perfmondll", "interactive", "wait"):
-            # Service option, just collect
-            if service:
-                serv_opts.append(opt)
-                if arg:
-                    serv_opts.append(arg)
+        if opt in (
+            "--password",
+            "--username",
+            "--startup",
+            "--perfmonini",
+            "--perfmondll",
+            "--interactive",
+            "--wait",
+        ):
+            # Service option, only passed on to pywin32. These should never end up
+            # in sab_opts, because those are stored in the registry as plain text
+            serv_opts.append(opt)
+            if opt != "--interactive":
+                serv_opts.append(arg)
         else:
             if opt == "-f":
                 arg = os.path.normpath(os.path.abspath(arg))
             sab_opts.append((opt, arg))
+
+    # The options have to be in front of the command, otherwise pywin32 does not see them
+    serv_opts = [os.path.normpath(os.path.abspath(sys.argv[0])), *serv_opts]
+    if service:
+        serv_opts.extend(args)
 
     return service, sab_opts, serv_opts, upload_nzbs
 
@@ -749,6 +761,46 @@ def get_f_option(opts):
             return arg
     else:
         return None
+
+
+def relaunch():
+    """Start SABnzbd again, using the arguments in sys.argv"""
+    # Binaries require special restart
+    if hasattr(sys, "frozen"):
+        if sabnzbd.MACOS:
+            # Relaunch the .app via LaunchServices (clean env, proper menu-bar
+            # context). Opening sys.executable directly makes macOS launch the
+            # raw binary in Terminal.app — issue #3455.
+            from Foundation import NSBundle
+
+            subprocess.Popen(
+                'open -n "%s" --args %s'
+                % (NSBundle.mainBundle().bundlePath(), " ".join(shlex.quote(arg) for arg in sys.argv[1:])),
+                shell=True,
+            )
+        elif sabnzbd.WIN_SERVICE:
+            # Use external service handler to do the restart
+            # Wait 5 seconds to clean up
+            subprocess.Popen("timeout 5 & sc start SABnzbd", shell=True)
+        elif sabnzbd.WINDOWS:
+            # Just a simple restart of the exe
+            replace_process(sys.argv)
+    else:
+        # Re-exec with interpreter flags (replaces cherrypy.engine._do_execv)
+        args = [sys.executable]
+        if sys.flags.optimize == 1:
+            args.append("-O")
+        elif sys.flags.optimize >= 2:
+            args.append("-OO")
+        replace_process([*args, *sys.argv])
+
+
+def replace_process(args):
+    """Replace this process by a new one of the same executable"""
+    if sabnzbd.WINDOWS:
+        # Windows joins the arguments with spaces, so they have to be quoted one by one
+        args = [subprocess.list2cmdline([arg]) for arg in args]
+    os.execv(sys.executable, args)
 
 
 def main():
@@ -1252,9 +1304,10 @@ def main():
     # Have to keep this running, otherwise logging will terminate
     timer = 0
     while not sabnzbd.SABSTOP:
-        # Wait to be awoken or every 3 seconds
-        with sabnzbd.SABSTOP_CONDITION:
-            sabnzbd.SABSTOP_CONDITION.wait(3)
+        # Wait to be awoken or every 3 seconds. Clear before looking at any of the flags,
+        # so that a wake-up during the tasks below is handled right after them
+        sabnzbd.MAIN_LOOP_EVENT.wait(3)
+        sabnzbd.MAIN_LOOP_EVENT.clear()
         timer += 1
 
         # Check for loglevel changes
@@ -1306,35 +1359,7 @@ def main():
             if sabnzbd.RESTORE_DATA:
                 config.restore_config_backup(sabnzbd.RESTORE_DATA)
 
-            # Binaries require special restart
-            if hasattr(sys, "frozen"):
-                if sabnzbd.MACOS:
-                    # Relaunch the .app via LaunchServices (clean env, proper menu-bar
-                    # context). Opening sys.executable directly makes macOS launch the
-                    # raw binary in Terminal.app — issue #3455.
-                    from Foundation import NSBundle
-
-                    subprocess.Popen(
-                        'open -n "%s" --args %s'
-                        % (NSBundle.mainBundle().bundlePath(), " ".join(shlex.quote(arg) for arg in sys.argv[1:])),
-                        shell=True,
-                    )
-                elif sabnzbd.WIN_SERVICE:
-                    # Use external service handler to do the restart
-                    # Wait 5 seconds to clean up
-                    subprocess.Popen("timeout 5 & sc start SABnzbd", shell=True)
-                elif sabnzbd.WINDOWS:
-                    # Just a simple restart of the exe
-                    os.execv(sys.executable, ['"%s"' % arg for arg in sys.argv])
-            else:
-                # Re-exec with interpreter flags (replaces cherrypy.engine._do_execv)
-                args = [sys.executable]
-                if sys.flags.optimize == 1:
-                    args.append("-O")
-                elif sys.flags.optimize >= 2:
-                    args.append("-OO")
-                args.extend(sys.argv)
-                os.execv(sys.executable, args)
+            relaunch()
 
     # Send our final goodbyes!
     notifier.send_notification("SABnzbd", T("SABnzbd shutdown finished"), "startup")
@@ -1391,7 +1416,6 @@ if sabnzbd.WINDOWS:
 
         def __init__(self, args):
             win32serviceutil.ServiceFramework.__init__(self, args)
-            self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
             sabnzbd.WIN_SERVICE = self
 
         def SvcDoRun(self):
@@ -1402,9 +1426,9 @@ if sabnzbd.WINDOWS:
             self.Logger(servicemanager.PYS_SERVICE_STOPPED, msg + " has stopped")
 
         def SvcStop(self):
+            # Report before the shutdown, which can take longer than the default hint of 5 seconds
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING, waitHint=30000)
             sabnzbd.shutdown_program()
-            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-            win32event.SetEvent(self.hWaitStop)
 
         def Logger(self, state, msg):
             win32evtlogutil.ReportEvent(
