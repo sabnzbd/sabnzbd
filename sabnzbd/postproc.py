@@ -885,6 +885,14 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
             if not verified.get(setname, False):
                 logging.info("Running verification and repair on set %s", setname)
                 need_re_add, res = par2_repair(nzo, setname)
+
+                # Was it aborted?
+                if not nzo.pp_active:
+                    re_add = False
+                    par_error = True
+                    verified[setname] = False
+                    break
+
                 re_add = re_add or need_re_add
                 verified[setname] = res
 
