@@ -22,6 +22,7 @@ tests.test_decorator - Testing decorators in decorators.py
 import pytest
 import time
 import threading
+from unittest import mock
 
 from sabnzbd.decorators import synchronized, NzbQueueLocker, conditional_cache
 
@@ -80,6 +81,19 @@ class TestSynchronized:
 
         with pytest.raises(ValueError, match="Test exception"):
             raise_exception()
+
+    def test_synchronized_interrupted_acquire(self):
+        """Test that a lock that was never acquired is not released, which would hide the original error"""
+        lock = mock.Mock()
+        lock.acquire.side_effect = KeyboardInterrupt
+
+        @synchronized(lock)
+        def test_func():
+            pytest.fail("Should not run without the lock")
+
+        with pytest.raises(KeyboardInterrupt):
+            test_func()
+        lock.release.assert_not_called()
 
 
 class TestNzbQueueLocker:
@@ -342,3 +356,30 @@ class TestConditionalCache:
         result4 = test_func("test")
         assert result4 == "result_test"
         assert call_count == 2
+
+    def test_conditional_cache_force_empty_result(self):
+        """Test that a forced call with an empty result drops the previously cached result"""
+        results = ["first", None, "second"]
+
+        @conditional_cache(cache_time=5)
+        def test_func():
+            return results.pop(0)
+
+        assert test_func() == "first"
+        assert test_func(force=True) is None
+        assert test_func() == "second"
+
+    def test_conditional_cache_system_clock_change(self):
+        """Test that changing the system clock does not expire or extend cached results"""
+        call_count = 0
+
+        @conditional_cache(cache_time=5)
+        def test_func():
+            nonlocal call_count
+            call_count += 1
+            return "result"
+
+        test_func()
+        with mock.patch("time.time", return_value=time.time() + 3600):
+            test_func()
+        assert call_count == 1

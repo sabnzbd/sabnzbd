@@ -165,14 +165,16 @@ class Article(TryList):
 
     def get_article(self, server: Server, servers: list[Server]):
         """Return article when appropriate for specified server"""
-        if self.fetcher or self.server_in_try_list(server):
+        # Reads the try_list directly for performance: it is replaced, never modified, and
+        # NzbFile.get_articles already holds the lock. Files and jobs do need server_in_try_list.
+        if self.fetcher or server in self.try_list:
             return None
 
         if server.priority > self.fetcher_priority:
             # Check for higher priority server, taking advantage of servers list being sorted by priority
             for server_check in servers:
                 if server_check.priority < server.priority:
-                    if server_check.active and not self.server_in_try_list(server_check):
+                    if server_check.active and server_check not in self.try_list:
                         # There is a higher priority server, so set article priority and return
                         self.fetcher_priority = server_check.priority
                         return None
