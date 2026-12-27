@@ -67,6 +67,6 @@ jobs:
         pip install -r requirements.txt --no-dependencies
         pip install --upgrade -r tests/requirements.txt
     - name: Install Playwright browser
-      run: python -m playwright install chromium --with-deps
+      run: python -m playwright install chromium --only-shell
     - name: Test SABnzbd
       run: pytest
