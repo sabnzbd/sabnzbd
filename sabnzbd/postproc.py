@@ -242,7 +242,8 @@ class PostProcessor(Thread):
         """Abort Direct Unpack and change the status, so that the PP is canceled"""
         result = None
         for nzo in self.history_queue:
-            if nzo.nzo_id in nzo_ids:
+            # Skip jobs that are still waiting
+            if nzo.nzo_id in nzo_ids and (nzo.pp_active or nzo.status != Status.QUEUED):
                 nzo.abort_direct_unpacker()
                 sabnzbd.par2repair.cancel(nzo)
                 if nzo.rar_cancellation:
@@ -256,7 +257,6 @@ class PostProcessor(Thread):
                     except Exception:
                         pass
                 result = True
-            return result
         return result
 
     def empty(self) -> bool:

@@ -432,6 +432,48 @@ class TestQueueChoice:
         assert post_processor.slow_queue.empty()
 
 
+class TestCancelPP:
+    @staticmethod
+    def _post_processor(*nzos) -> postproc.PostProcessor:
+        with mock.patch.object(postproc.PostProcessor, "load"):
+            post_processor = postproc.PostProcessor()
+        post_processor.history_queue = list(nzos)
+        post_processor.external_process = mock.Mock()
+        return post_processor
+
+    def test_cancels_the_active_job_behind_a_waiting_one(self):
+        waiting = make_mock_nzo(nzo_id="waiting")
+        active = make_mock_nzo(nzo_id="active", status=Status.EXTRACTING, pp_active=True)
+        post_processor = self._post_processor(waiting, active)
+
+        assert post_processor.cancel_pp(["active"])
+        assert not active.pp_active
+        active.abort_direct_unpacker.assert_called_once_with()
+        waiting.abort_direct_unpacker.assert_not_called()
+        post_processor.external_process.kill.assert_called_once_with()
+
+    def test_leaves_a_waiting_job_alone(self):
+        session = mock.Mock()
+        waiting = make_mock_nzo(nzo_id="waiting", par2_sessions={"set": session})
+        active = make_mock_nzo(nzo_id="active", status=Status.EXTRACTING, pp_active=True)
+        post_processor = self._post_processor(waiting, active)
+
+        assert not post_processor.cancel_pp(["waiting"])
+        waiting.abort_direct_unpacker.assert_not_called()
+        session.repairer.cancel.assert_not_called()
+        assert active.pp_active
+        post_processor.external_process.kill.assert_not_called()
+
+    def test_cancels_an_aborted_job_again(self):
+        """The next par2 set can already be running when the first abort is handled"""
+        session = mock.Mock()
+        aborted = make_mock_nzo(status=Status.VERIFYING, par2_sessions={"set": session})
+        post_processor = self._post_processor(aborted)
+
+        assert post_processor.cancel_pp([aborted.nzo_id])
+        session.repairer.cancel.assert_called_once_with()
+
+
 class TestGetLastLine:
     @pytest.mark.parametrize(
         "txt, expected",
