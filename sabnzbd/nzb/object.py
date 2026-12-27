@@ -914,7 +914,7 @@ class NzbObject(TryList):
         if not success:
             # Only track missing bytes of non-par2 files; par2 absence does not
             # mean the job cannot succeed
-            if not nzf.is_par2:
+            if not nzf.is_par2 and not article.failed:
                 self.bytes_missing += article.bytes
 
             # Sometimes a few CRC errors are still fine, abort otherwise

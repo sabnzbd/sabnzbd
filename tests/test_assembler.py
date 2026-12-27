@@ -1450,11 +1450,16 @@ class TestReadyBytes:
         nzf.change_ready_bytes(-60)
         assert nzf.ready_bytes == 0
 
-    def test_a_damaged_article_is_counted_as_missing_once(self, nzf):
+    @pytest.mark.parametrize("registered_first", [True, False])
+    def test_a_damaged_article_is_counted_as_missing_once(self, nzf, registered_first):
+        """The assembler can give up on it before or after the decoder registers it"""
         article = Article("foo@bar", 100, nzf)
-        article.failed = True
-        nzf.lose_article(article)
-        assert nzf.nzo.bytes_missing == 0
+        nzf.articles[article] = article
+        steps = [lambda: nzf.nzo.remove_article(article, success=False), lambda: nzf.lose_article(article)]
+        for step in steps if registered_first else reversed(steps):
+            step()
+        assert article.failed
+        assert nzf.nzo.bytes_missing == 100
 
     @pytest.mark.parametrize("data, file_size", [(None, 100), (b"x" * 100, 50)])
     @pytest.mark.parametrize("is_par2", [False, True])
