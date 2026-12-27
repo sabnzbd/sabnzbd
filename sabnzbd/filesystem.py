@@ -23,7 +23,6 @@ import errno
 import gzip
 import os
 import pickle
-import sys
 import logging
 import logging.handlers
 import re
@@ -217,6 +216,14 @@ CH_ILLEGAL_WIN = '\\/<>?*|":'
 for i in range(1, 32):
     CH_ILLEGAL_WIN += chr(i)
 
+# Translation tables to replace all illegal characters by an underscore
+ILLEGAL_FILENAME_TABLE = str.maketrans(dict.fromkeys(CH_ILLEGAL, "_"))
+# Compensate for the foolish way par2 on macOS handles a colon character
+ILLEGAL_FILENAME_TABLE_MACOS = str.maketrans(dict.fromkeys(CH_ILLEGAL + ":", "_"))
+ILLEGAL_FOLDERNAME_TABLE = str.maketrans(dict.fromkeys(CH_ILLEGAL + ':"', "_"))
+# All bad Windows chars too, this includes everything in the tables above
+ILLEGAL_TABLE_WIN = str.maketrans(dict.fromkeys(CH_ILLEGAL + CH_ILLEGAL_WIN, "_"))
+
 
 def sanitize_filename(filename: str, allow_subdirs: bool = False) -> str:
     """Return filename with illegal chars converted to legal ones
@@ -253,20 +260,14 @@ def sanitize_filename(filename: str, allow_subdirs: bool = False) -> str:
 
     filename = unicode_nfc_normalize(filename)
 
-    illegal = CH_ILLEGAL
-    if sabnzbd.WINDOWS or sabnzbd.cfg.sanitize_safe():
-        # Remove all bad Windows chars too
-        illegal += CH_ILLEGAL_WIN
-
-    if sabnzbd.MACOS:
-        # Compensate for the foolish way par2 on macOS handles a colon character
-        illegal += ":"
-
     # Replace all illegal characters by an underscore
-    filename = filename.strip().translate(str.maketrans(illegal, "_" * len(illegal)))
-
+    filename = filename.strip()
     if sabnzbd.WINDOWS or sabnzbd.cfg.sanitize_safe():
-        filename = replace_win_devices(filename)
+        filename = replace_win_devices(filename.translate(ILLEGAL_TABLE_WIN))
+    elif sabnzbd.MACOS:
+        filename = filename.translate(ILLEGAL_FILENAME_TABLE_MACOS)
+    else:
+        filename = filename.translate(ILLEGAL_FILENAME_TABLE)
 
     if not filename:
         filename = "unknown"
@@ -301,17 +302,12 @@ def sanitize_foldername(foldername: str) -> str:
 
     foldername = unicode_nfc_normalize(foldername)
 
-    illegal = CH_ILLEGAL + ':"'
-
-    if sabnzbd.WINDOWS or sabnzbd.cfg.sanitize_safe():
-        # Remove all bad Windows chars too
-        illegal += CH_ILLEGAL_WIN
-
     # Replace all illegal characters by an underscore
-    foldername = foldername.strip().translate(str.maketrans(illegal, "_" * len(illegal)))
-
+    foldername = foldername.strip()
     if sabnzbd.WINDOWS or sabnzbd.cfg.sanitize_safe():
-        foldername = replace_win_devices(foldername)
+        foldername = replace_win_devices(foldername.translate(ILLEGAL_TABLE_WIN))
+    else:
+        foldername = foldername.translate(ILLEGAL_FOLDERNAME_TABLE)
 
     # Make sure we check the underlying unicode length!
     try:
@@ -498,14 +494,11 @@ def same_directory(a: str, b: str, allow_unreadable: bool = False) -> int:
 
     try:
         # Also catches the same folder reached through different mounts
-        if os.path.samefile(a, b) is True:
+        if os.path.samefile(a, b):
             return 1
         return is_subfolder
     except Exception:
-        if int(a == b):
-            return 1
-        else:
-            return is_subfolder
+        return 1 if a == b else is_subfolder
 
 
 def points_into_admin_dir(path: str, base: str) -> bool:
@@ -767,7 +760,7 @@ def get_admin_path(name: str, future: bool) -> str:
     if future:
         return os.path.join(sabnzbd.cfg.admin_dir.get_path(), FUTURE_Q_FOLDER)
     else:
-        return os.path.join(os.path.join(sabnzbd.cfg.download_dir.get_path(), name), JOB_ADMIN)
+        return os.path.join(sabnzbd.cfg.download_dir.get_path(), name, JOB_ADMIN)
 
 
 def set_chmod(path: str, permissions: int, allow_failures: bool = False):
@@ -828,13 +821,7 @@ def userxbit(path: str) -> bool:
     This is a workaround: os.access(filename, os.X_OK) does not work
     on certain mounted file systems. Does not work at all on Windows.
     """
-    # rwx rwx rwx
-    # 876 543 210      # we want bit 6 from the right, counting from 0
-    userxbit = 1 << 6  # bit 6
-    rwxbits = os.stat(path)[0]  # the first element of os.stat() is "mode"
-    # do logical AND, check if it is not 0:
-    xbitset = (rwxbits & userxbit) > 0
-    return xbitset
+    return bool(os.stat(path).st_mode & stat.S_IXUSR)
 
 
 def clip_path(path: str) -> str:
@@ -912,13 +899,13 @@ def get_unique_dir(path: str, n: int = 0, create_dir: bool = True) -> str | bool
     if n:
         new_path = "%s.%s" % (path, n)
 
-    if not os.path.lexists(new_path):
-        if create_dir:
-            return create_all_dirs(new_path, apply_permissions=True)
-        else:
-            return new_path
-    else:
-        return get_unique_dir(path, n=n + 1, create_dir=create_dir)
+    while os.path.lexists(new_path):
+        n += 1
+        new_path = "%s.%s" % (path, n)
+
+    if create_dir:
+        return create_all_dirs(new_path, apply_permissions=True)
+    return new_path
 
 
 @synchronized(UNIQUE_PATH_LOCK)
@@ -1192,30 +1179,15 @@ def diskspace_single(dir_to_check: str) -> Diskspace:
     # Find first folder level that exists in the path
     dir_to_check = first_existing_path(dir_to_check)
 
-    if sabnzbd.WINDOWS:
-        # windows diskfree
-        try:
+    try:
+        if sabnzbd.WINDOWS:
+            # Not using shutil.disk_usage, because it ignores the quota of the user
             available, disk_size, _total_free = win32api.GetDiskFreeSpaceEx(dir_to_check)
-            return Diskspace(path=dir_to_check, size=disk_size / GIGI, free=available / GIGI)
-        except Exception:
-            return Diskspace(path=dir_to_check)
-    elif hasattr(os, "statvfs"):
-        # posix diskfree
-        try:
-            s = os.statvfs(dir_to_check)
-            if s.f_blocks < 0:
-                disk_size = float(sys.maxsize) * float(s.f_frsize)
-            else:
-                disk_size = float(s.f_blocks) * float(s.f_frsize)
-            if s.f_bavail < 0:
-                available = float(sys.maxsize) * float(s.f_frsize)
-            else:
-                available = float(s.f_bavail) * float(s.f_frsize)
-            return Diskspace(path=dir_to_check, size=disk_size / GIGI, free=available / GIGI)
-        except Exception:
-            return Diskspace(path=dir_to_check)
-    else:
-        return Diskspace(path=dir_to_check, size=20.0, free=10.0)
+        else:
+            disk_size, _used, available = shutil.disk_usage(dir_to_check)
+        return Diskspace(path=dir_to_check, size=disk_size / GIGI, free=available / GIGI)
+    except Exception:
+        return Diskspace(path=dir_to_check)
 
 
 @conditional_cache(cache_time=10)
@@ -1252,8 +1224,7 @@ def get_new_id(prefix: str, folder: str, check_list: Optional[list] = None) -> s
     """
     for n in range(100):
         try:
-            if not os.path.exists(folder):
-                os.makedirs(folder)
+            os.makedirs(folder, exist_ok=True)
             fd, path = tempfile.mkstemp("", "SABnzbd_%s_" % prefix, folder)
             os.close(fd)
             new_id = get_filename(path)

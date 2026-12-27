@@ -22,6 +22,7 @@ sabnzbd.misc - misc classes
 import errno
 import os
 import platform
+import shutil
 import ssl
 import sys
 import logging
@@ -58,7 +59,7 @@ from sabnzbd.constants import (
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
 from sabnzbd.decorators import conditional_cache, synchronized
-from sabnzbd.encoding import ubtou, platform_btou
+from sabnzbd.encoding import ubtou
 from sabnzbd.filesystem import (
     userxbit,
     make_script_path,
@@ -324,27 +325,9 @@ def sort_to_opts(sort_type: str) -> int:
         return 0
 
 
-_wildcard_to_regex = {
-    "\\": r"\\",
-    "^": r"\^",
-    "$": r"\$",
-    ".": r"\.",
-    "[": r"\[",
-    "]": r"\]",
-    "(": r"\(",
-    ")": r"\)",
-    "+": r"\+",
-    "?": r".",
-    "|": r"\|",
-    "{": r"\{",
-    "}": r"\}",
-    "*": r".*",
-}
-
-
 def wildcard_to_re(text: str) -> str:
     """Convert plain wildcard string (with '*' and '?') to regex."""
-    return "".join([_wildcard_to_regex.get(ch, ch) for ch in text])
+    return re.escape(text).replace(r"\*", ".*").replace(r"\?", ".")
 
 
 def convert_filter(text: str) -> Optional[re.Pattern]:
@@ -382,7 +365,7 @@ def cat_convert(cat: Optional[str]) -> Optional[str]:
             except Exception:
                 indexer = []
             for name in indexer:
-                if re.search("^%s$" % wildcard_to_re(name), cat, re.I):
+                if re.fullmatch(wildcard_to_re(name), cat, re.I):
                     if "." in name:
                         logging.debug('Convert group "%s" to user-cat "%s"', cat, ucat["name"])
                     else:
@@ -974,7 +957,7 @@ def get_cpu_name() -> Optional[str]:
             winreg.CloseKey(key)
 
         elif sabnzbd.MACOS:
-            cputype = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
+            cputype = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True)
 
         else:
             with open("/proc/cpuinfo") as fp:
@@ -984,7 +967,6 @@ def get_cpu_name() -> Optional[str]:
                         # model name      : Intel(R) Xeon(R) CPU           E5335  @ 2.00GHz
                         cputype = myline.split(":", 1)[1]  # get everything after the first ":"
                         break  # we're done
-        cputype = platform_btou(cputype)
     except Exception:
         # An exception, maybe due to a subprocess call gone wrong
         pass
@@ -1262,11 +1244,8 @@ def get_all_passwords(nzo) -> list[str]:
         # and make sure we have at least the empty password
         passwords.insert(0, "")
 
-    unique_passwords = []
-    for password in passwords:
-        if password not in unique_passwords:
-            unique_passwords.append(password)
-    return unique_passwords
+    # Remove duplicates, but keep the order
+    return list(dict.fromkeys(passwords))
 
 
 def is_sample(filename_or_filepath: str) -> bool:
@@ -1321,20 +1300,14 @@ def get_media_duration(filepath: str) -> Optional[float]:
 
 
 def find_on_path(targets: str | tuple[str, ...]) -> Optional[str]:
-    """Search the PATH for a program and return full path"""
-    if sabnzbd.WINDOWS:
-        paths = os.getenv("PATH").split(";")
-    else:
-        paths = os.getenv("PATH").split(":")
-
+    """Search the PATH for a program and return full path.
+    When multiple targets are given, the first target that can be found is used"""
     if isinstance(targets, str):
         targets = (targets,)
 
-    for path in paths:
-        for target in targets:
-            target_path = os.path.abspath(os.path.join(path, target))
-            if os.path.isfile(target_path) and os.access(target_path, os.X_OK):
-                return target_path
+    for target in targets:
+        if target_path := shutil.which(target):
+            return os.path.abspath(target_path)
     return None
 
 
