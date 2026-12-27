@@ -883,6 +883,48 @@ class TestParring:
             assert postproc.parring(nzo) == (False, False)
         assert load_data(ONDISK_FILE, str(tmp_path)) == (ONDISK_VERSION, {"file.bin": [True, False]})
 
+    @staticmethod
+    def _parring_aborted_in(tmp_path, aborted_set: str, results: dict[str, tuple[bool, bool]]):
+        """Run parring() with the given par2_repair() results, aborting the job during one of the sets"""
+        nzo = make_mock_nzo(
+            admin_path=str(tmp_path),
+            download_path=str(tmp_path),
+            finished_files=[],
+            extrapars={setname: [] for setname in results},
+            pp_active=True,
+        )
+        nzo.sub_directories.return_value = []
+        nzo.on_disk.return_value = {}
+
+        def par2_repair(nzo, setname):
+            if setname == aborted_set:
+                nzo.pp_active = False
+            return results[setname]
+
+        with (
+            mock.patch("sabnzbd.postproc.par2_repair", side_effect=par2_repair) as mock_repair,
+            mock.patch("sabnzbd.postproc.rar_renamer"),
+            mock.patch.object(sabnzbd, "NzbQueue", create=True) as mock_queue,
+            mock.patch.object(sabnzbd, "Downloader", create=True),
+        ):
+            result = postproc.parring(nzo)
+        return result, [call.args[1] for call in mock_repair.call_args_list], mock_queue
+
+    def test_abort_after_another_set_needs_more_blocks(self, tmp_path):
+        result, _, mock_queue = self._parring_aborted_in(
+            tmp_path, "second", {"first": (True, False), "second": (False, False)}
+        )
+        mock_queue.add.assert_not_called()
+        assert result == (True, False)
+
+    def test_abort_leaves_the_remaining_sets_for_a_retry(self, tmp_path):
+        result, repaired, _ = self._parring_aborted_in(
+            tmp_path, "second", {"first": (False, True), "second": (False, True), "third": (False, True)}
+        )
+        assert result == (True, False)
+        assert repaired == ["first", "second"]
+        assert load_data(VERIFIED_FILE, str(tmp_path)) == {"first": True, "second": False}
+
 
 class TestProcessJobMissingArticles:
     """Verdict of process_job for jobs that finished downloading with missing articles"""
