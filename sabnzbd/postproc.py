@@ -500,6 +500,9 @@ def process_job(nzo: NzbObject) -> bool:
             # Fix encodings
             fix_unix_encoding(nzo.download_path)
 
+            if nzo.direct_unpacker:
+                nzo.direct_unpacker.take_over()
+
             # Generate extraction path, or use the one made by Direct Unpack
             tmp_workdir_complete, workdir_complete, file_sorter, one_folder, marker_file = prepare_extraction_path(nzo)
 
