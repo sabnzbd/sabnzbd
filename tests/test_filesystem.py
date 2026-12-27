@@ -1992,6 +1992,7 @@ class TestFixUnixEncoding:
         "broken, correct, unique",
         [
             ("fr\udce8.bin", "fr\u00e8.bin", "fr\u00e8.1.bin"),
+            ("It\udc92s.bin", "It\u2019s.bin", "It\u2019s.1.bin"),
         ],
     )
     def test_never_overwrites(self, fake_fs, broken, correct, unique):

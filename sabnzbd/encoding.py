@@ -21,7 +21,6 @@ sabnzbd.encoding - Unicode/byte translation functions
 
 import locale
 import unicodedata
-import charset_normalizer
 from xml.sax.saxutils import escape
 from typing import AnyStr
 
@@ -68,7 +67,6 @@ def correct_unknown_encoding(str_or_bytes_in: AnyStr) -> str:
     """Files created on Windows but unpacked/repaired on
     linux can result in invalid filenames. Try to fix this
     encoding by going to bytes and then back to unicode again.
-    Last resort we use charset_normalizer package.
     Always returns NFC-normalized Unicode.
     """
     # If already string, back to bytes
@@ -80,11 +78,11 @@ def correct_unknown_encoding(str_or_bytes_in: AnyStr) -> str:
         return unicode_nfc_normalize(ubtou(str_or_bytes_in))
     except UnicodeDecodeError:
         try:
-            # Try using 8-bit ASCII, if came from Windows
+            # Try the Western Windows code page, if came from Windows
+            return unicode_nfc_normalize(str_or_bytes_in.decode("cp1252"))
+        except UnicodeDecodeError:
+            # Not every byte is defined in cp1252, but ISO-8859-1 can decode anything
             return unicode_nfc_normalize(str_or_bytes_in.decode("ISO-8859-1"))
-        except ValueError:
-            # Last resort we use charset_normalizer
-            return unicode_nfc_normalize(str(charset_normalizer.from_bytes(str_or_bytes_in).best()))
 
 
 def xml_name(input_value) -> str:
