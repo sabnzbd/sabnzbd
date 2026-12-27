@@ -236,6 +236,21 @@ class TestRelaunch:
         assert json.loads(output.stdout) == args, output.stderr
 
 
+@pytest.mark.config({"log_level": 1})
+def test_loglevel_change_is_directly_applied():
+    logger = logging.Logger("test_loglevel")
+    handler = logging.NullHandler()
+    targets = [logger, handler]
+
+    SABnzbd.apply_loglevel(targets)
+    assert [target.level for target in targets] == [logging.INFO, logging.INFO]
+
+    sabnzbd.cfg.log_level.callback(lambda: SABnzbd.apply_loglevel(targets))
+    for log_level, expected in ((2, logging.DEBUG), (0, logging.WARNING), (-1, logging.FATAL)):
+        sabnzbd.cfg.log_level.set(log_level)
+        assert [target.level for target in targets] == [expected, expected]
+
+
 def test_wake_up_during_tasks_is_not_lost(monkeypatch):
     """The main loop should not wait if it was notified while it was not waiting"""
     monkeypatch.setattr(sabnzbd, "TRIGGER_RESTART", False)
@@ -283,3 +298,142 @@ class TestAllLocalhosts:
             mock.patch("sabnzbd.cfg.ipv6_hosting", return_value=ipv6_hosting),
         ):
             assert SABnzbd.all_localhosts() == expected
+
+
+class TestGetWebhost:
+    HOST_IP = "192.168.1.5"
+    LOCALHOSTS = ["::1", "127.0.0.1"]
+
+    @pytest.mark.parametrize(
+        "web_host, expected_host, expected_browserhost",
+        [
+            ("127.0.0.1", "127.0.0.1", "127.0.0.1"),
+            ("0.0.0.0", "0.0.0.0", "localhost"),
+            ("::", "::", "localhost"),
+            ("[::]", "::", "localhost"),
+            ("::1", "::1", "::1"),
+            ("[::1]", "[::1]", "[::1]"),
+            ("", HOST_IP, HOST_IP),
+            ("both", HOST_IP, HOST_IP),
+            ("only-ipv4", "only-ipv4", "only-ipv4"),
+            ("unknown", "0.0.0.0", "localhost"),
+        ],
+    )
+    @pytest.mark.platform("win32")
+    def test_hosts(self, web_host, expected_host, expected_browserhost):
+        both = ["fd00::1", self.HOST_IP]
+        with fake_getaddrinfo(**{"localhost": self.LOCALHOSTS, "": both, "both": both, "only-ipv4": [self.HOST_IP]}):
+            host, port, browserhost, https_port = SABnzbd.get_webhost(web_host, 8080, None)
+        assert (host, browserhost) == (expected_host, expected_browserhost)
+        assert (port, https_port) == (8080, 0)
+
+    @pytest.mark.parametrize(
+        "platform, expected_host, expected_browserhost",
+        [
+            ("win32", "localhost", "localhost"),
+            ("macos", "127.0.0.1", "localhost"),
+            ("linux", "127.0.0.1", "127.0.0.1"),
+        ],
+    )
+    @pytest.mark.platform()
+    def test_localhost(self, platform, expected_host, expected_browserhost):
+        with (
+            fake_getaddrinfo(localhost=self.LOCALHOSTS),
+            mock.patch("SABnzbd.ip_extract", return_value=self.LOCALHOSTS),
+        ):
+            host, _, browserhost, _ = SABnzbd.get_webhost("localhost", 8080, None)
+        assert (host, browserhost) == (expected_host, expected_browserhost)
+
+    def test_same_ports(self):
+        """HTTPS is disabled if it can't have its own port"""
+        with fake_getaddrinfo():
+            assert SABnzbd.get_webhost("127.0.0.1", 9090, 9090) == ("127.0.0.1", 9090, "127.0.0.1", 9090)
+        assert not sabnzbd.cfg.enable_https()
+
+
+class SABnzbdExit(Exception):
+    """Raised instead of really stopping the process"""
+
+
+class TestSelectWebPort:
+    @pytest.fixture(autouse=True)
+    def mocks(self):
+        with (
+            mock.patch("SABnzbd.port_is_free", return_value=False) as self.port_is_free,
+            mock.patch("SABnzbd.find_free_port", return_value=8085) as self.find_free_port,
+            mock.patch("SABnzbd.get_from_url", return_value=None) as self.get_from_url,
+            mock.patch("SABnzbd.upload_file_to_sabnzbd") as self.upload_file,
+            mock.patch("SABnzbd.launch_a_browser") as self.launch_a_browser,
+            mock.patch("SABnzbd.abort_and_show_error", side_effect=SABnzbdExit) as self.abort,
+            mock.patch("SABnzbd.exit_sab", side_effect=SABnzbdExit) as self.exit_sab,
+        ):
+            yield
+
+    @staticmethod
+    def select(scheme="http", url=None, upload_nzbs=(), new_instance=False):
+        return SABnzbd.select_web_port(scheme, "0.0.0.0", 8080, "localhost", url, upload_nzbs, None, new_instance)
+
+    def test_free_port(self):
+        self.port_is_free.return_value = True
+        assert self.select() == 8080
+        self.get_from_url.assert_not_called()
+        self.find_free_port.assert_not_called()
+
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    @pytest.mark.config({"url_base": "/sabnzbd"})
+    def test_port_used_by_other_program(self, scheme):
+        assert self.select(scheme) == 8085
+        self.get_from_url.assert_called_once_with("%s://localhost:8080/sabnzbd/api?&mode=version" % scheme)
+        self.find_free_port.assert_called_once_with("0.0.0.0", 8080)
+
+    def test_no_free_port(self):
+        self.find_free_port.return_value = None
+        assert self.select() == 8080
+
+    def test_url_of_registry_is_used(self):
+        assert self.select(url="http://registry:1234/api?apikey=key") == 8085
+        self.get_from_url.assert_called_once_with("http://registry:1234/api?apikey=key&mode=version")
+
+    @pytest.mark.config({"fixed_ports": True})
+    def test_fixed_port(self):
+        with pytest.raises(SABnzbdExit):
+            self.select()
+        self.abort.assert_called_once_with("localhost", 8080)
+        self.find_free_port.assert_not_called()
+
+    @pytest.mark.config({"url_base": "/sabnzbd"})
+    def test_already_running(self):
+        self.get_from_url.return_value = "5.3.0"
+        with pytest.raises(SABnzbdExit):
+            self.select()
+        self.launch_a_browser.assert_called_once_with("http://localhost:8080/sabnzbd/", force=True)
+        self.exit_sab.assert_called_once_with(0)
+
+    def test_already_running_with_nzbs(self):
+        self.get_from_url.return_value = "5.3.0"
+        with pytest.raises(SABnzbdExit):
+            self.select(upload_nzbs=["first.nzb", "second.nzb"])
+        assert [call.args[1] for call in self.upload_file.call_args_list] == ["first.nzb", "second.nzb"]
+        self.launch_a_browser.assert_not_called()
+        self.exit_sab.assert_called_once_with(0)
+
+    def test_new_instance(self):
+        """Should use another port, even if SABnzbd is already running"""
+        self.get_from_url.return_value = "5.3.0"
+        assert self.select(new_instance=True) == 8085
+        self.get_from_url.assert_not_called()
+
+
+def test_evaluate_inipath(tmp_path):
+    existing_file = tmp_path / "settings"
+    existing_file.touch()
+    (tmp_path / "backup.bak").touch()
+
+    assert SABnzbd.evaluate_inipath(tmp_path) == str(tmp_path / "sabnzbd.ini")
+    assert SABnzbd.evaluate_inipath(tmp_path / "sub" / "..") == str(tmp_path / "sabnzbd.ini")
+    assert SABnzbd.evaluate_inipath(existing_file) == str(existing_file)
+    assert SABnzbd.evaluate_inipath(str(tmp_path / "backup")) == str(tmp_path / "backup")
+    # Only something with an extension can be a new file
+    assert SABnzbd.evaluate_inipath(tmp_path / "new.ini") == str(tmp_path / "new.ini")
+    assert SABnzbd.evaluate_inipath(tmp_path / "new") == str(tmp_path / "new" / "sabnzbd.ini")
+    assert SABnzbd.evaluate_inipath(tmp_path / ".new") == str(tmp_path / ".new" / "sabnzbd.ini")
