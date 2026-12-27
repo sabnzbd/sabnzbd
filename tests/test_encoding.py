@@ -32,6 +32,15 @@ class TestEncoding:
         # Windows encoding in string that's already UTF8
         assert "demotöwers" == enc.correct_unknown_encoding("demot\udcf6wers")
 
+    def test_correct_unknown_encoding_cp1252(self):
+        # Characters that only exist in the Windows code page, not in ISO-8859-1
+        assert "It\u2019s \u20ac 5 \u2013 x.mkv" == enc.correct_unknown_encoding(b"It\x92s \x80 5 \x96 x.mkv")
+        assert "It\u2019s" == enc.correct_unknown_encoding("It\udc92s")
+        # Not defined in the Windows code page, but should never fail or lose data
+        assert "\x81è.bin" == enc.correct_unknown_encoding(b"\x81\xe8.bin")
+        for value in range(256):
+            assert len(enc.correct_unknown_encoding(bytes([value]))) == 1
+
     def test_correct_unknown_encoding_nfc_normalization(self):
         """Verify that correct_unknown_encoding always returns NFC-normalized strings.
 
