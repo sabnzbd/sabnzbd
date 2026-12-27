@@ -35,11 +35,11 @@ import socket
 import subprocess
 import multiprocessing
 import ssl
-import shlex
 import time
 import re
 import gc
 import threading
+from collections import deque
 from typing import Any
 
 try:
@@ -125,14 +125,15 @@ except ImportError:
         print("Sorry, requires Python module PyWin32.")
         sys.exit(1)
 
-# Global for this module, signaling loglevel change
-LOG_FLAG = False
+# Used with the log_level setting, which starts at -1
+LOGLEVELS = (logging.FATAL, logging.WARNING, logging.INFO, logging.DEBUG)
 
 
-def guard_loglevel():
-    """Callback function for guarding loglevel"""
-    global LOG_FLAG
-    LOG_FLAG = True
+def apply_loglevel(targets: list[logging.Logger | logging.Handler]):
+    """Apply the configured loglevel to the logger and its handlers"""
+    level = LOGLEVELS[sabnzbd.cfg.log_level() + 1]
+    for target in targets:
+        target.setLevel(level)
 
 
 class GUIHandler(logging.Handler):
@@ -143,8 +144,7 @@ class GUIHandler(logging.Handler):
     def __init__(self, size):
         """Initializes the handler"""
         logging.Handler.__init__(self)
-        self._size: int = size
-        self.store: list[dict[str, Any]] = []
+        self.store: deque[dict[str, Any]] = deque(maxlen=size)
 
     def emit(self, record: logging.LogRecord):
         """Emit a record by adding it to our private queue"""
@@ -178,20 +178,19 @@ class GUIHandler(logging.Handler):
             else:
                 sabnzbd.notifier.send_notification(T("Error"), parsed_msg, "error")
 
-        # Loose the oldest record
-        if len(self.store) >= self._size:
-            self.store.pop(0)
+        # Drops the oldest record if we are at the limit
         self.store.append(warning)
 
     def clear(self):
-        self.store = []
+        # Use a new one, because emit() could be looping over the current one
+        self.store = deque(maxlen=self.store.maxlen)
 
     def count(self):
         return len(self.store)
 
     def content(self):
-        """Return an array with last records"""
-        return self.store
+        """Return a list with last records"""
+        return list(self.store)
 
 
 def print_help():
@@ -527,15 +526,12 @@ def get_webhost(web_host, web_port, https_port):
         if ipv6 and ipv4:
             # To protect Firefox users, use numeric IP
             web_host = hostip
-            browserhost = hostip
         else:
             web_host = socket.gethostname()
-            browserhost = web_host
+        browserhost = web_host
 
     # 0.0.0.0 will listen on all ipv4 interfaces (no ipv6 addresses)
-    elif web_host == "0.0.0.0":
-        # Just take the gamble for this
-        web_host = "0.0.0.0"
+    elif web_host in ("0.0.0.0", localhost):
         browserhost = localhost
 
     # :: will listen on all ipv6 and ipv4 interfaces
@@ -544,18 +540,9 @@ def get_webhost(web_host, web_port, https_port):
         # Assume '::1' == 'localhost'
         browserhost = localhost
 
-    # IPV6 address
-    elif "[" in web_host or ":" in web_host:
+    # IPV6 or numeric IPV4 address
+    elif "[" in web_host or ":" in web_host or web_host.replace(".", "").isdigit():
         browserhost = web_host
-
-    # IPV6 numeric address
-    elif web_host.replace(".", "").isdigit():
-        # IPV4 numerical
-        browserhost = web_host
-
-    elif web_host == localhost:
-        web_host = localhost
-        browserhost = localhost
 
     else:
         # If on APIPA, use numerical IP, to help FireFoxers
@@ -571,9 +558,6 @@ def get_webhost(web_host, web_port, https_port):
                 socket.getaddrinfo(web_host, None)
             except socket.error:
                 web_host = web_host_lookup
-
-    if ipv6 and ipv4 and web_host == "" and sabnzbd.WINDOWS:
-        helpful_warning(T("Please be aware the 0.0.0.0 hostname will need an IPv6 address for external access"))
 
     if web_host == "localhost" and not sabnzbd.WINDOWS and not sabnzbd.MACOS:
         # On the Ubuntu family, localhost leads to problems for CherryPy
@@ -622,7 +606,7 @@ def is_sabnzbd_running(url):
 
 
 def check_for_sabnzbd(url, upload_nzbs, allow_browser=True):
-    """Check for a running instance of sabnzbd on this port
+    """Check for a running instance of sabnzbd on this port, exits if there is one.
     allow_browser==True|None will launch the browser, False will not.
     """
     if allow_browser is None:
@@ -640,8 +624,25 @@ def check_for_sabnzbd(url, upload_nzbs, allow_browser=True):
             url = url[: url.rfind("/") + 1]
             launch_a_browser(url, force=allow_browser)
         exit_sab(0)
-        return True
-    return False
+
+
+def select_web_port(scheme, host, port, browserhost, url, upload_nzbs, autobrowser, new_instance):
+    """Return the port to use for the web-interface, which is the first free one from the given port.
+    Exits if SABnzbd is already running there, or if we are not allowed to use another port.
+    """
+    if port_is_free_or_abort(host, port, browserhost):
+        return port
+
+    if not new_instance:
+        url = url or "%s://%s:%s%s/api?" % (scheme, browserhost, port, sabnzbd.cfg.url_base())
+        check_for_sabnzbd(url, upload_nzbs, autobrowser)
+
+    # Bail out if we have fixed our ports after first start-up
+    if sabnzbd.cfg.fixed_ports():
+        abort_and_show_error(browserhost, port)
+
+    # Keep the port if there is no free one, starting the web-interface will show the error
+    return find_free_port_or_abort(host, port, browserhost) or port
 
 
 def evaluate_inipath(path):
@@ -650,7 +651,7 @@ def evaluate_inipath(path):
     but not a leading dot.
     foldername is enough, the standard name will be appended.
     """
-    path = os.path.normpath(os.path.abspath(path))
+    path = os.path.abspath(path)
     inipath = os.path.join(path, DEF_INI_FILE)
     if os.path.isdir(path):
         return inipath
@@ -676,7 +677,7 @@ def commandline_handler():
     try:
         opts, args = getopt.getopt(
             sys.argv[1:],
-            "phdvncwl:s:f:b:2:",
+            "phdvncwl:s:f:b:",
             [
                 "pause",
                 "help",
@@ -743,24 +744,15 @@ def commandline_handler():
                 serv_opts.append(arg)
         else:
             if opt == "-f":
-                arg = os.path.normpath(os.path.abspath(arg))
+                arg = os.path.abspath(arg)
             sab_opts.append((opt, arg))
 
     # The options have to be in front of the command, otherwise pywin32 does not see them
-    serv_opts = [os.path.normpath(os.path.abspath(sys.argv[0])), *serv_opts]
+    serv_opts = [os.path.abspath(sys.argv[0]), *serv_opts]
     if service:
         serv_opts.extend(args)
 
     return service, sab_opts, serv_opts, upload_nzbs
-
-
-def get_f_option(opts):
-    """Return value of the -f option"""
-    for opt, arg in opts:
-        if opt == "-f":
-            return arg
-    else:
-        return None
 
 
 def relaunch():
@@ -773,11 +765,7 @@ def relaunch():
             # raw binary in Terminal.app — issue #3455.
             from Foundation import NSBundle
 
-            subprocess.Popen(
-                'open -n "%s" --args %s'
-                % (NSBundle.mainBundle().bundlePath(), " ".join(shlex.quote(arg) for arg in sys.argv[1:])),
-                shell=True,
-            )
+            subprocess.Popen(["open", "-n", str(NSBundle.mainBundle().bundlePath()), "--args", *sys.argv[1:]])
         elif sabnzbd.WIN_SERVICE:
             # Use external service handler to do the restart
             # Wait 5 seconds to clean up
@@ -804,7 +792,6 @@ def replace_process(args):
 
 
 def main():
-    global LOG_FLAG
     import sabnzbd  # Due to ApplePython bug
 
     autobrowser = None
@@ -834,9 +821,7 @@ def main():
     _service, sab_opts, _serv_opts, upload_nzbs = commandline_handler()
 
     for opt, arg in sab_opts:
-        if opt == "--servicecall":
-            sabnzbd.MY_FULLNAME = arg
-        elif opt in ("-d", "--daemon"):
+        if opt in ("-d", "--daemon"):
             if not sabnzbd.WINDOWS:
                 fork = True
             autobrowser = False
@@ -908,7 +893,7 @@ def main():
         elif opt == "--inet_exposure":
             inet_exposure = arg
 
-    sabnzbd.MY_FULLNAME = os.path.normpath(os.path.abspath(sabnzbd.MY_FULLNAME))
+    sabnzbd.MY_FULLNAME = os.path.abspath(sabnzbd.MY_FULLNAME)
     sabnzbd.MY_NAME = get_filename(sabnzbd.MY_FULLNAME)
     sabnzbd.DIR_PROG = os.path.dirname(sabnzbd.MY_FULLNAME)
     sabnzbd.DIR_INTERFACES = real_path(sabnzbd.DIR_PROG, DEF_INTERFACES)
@@ -919,13 +904,9 @@ def main():
     console_logging = console_logging or sys.executable.endswith("console.exe") or not hasattr(sys, "frozen")
     console_logging = console_logging and not sabnzbd.DAEMON
 
-    LOGLEVELS = (logging.FATAL, logging.WARNING, logging.INFO, logging.DEBUG)
-
     # Setup primary logging to prevent default console logging
     gui_log = GUIHandler(MAX_WARNINGS)
     gui_log.setLevel(logging.WARNING)
-    format_gui = "%(asctime)s\n%(levelname)s\n%(message)s"
-    gui_log.setFormatter(logging.Formatter(format_gui))
     sabnzbd.GUIHANDLER = gui_log
 
     # Create logger
@@ -952,7 +933,7 @@ def main():
     # All system data dirs are relative to the place we found the INI file
     sabnzbd.DIR_LCLDATA = os.path.dirname(inifile)
 
-    if not os.path.exists(inifile) and not os.path.exists(inifile + ".bak") and not os.path.exists(sabnzbd.DIR_LCLDATA):
+    if not os.path.exists(sabnzbd.DIR_LCLDATA):
         try:
             os.makedirs(sabnzbd.DIR_LCLDATA)
         except IOError:
@@ -988,45 +969,18 @@ def main():
     url = None
     if sabnzbd.WINDOWS and not new_instance:
         url = get_connection_info(inifile)
-        if url and check_for_sabnzbd(url, upload_nzbs, autobrowser):
-            exit_sab(0)
+        if url:
+            check_for_sabnzbd(url, upload_nzbs, autobrowser)
 
-    # SSL
-    if enable_https:
-        port = https_port or web_port
-        if not port_is_free_or_abort(web_host, port, browserhost):
-            if not url:
-                url = "https://%s:%s%s/api?" % (browserhost, port, sabnzbd.cfg.url_base())
-            if new_instance or not check_for_sabnzbd(url, upload_nzbs, autobrowser):
-                # Bail out if we have fixed our ports after first start-up
-                if sabnzbd.cfg.fixed_ports():
-                    abort_and_show_error(browserhost, web_port)
-                # Find free port to bind
-                newport = find_free_port_or_abort(web_host, port, browserhost)
-                if newport:
-                    # Save the new port
-                    if https_port:
-                        https_port = newport
-                        sabnzbd.cfg.https_port.set(newport)
-                    else:
-                        # In case HTTPS == HTTP port
-                        web_port = newport
-                        sabnzbd.cfg.web_port.set(newport)
-
-    # NonSSL check if there's no HTTPS or we only use 1 port
-    if not (enable_https and not https_port):
-        if not port_is_free_or_abort(web_host, web_port, browserhost):
-            if not url:
-                url = "http://%s:%s%s/api?" % (browserhost, web_port, sabnzbd.cfg.url_base())
-            if new_instance or not check_for_sabnzbd(url, upload_nzbs, autobrowser):
-                # Bail out if we have fixed our ports after first start-up
-                if sabnzbd.cfg.fixed_ports():
-                    abort_and_show_error(browserhost, web_port)
-                # Find free port to bind
-                port = find_free_port_or_abort(web_host, web_port, browserhost)
-                if port:
-                    sabnzbd.cfg.web_port.set(port)
-                    web_port = port
+    # Make sure we use free ports, and save them if they changed
+    port_args = (browserhost, url, upload_nzbs, autobrowser, new_instance)
+    if enable_https and https_port:
+        https_port = select_web_port("https", web_host, https_port, *port_args)
+        sabnzbd.cfg.https_port.set(str(https_port))
+    # Without a separate HTTPS port, the HTTP port is used for HTTPS
+    scheme = "https" if enable_https and not https_port else "http"
+    web_port = select_web_port(scheme, web_host, web_port, *port_args)
+    sabnzbd.cfg.web_port.set(web_port)
 
     # We found a port, now we never check again
     sabnzbd.cfg.fixed_ports.set(True)
@@ -1050,13 +1004,11 @@ def main():
     logging.raiseExceptions = 0
 
     # Log-related constants we always need
-    if logging_level is None:
-        logging_level = sabnzbd.cfg.log_level()
-    else:
+    if logging_level is not None:
         sabnzbd.cfg.log_level.set(logging_level)
 
-    logformat = "%(asctime)s::%(levelname)s::[%(module)s:%(lineno)d] %(message)s"
-    logger.setLevel(LOGLEVELS[logging_level + 1])
+    log_formatter = logging.Formatter("%(asctime)s::%(levelname)s::[%(module)s:%(lineno)d] %(message)s")
+    log_targets = [logger]
 
     try:
         if not no_file_log:
@@ -1064,28 +1016,30 @@ def main():
             rollover_log = logging.handlers.RotatingFileHandler(
                 sabnzbd.LOGFILE, "a+", sabnzbd.cfg.log_size(), sabnzbd.cfg.log_backups()
             )
-            # Set the level here as well as on the logger, so records that were
-            # created at a higher level and lowered afterwards are also dropped
-            rollover_log.setLevel(LOGLEVELS[logging_level + 1])
-            rollover_log.setFormatter(logging.Formatter(logformat))
+            rollover_log.setFormatter(log_formatter)
             logger.addHandler(rollover_log)
-
+            log_targets.append(rollover_log)
     except IOError:
         print("Error:")
         print("Can't write to logfile")
         exit_sab(2)
 
+    if console_logging:
+        console = logging.StreamHandler(stream=sys.stdout)
+        console.setFormatter(log_formatter)
+        logger.addHandler(console)
+        log_targets.append(console)
+
+    # Set the level on the handlers as well as on the logger, so records that were
+    # created at a higher level and lowered afterwards are also dropped
+    apply_loglevel(log_targets)
+    sabnzbd.cfg.log_level.callback(lambda: apply_loglevel(log_targets))
+
     # Fork on non-Windows processes
-    if fork and not sabnzbd.WINDOWS:
+    if fork:
         daemonize()
-    else:
-        if console_logging:
-            console = logging.StreamHandler(stream=sys.stdout)
-            console.setLevel(LOGLEVELS[logging_level + 1])
-            console.setFormatter(logging.Formatter(logformat))
-            logger.addHandler(console)
-        if no_file_log:
-            logging.info("Console logging only")
+    elif no_file_log:
+        logging.info("Console logging only")
 
     # Start SABnzbd
     logging.info("--------------------------------")
@@ -1157,17 +1111,17 @@ def main():
             logging.warning(T("Disabled HTTPS because of missing CERT and KEY files"))
             enable_https = False
             sabnzbd.cfg.enable_https.set(False)
-
-        # So the cert and key files do exist, now let's check if they are valid:
-        trialcontext = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        try:
-            trialcontext.load_cert_chain(https_cert, https_key)
-            logging.info("HTTPS keys are OK")
-        except Exception:
-            logging.warning(T("Disabled HTTPS because of invalid CERT and KEY files"))
-            logging.info("Traceback: ", exc_info=True)
-            enable_https = False
-            sabnzbd.cfg.enable_https.set(False)
+        else:
+            # So the cert and key files do exist, now let's check if they are valid:
+            trialcontext = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            try:
+                trialcontext.load_cert_chain(https_cert, https_key)
+                logging.info("HTTPS keys are OK")
+            except Exception:
+                logging.warning(T("Disabled HTTPS because of invalid CERT and KEY files"))
+                logging.info("Traceback: ", exc_info=True)
+                enable_https = False
+                sabnzbd.cfg.enable_https.set(False)
 
     # Starting of the webserver
     # Determine if this system has multiple definitions for 'localhost'
@@ -1196,8 +1150,6 @@ def main():
     # Overwrite inet_exposure from command-line for VPS-setups
     if inet_exposure:
         sabnzbd.cfg.inet_exposure.set(inet_exposure)
-
-    sabnzbd.cfg.log_level.callback(guard_loglevel)
 
     # Create a record of the active cert/key/chain files, for use with config.create_config_backup()
     if enable_https:
@@ -1309,16 +1261,6 @@ def main():
         sabnzbd.MAIN_LOOP_EVENT.wait(3)
         sabnzbd.MAIN_LOOP_EVENT.clear()
         timer += 1
-
-        # Check for loglevel changes
-        if LOG_FLAG:
-            LOG_FLAG = False
-            level = LOGLEVELS[sabnzbd.cfg.log_level() + 1]
-            logger.setLevel(level)
-            if console_logging:
-                console.setLevel(level)
-            if not no_file_log:
-                rollover_log.setLevel(level)
 
         # 300 sec polling tasks
         if not timer % 100:
@@ -1474,8 +1416,7 @@ def handle_windows_service():
     if service:
         if service in ("install", "update"):
             # In this case check for required parameters
-            path = get_f_option(sab_opts)
-            if not path:
+            if not dict(sab_opts).get("-f"):
                 print("The -f <path> parameter is required.\n" "Use: -f <path> %s" % service)
                 return True
 
