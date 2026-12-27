@@ -616,6 +616,7 @@ def process_job(nzo: NzbObject) -> bool:
                         clip_path(workdir_complete),
                     )
                     logging.info("Traceback: ", exc_info=True)
+                    workdir_complete = tmp_workdir_complete
                     # Better disable sorting because filenames are all off now
                     file_sorter.sorter_active = False
 
