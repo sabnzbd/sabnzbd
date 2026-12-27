@@ -28,7 +28,7 @@ import time
 import pytest
 import requests
 
-import sabnzbd.encoding
+import sabnzbd
 from sabnzbd.filesystem import save_compressed
 from sabnzbd.constants import JOB_ADMIN
 from tests.testhelper import (
@@ -117,15 +117,15 @@ class TestSamplePostProc:
         }
         env = os.environ.copy()
         env.update(script_env)
+        # Make sure the output is always UTF-8
+        env["PYTHONUTF8"] = "1"
 
         # Run script and check output
-        script_call = subprocess.Popen([sys.executable, "scripts/Sample-PostProc.py"], stdout=subprocess.PIPE, env=env)
+        script_call = subprocess.Popen(
+            [sys.executable, "scripts/Sample-PostProc.py"], stdout=subprocess.PIPE, env=env, encoding="utf-8"
+        )
         script_output, _errs = script_call.communicate(timeout=15)
         assert script_call.returncode == 0
-
-        # This is a bit bad, since we use our own function
-        # But in a way it is also a test if the function does its job!
-        script_output = sabnzbd.encoding.platform_btou(script_output)
 
         # Check if all parameters are there
         for key, value in script_env.items():
@@ -138,9 +138,8 @@ class TestExtractPot:
         script_call = [sys.executable, "tools/extract_pot.py"]
 
         # Run script and check output
-        script_call = subprocess.Popen(script_call, stdout=subprocess.PIPE)
+        script_call = subprocess.Popen(script_call, stdout=subprocess.PIPE, text=True)
         script_output, _errs = script_call.communicate(timeout=15)
-        script_output = sabnzbd.encoding.platform_btou(script_output)
 
         # Success message?
         assert "Creating POT file" in script_output
