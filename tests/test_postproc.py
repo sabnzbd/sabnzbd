@@ -437,6 +437,23 @@ class TestQueueChoice:
         assert post_processor.slow_queue.empty()
 
 
+class TestCancelPP:
+    def test_cancels_a_job_that_is_not_first_in_the_queue(self):
+        first, active = (make_mock_nzo(nzo_id=nzo_id, pp_active=nzo_id == "active") for nzo_id in ("first", "active"))
+        with mock.patch.object(postproc.PostProcessor, "load"):
+            post_processor = postproc.PostProcessor()
+        post_processor.history_queue = [first, active]
+        post_processor.external_process = mock.Mock()
+
+        assert post_processor.cancel_pp(["active"])
+
+        assert not active.pp_active
+        active.abort_direct_unpacker.assert_called_once()
+        post_processor.external_process.kill.assert_called_once()
+        first.abort_direct_unpacker.assert_not_called()
+        assert not post_processor.cancel_pp(["unknown"])
+
+
 class TestGetLastLine:
     @pytest.mark.parametrize(
         "txt, expected",
