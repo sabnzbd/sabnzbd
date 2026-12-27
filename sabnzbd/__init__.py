@@ -25,7 +25,7 @@ from typing import Optional
 import platform
 import concurrent.futures
 import sys
-from threading import Lock, Condition
+from threading import Event, Lock
 
 ##############################################################################
 # Determine platform flags
@@ -178,8 +178,8 @@ WEBUI_READY = False
 LAST_HISTORY_UPDATE = 1
 RESTORE_DATA = None
 
-# Condition used to handle the main loop in SABnzbd.py
-SABSTOP_CONDITION = Condition(Lock())
+# Used to wake up the main loop in SABnzbd.py
+MAIN_LOOP_EVENT = Event()
 SHUTDOWN_LOCK = Lock()
 
 # General threadpool
@@ -436,8 +436,7 @@ def halt():
 
 def notify_shutdown_loop():
     """Trigger the main loop to wake up"""
-    with sabnzbd.SABSTOP_CONDITION:
-        sabnzbd.SABSTOP_CONDITION.notify()
+    sabnzbd.MAIN_LOOP_EVENT.set()
 
 
 def shutdown_program():
