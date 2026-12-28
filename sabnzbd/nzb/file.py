@@ -361,7 +361,7 @@ class NzbFile(TryList):
                     self.nzo.verify_nzf_filename(self)
                     # Par2 can name a file inside a sub-directory of the job, write it there
                     filename = sanitize_filename(self.filename, allow_subdirs=True)
-                    self.filename, self.filepath = self.nzo.get_unique_filepath(filename)
+                    self.filename, self.filepath = self.nzo.get_unique_filepath(filename, self)
         return self.filepath
 
     @property

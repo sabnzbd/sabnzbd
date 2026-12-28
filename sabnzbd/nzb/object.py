@@ -1656,16 +1656,16 @@ class NzbObject(TryList):
                     sub_dirs.add(path)
         return sub_dirs
 
-    def remove_leftover_file(self, path: str) -> bool:
+    def remove_leftover_file(self, path: str, new_nzf: Optional[NzbFile] = None) -> bool:
         """Remove a file an unclean stop left behind, that a restored job does not know it wrote.
-        Returns False when the file has to stay"""
+        Returns False when the file has to stay. The name is for new_nzf, so it does not count as an owner"""
         if not self.restored or os.path.islink(path) or not os.path.isfile(path):
             return False
         if points_outside(self.download_path, path) or points_into_admin_dir(path, self.download_path):
             return False
         try:
             for nzf in self.files_table.values():
-                if nzf.filepath or nzf.deleted:
+                if nzf is not new_nzf and (nzf.filepath or nzf.deleted):
                     known = os.path.join(self.download_path, nzf.filename)
                     if os.path.exists(known) and os.path.samefile(known, path):
                         return False
@@ -1676,9 +1676,9 @@ class NzbObject(TryList):
         return True
 
     @synchronized()
-    def get_unique_filepath(self, filename: str) -> tuple[str, str]:
+    def get_unique_filepath(self, filename: str, new_nzf: Optional[NzbFile] = None) -> tuple[str, str]:
         """
-        Ensure a unique filepath by appending .N before extension if needed.
+        Ensure a unique filepath for new_nzf by appending .N before extension if needed.
         The filename can name a sub-directory of the job, that folder is created here.
         Returns the (unique) filename relative to the download folder and its full path.
         """
@@ -1687,7 +1687,7 @@ class NzbObject(TryList):
         candidate = filename
         path = os.path.join(directory, candidate)
         num = 1
-        while candidate in self.filenames or (os.path.lexists(path) and not self.remove_leftover_file(path)):
+        while candidate in self.filenames or (os.path.lexists(path) and not self.remove_leftover_file(path, new_nzf)):
             candidate = f"{base_name}.{num}{ext}"
             path = os.path.join(directory, candidate)
             num += 1

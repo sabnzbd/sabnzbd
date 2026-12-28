@@ -261,6 +261,21 @@ class TestNzbQueue:
         assert unknown.prepare_filepath() == nzo.files[1].filepath
         assert not os.path.exists(unknown.filepath)
 
+    def test_restore_replaces_the_leftover_of_a_finished_file(self):
+        """A file of one article is finished before it has a path"""
+        q = NzbQueue()
+        nzo = self._queue_job(q, "finished", files=2, articles=1)
+        q.save()
+        filepath = Path(nzo.files[0].prepare_filepath())
+        filepath.write_bytes(b"partial")
+
+        restored = self._restore(nzo)
+        nzf = restored.files[0]
+        restored.remove_article(nzf.decodetable[0], True)
+        assert nzf.deleted
+        assert nzf.prepare_filepath() == str(filepath)
+        assert not filepath.exists()
+
     @pytest.mark.parametrize("name", ["file0.bin", "FILE0.bin"])
     @pytest.mark.parametrize("has_path", [True, False])
     def test_restore_keeps_files_that_belong_to_another_file(self, has_path, name):
