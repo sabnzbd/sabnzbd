@@ -1488,110 +1488,8 @@ msgid "Indexer %s search failed: %s"
 msgstr ""
 
 #: sabnzbd/panic.py
-msgid "Problem with"
-msgstr "Problem med"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd needs a free tcp/ip port for its internal web server.<br>\n"
-"    Port %s on %s was tried , but it is not available.<br>\n"
-"    Some other software uses the port or SABnzbd is already running.<br>\n"
-"    <br>\n"
-"    Please restart SABnzbd with a different port number."
-msgstr ""
-"\n"
-"    SABnzbd trenger en ledig TCP/IP-port for sin interne webserver.<br>\n"
-"    Port %s på %s ble forsøkt brukt, men er utilgjengelig.<br>\n"
-"    Enten er porten allerede i bruk av et annet program, eller så kjører SABnzbd fra før av.<br>\n"
-"    <br>\n"
-"    Start SABnzbd på nytt med et annet portnummer."
-
-#: sabnzbd/panic.py
-msgid ""
-"If you get this error message again, please try a different number.<br>"
-msgstr "Prøv et annet nummer hvis du får denne feilmeldingen på nytt.<br>"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd is not allowed to use port %s on %s.<br>\n"
-"    Low port numbers are reserved for privileged processes on most systems,\n"
-"    so the port itself is available but cannot be claimed.<br>\n"
-"    <br>\n"
-"    Either run SABnzbd with the privileges needed for that port, or restart it\n"
-"    with a port number of 1024 or higher."
-msgstr ""
-
-#: sabnzbd/panic.py
-msgid ""
-"To keep using the low port, put a reverse proxy in front of SABnzbd "
-"instead.<br>"
-msgstr ""
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd needs a valid host address for its internal web server.<br>\n"
-"    You have specified an invalid address.<br>\n"
-"    Safe values are <b>localhost</b> and <b>0.0.0.0</b><br>\n"
-"    <br>\n"
-"    Please restart SABnzbd with a proper host address."
-msgstr ""
-"\n"
-"    SABnzbd krever en gyldig adresse for sin interne webserver.<br>\n"
-"    Du har spesifisert en ugyldig adresse.<br>\n"
-"    Korrekte verdier er <b>localhost</b> og <b>0.0.0.0</b><br>\n"
-"    <br>\n"
-"    Vennligst start SABnzbd på ny med en gyldig adresse."
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd detected saved data from an other SABnzbd version<br>\n"
-"    but cannot re-use the data of the other program.<br><br>\n"
-"    You may want to finish your queue first with the other program.<br><br>\n"
-"    After that, start this program with the \"--clean\" option.<br>\n"
-"    This will erase the current queue and history!<br>\n"
-"    SABnzbd read the file \"%s\"."
-msgstr ""
-"\n"
-"    SABnzbd oppdaget instillinger fra en annen SABnzbd-versjon<br>\n"
-"    men kan ikke bruke disse.<br><br>\n"
-"    Kanskje vil du fullføre nedlastingskøen i det gamle programmet først?<br><br>\n"
-"    Etter det kan du starte dette programmet med \"--clean\"-parameteren.<br>\n"
-"    Dette vil slette nedlastingskø og historie!<br>\n"
-"    SABnzbd leste filen \"%s\"."
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd cannot find its web interface files in %s.<br>\n"
-"    Please install the program again.<br>\n"
-"    <br>\n"
-msgstr ""
-"\n"
-"    SABnzbd kan ikke finne filene for webgrensesnittet i %s.<br>\n"
-"    Vennligst installer programmet på nytt.<br>\n"
-"    <br>\n"
-
-#: sabnzbd/panic.py
-msgid "SABnzbd detected a fatal error:"
-msgstr "SABnzbd oppdaget en kritisk feil:"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd detected that the file sqlite3.dll is missing.<br><br>\n"
-"    Some poorly designed virus-scanners remove this file.<br>\n"
-"    Please check your virus-scanner, try to re-install SABnzbd and complain to your virus-scanner vendor.<br>\n"
-"    <br>\n"
-msgstr ""
-"\n"
-"    SABnzbd oppdaget at filen sqlite3.dll is mangler.<br><br>\n"
-"    Enkelte antivirus-programmer fjerner denne filen.<br>\n"
-"    Vennligst sjekk ditt antivirusprogram og forsøk å installer SABnzbd på nytt.<br>\n"
-"    <br>\n"
+msgid "Fatal error"
+msgstr "Kritisk feil"
 
 #: sabnzbd/panic.py
 msgid "Press Startkey+R and type the line (example):"
@@ -1602,14 +1500,6 @@ msgid "Open a Terminal window and type the line (example):"
 msgstr "Åpne et terminalvindu og skriv inn linjen (eksempel):"
 
 #: sabnzbd/panic.py
-msgid "Program did not start!"
-msgstr "Programmet startet ikke!"
-
-#: sabnzbd/panic.py
-msgid "Fatal error"
-msgstr "Kritisk feil"
-
-#: sabnzbd/panic.py
 msgid ""
 "Unable to bind to port %s on %s. Some other software uses the port or "
 "SABnzbd is already running."
@@ -1618,6 +1508,34 @@ msgstr ""
 #: sabnzbd/panic.py
 msgid ""
 "Not allowed to bind to port %s on %s. Low ports need elevated privileges."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Use port 1024 or higher, or put a reverse proxy in front of SABnzbd to keep "
+"using the low port."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"%s is not a valid host address for the web interface. Safe values are "
+"localhost and 0.0.0.0."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"The queue in %s was saved by another SABnzbd version and cannot be used."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Finish the queue with that version first, or erase the current queue and "
+"history with --clean."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Cannot find the web interface files in %s. Please install SABnzbd again."
 msgstr ""
 
 #. Warning message

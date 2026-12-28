@@ -1562,117 +1562,8 @@ msgid "Indexer %s search failed: %s"
 msgstr "Dizinleyicide %s araması başarısız oldu: %s"
 
 #: sabnzbd/panic.py
-msgid "Problem with"
-msgstr "Şununla sorun"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd needs a free tcp/ip port for its internal web server.<br>\n"
-"    Port %s on %s was tried , but it is not available.<br>\n"
-"    Some other software uses the port or SABnzbd is already running.<br>\n"
-"    <br>\n"
-"    Please restart SABnzbd with a different port number."
-msgstr ""
-"\n"
-"    SABnzbd, dahili web sunucusu için boş bir tcp/ip bağlantı noktası gerektirir.<br>\n"
-"    Bağlantı noktası %s  %s üzerinde denendi, fakat müsait değil.<br>\n"
-"    Başka bir yazılım bağlantı noktasını kullanıyor veya SABnzb zaten çalışıyor.<br>\n"
-"    <br>\n"
-"    Lütfen SABnzbd'yi başka bir bağlantı noktası sayısı kullanarak tekrar başlatın."
-
-#: sabnzbd/panic.py
-msgid ""
-"If you get this error message again, please try a different number.<br>"
-msgstr "Bu hata mesajını tekrar alırsanız, lütfen başka bir sayı deneyin.<br>"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd is not allowed to use port %s on %s.<br>\n"
-"    Low port numbers are reserved for privileged processes on most systems,\n"
-"    so the port itself is available but cannot be claimed.<br>\n"
-"    <br>\n"
-"    Either run SABnzbd with the privileges needed for that port, or restart it\n"
-"    with a port number of 1024 or higher."
-msgstr ""
-"\n"
-"SABnzbd'nin %s bağlantı noktasını %s üzerinde kullanma izni yoktur. <br>\n"
-"Düşük bağlantı noktaları, sistemlerin çoğunluğunda imtiyazlı süreçler için ayrılmıştır, yani bağlantı noktası mevcuttur ama talep edilemezler.<br>\n"
-"<br>\n"
-"Ya SABnzbd'yi bu bağlantı noktası için ihtiyaç duyulan izinlerle çalıştırın ya da onu 1024 veya daha yüksek bir bağlantı noktası sayısı ile tekrar başlatın."
-
-#: sabnzbd/panic.py
-msgid ""
-"To keep using the low port, put a reverse proxy in front of SABnzbd "
-"instead.<br>"
-msgstr ""
-"Düşük bağlantı noktasını kullanmaya devam etmek için bunun yerine "
-"SABnzbd'nin önüne ters bir vekil sunucu koyun.<br>"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd needs a valid host address for its internal web server.<br>\n"
-"    You have specified an invalid address.<br>\n"
-"    Safe values are <b>localhost</b> and <b>0.0.0.0</b><br>\n"
-"    <br>\n"
-"    Please restart SABnzbd with a proper host address."
-msgstr ""
-"\n"
-"    SABnzbd, dahili web sunucusu için geçerli bir makine adresine ihtiyaç duyar.<br>\n"
-"    Geçersiz bir adres belirttiniz.<br>\n"
-"    Güvenli değerler şunlardır: <b>localhost</b> ve <b>0.0.0.0</b><br>\n"
-"    <br>\n"
-"    Lütfen SABnzbd'yi doğru bir makine adresiyle tekrar başlatın."
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd detected saved data from an other SABnzbd version<br>\n"
-"    but cannot re-use the data of the other program.<br><br>\n"
-"    You may want to finish your queue first with the other program.<br><br>\n"
-"    After that, start this program with the \"--clean\" option.<br>\n"
-"    This will erase the current queue and history!<br>\n"
-"    SABnzbd read the file \"%s\"."
-msgstr ""
-"\n"
-"    SABnzbd başka bir SABnzbd sürümünden kaydedilmiş veriler tespit etti<br>\n"
-"    fakat diğer programın verilerini tekrar kullanamaz.<br><br>\n"
-"    Evvela kuyruğunuzu diğer program ile tamamlamak isteyebilirsiniz.<br><br>\n"
-"    Ardından bu programı  \"--clean\" seçeneğiyle başlatın.<br>\n"
-"    Bu, güncel kuyruk ve tarihçeyi silecektir!<br>\n"
-"    SABnzbd, \"%s\" dosyasını okudu."
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd cannot find its web interface files in %s.<br>\n"
-"    Please install the program again.<br>\n"
-"    <br>\n"
-msgstr ""
-"\n"
-"    SABnzbd, %s konumunda kendi web arayüz dosyalarını bulamıyor.<br>\n"
-"    Lütfen programı tekrar kurun.<br>\n"
-"    <br>\n"
-
-#: sabnzbd/panic.py
-msgid "SABnzbd detected a fatal error:"
-msgstr "SABnzbd ölümcül bir hata tespit etti:"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd detected that the file sqlite3.dll is missing.<br><br>\n"
-"    Some poorly designed virus-scanners remove this file.<br>\n"
-"    Please check your virus-scanner, try to re-install SABnzbd and complain to your virus-scanner vendor.<br>\n"
-"    <br>\n"
-msgstr ""
-"\n"
-"    SABnzbd, sqlite3.dll dosyasının eksik olduğunu tespit etti.<br><br>\n"
-"    Bazı kötü tasarlanmış virüs tarayıcıları bu dosyayı kaldırmaktadır.<br>\n"
-"    Lütfen virüs tarayıcınızı kontrol edin, SABnzbd'yi tekrar kurmayı deneyin ve virüs tarayıcı sağlayıcınıza şikayette bulunun.<br>\n"
-"    <br>\n"
+msgid "Fatal error"
+msgstr "Ölümcül hata"
 
 #: sabnzbd/panic.py
 msgid "Press Startkey+R and type the line (example):"
@@ -1681,14 +1572,6 @@ msgstr "Başlatma tuşu+R tuşuna basın ve şu satırı yazın (örnek):"
 #: sabnzbd/panic.py
 msgid "Open a Terminal window and type the line (example):"
 msgstr "Bir terminal penceresi açın ve şu satırı yazın (örnek):"
-
-#: sabnzbd/panic.py
-msgid "Program did not start!"
-msgstr "Program başlamadı!"
-
-#: sabnzbd/panic.py
-msgid "Fatal error"
-msgstr "Ölümcül hata"
 
 #: sabnzbd/panic.py
 msgid ""
@@ -1704,6 +1587,34 @@ msgid ""
 msgstr ""
 "%s bağlantı noktasına %s üzerinde bağlanma izni yoktur. Düşük bağlantı "
 "noktaları yüksek izinler gerektirir."
+
+#: sabnzbd/panic.py
+msgid ""
+"Use port 1024 or higher, or put a reverse proxy in front of SABnzbd to keep "
+"using the low port."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"%s is not a valid host address for the web interface. Safe values are "
+"localhost and 0.0.0.0."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"The queue in %s was saved by another SABnzbd version and cannot be used."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Finish the queue with that version first, or erase the current queue and "
+"history with --clean."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Cannot find the web interface files in %s. Please install SABnzbd again."
+msgstr ""
 
 #. Warning message
 #: sabnzbd/panic.py

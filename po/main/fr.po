@@ -1582,121 +1582,8 @@ msgid "Indexer %s search failed: %s"
 msgstr " La recherche sur l'indexeur %s a échoué : %s"
 
 #: sabnzbd/panic.py
-msgid "Problem with"
-msgstr "Problème avec"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd needs a free tcp/ip port for its internal web server.<br>\n"
-"    Port %s on %s was tried , but it is not available.<br>\n"
-"    Some other software uses the port or SABnzbd is already running.<br>\n"
-"    <br>\n"
-"    Please restart SABnzbd with a different port number."
-msgstr ""
-"\n"
-"    SABnzbd a besoin d'un port tcp/ip libre pour le serveur Web interne.<br>\n"
-"    La plage de ports %s à %s a été essayée mais elle n'est pas disponible.<br>\n"
-"    Un autre logiciel utilise ce port ou SABnzbd est déjà en cours d'exécution.<br>\n"
-"    <br>\n"
-"    Veuillez redémarrer SABnzbd avec un port différent."
-
-#: sabnzbd/panic.py
-msgid ""
-"If you get this error message again, please try a different number.<br>"
-msgstr ""
-"Si vous obtenez ce message d'erreur à nouveau, veuillez essayer un nombre "
-"différent.<br>"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd is not allowed to use port %s on %s.<br>\n"
-"    Low port numbers are reserved for privileged processes on most systems,\n"
-"    so the port itself is available but cannot be claimed.<br>\n"
-"    <br>\n"
-"    Either run SABnzbd with the privileges needed for that port, or restart it\n"
-"    with a port number of 1024 or higher."
-msgstr ""
-"\n"
-"    SABnzbd n'est pas autorisé à utiliser le port %s sur %s.<br>\n"
-"    Sur la plupart des systèmes, les numéros de port faibles sont réservés aux processus privilégiés.\n"
-"    le port est donc disponible, mais ne peut pas être utilisé.<br>\n"
-"    <br>\n"
-"    Lancez SABnzbd avec les privilèges requis pour ce port, ou redémarrez-le\n"
-"    en lui attribuant un numéro de port supérieur ou égal à  1024."
-
-#: sabnzbd/panic.py
-msgid ""
-"To keep using the low port, put a reverse proxy in front of SABnzbd "
-"instead.<br>"
-msgstr ""
-"Pour continuer à utiliser un port privilégié, mettez un proxy inverse devant"
-" SABnzbd.<br>"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd needs a valid host address for its internal web server.<br>\n"
-"    You have specified an invalid address.<br>\n"
-"    Safe values are <b>localhost</b> and <b>0.0.0.0</b><br>\n"
-"    <br>\n"
-"    Please restart SABnzbd with a proper host address."
-msgstr ""
-"\n"
-"    SABnzbd a besoin d'une adresse hôte valide pour son serveur Web interne.<br>\n"
-"    Vous avez spécifié une adresse non valide.<br>\n"
-"    Les valeurs sûres sont <b>localhost</b> et <b>0.0.0.0</b><br>\n"
-"    <br>\n"
-"    Veuillez redémarrer SABnzbd avec une adresse hôte correcte."
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd detected saved data from an other SABnzbd version<br>\n"
-"    but cannot re-use the data of the other program.<br><br>\n"
-"    You may want to finish your queue first with the other program.<br><br>\n"
-"    After that, start this program with the \"--clean\" option.<br>\n"
-"    This will erase the current queue and history!<br>\n"
-"    SABnzbd read the file \"%s\"."
-msgstr ""
-"\n"
-"    SABnzbd a détecté des données sauvegardées avec une autre version de SABnzbd<br>\n"
-"    mais ne peut réutiliser les données de l'autre programme.<br><br>\n"
-"    Vous voudrez peut-être terminer votre première file d'attente avec l'autre programme.<br><br>\n"
-"    Après cela, lancez ce programme avec l'option \"--clean\".<br>\n"
-"    Cette opération effacera la file d'attente actuelle et l'historique !<br>\n"
-"    SABnzbd a lu le fichier \"%s\"."
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd cannot find its web interface files in %s.<br>\n"
-"    Please install the program again.<br>\n"
-"    <br>\n"
-msgstr ""
-"\n"
-"    SABnzbd ne peut pas trouver ses fichiers d'interface web dans %s.<br>\n"
-"    Veuillez réinstaller le programme.<br>\n"
-"    <br>\n"
-
-#: sabnzbd/panic.py
-msgid "SABnzbd detected a fatal error:"
-msgstr "SABnzbd a détecté une erreur fatale :"
-
-#: sabnzbd/panic.py
-msgid ""
-"\n"
-"    SABnzbd detected that the file sqlite3.dll is missing.<br><br>\n"
-"    Some poorly designed virus-scanners remove this file.<br>\n"
-"    Please check your virus-scanner, try to re-install SABnzbd and complain to your virus-scanner vendor.<br>\n"
-"    <br>\n"
-msgstr ""
-"\n"
-"    SABnzbd a détecté que le fichier sqlite3.dll est manquant.<br><br>\n"
-"    Certains antivirus mal conçu peuvent supprimer ce fichier.<br>\n"
-"    S'il vous plaît vérifier votre antivirus, essayez de ré-installer SABnzbd et plaignez vous à l'éditeur de l'antivirus.<br>\n"
-"    <br>\n"
+msgid "Fatal error"
+msgstr "Erreur fatale"
 
 #: sabnzbd/panic.py
 msgid "Press Startkey+R and type the line (example):"
@@ -1705,14 +1592,6 @@ msgstr "Appuyez sur la touche Drapeau+R et tapez la ligne (exemple) :"
 #: sabnzbd/panic.py
 msgid "Open a Terminal window and type the line (example):"
 msgstr "Ouvrez une fenêtre de Terminal et tapez la ligne (exemple) :"
-
-#: sabnzbd/panic.py
-msgid "Program did not start!"
-msgstr "Le programme n'a pas démarré !"
-
-#: sabnzbd/panic.py
-msgid "Fatal error"
-msgstr "Erreur fatale"
 
 #: sabnzbd/panic.py
 msgid ""
@@ -1728,6 +1607,34 @@ msgid ""
 msgstr ""
 "Impossible de se lier au port %s sur %s. Les ports inférieurs à 1024 "
 "demandent des privilèges élevés."
+
+#: sabnzbd/panic.py
+msgid ""
+"Use port 1024 or higher, or put a reverse proxy in front of SABnzbd to keep "
+"using the low port."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"%s is not a valid host address for the web interface. Safe values are "
+"localhost and 0.0.0.0."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"The queue in %s was saved by another SABnzbd version and cannot be used."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Finish the queue with that version first, or erase the current queue and "
+"history with --clean."
+msgstr ""
+
+#: sabnzbd/panic.py
+msgid ""
+"Cannot find the web interface files in %s. Please install SABnzbd again."
+msgstr ""
 
 #. Warning message
 #: sabnzbd/panic.py
