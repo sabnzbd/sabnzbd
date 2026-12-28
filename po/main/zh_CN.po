@@ -56,13 +56,6 @@ msgstr "7za 可执行程序... *未*找到!"
 msgid "Essential modules are missing, downloading cannot start."
 msgstr "缺失必要模块，无法开始下载。"
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr "请注意 0.0.0.0 主机名需要 IPv6 地址才能从外部访问"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"

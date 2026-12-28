@@ -57,15 +57,6 @@ msgstr "Fişier executabil 7za ... Indisponibil!"
 msgid "Essential modules are missing, downloading cannot start."
 msgstr "Lipsesc module esențiale, descărcarea nu poate începe."
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr ""
-"Vă rugăm să fiţi conştienţi că numele gazdei 0.0.0.0 va avea nevoie de o "
-"adresa IPv6 pentru acces extern"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"

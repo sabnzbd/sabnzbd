@@ -54,14 +54,6 @@ msgstr "7za program...NIJE pronađen"
 msgid "Essential modules are missing, downloading cannot start."
 msgstr ""
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr ""
-"Obratite pažnju, hostu 0.0.0.0 će trebati IPv6 adresa za pristup spolja"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"

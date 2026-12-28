@@ -58,15 +58,6 @@ msgstr "Binario 7za... NON trovato!"
 msgid "Essential modules are missing, downloading cannot start."
 msgstr "Moduli essenziali mancanti, il download non può iniziare."
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr ""
-"Si prega di notare che l'hostname 0.0.0.0 richiederà un indirizzo IPv6 per "
-"l'accesso esterno"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"

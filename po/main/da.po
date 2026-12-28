@@ -58,15 +58,6 @@ msgstr "7za binær... IKKE fundet!"
 msgid "Essential modules are missing, downloading cannot start."
 msgstr "Nødvendige moduler mangler, download kan ikke starte."
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr ""
-"Vær opmærksom på at 0.0.0.0 værtsnavn har brug for en IPv6-adresse for "
-"ekstern adgang"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"

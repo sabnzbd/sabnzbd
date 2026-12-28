@@ -61,15 +61,6 @@ msgstr "7za-programma niet gevonden."
 msgid "Essential modules are missing, downloading cannot start."
 msgstr "Essentiële onderdelen ontbreken, er kan niet gedownload worden."
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr ""
-"Let op: als je 0.0.0.0 als hostnaam gebruikt, heb je voor externe toegang "
-"een IPv6-adres nodig"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"

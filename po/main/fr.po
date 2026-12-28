@@ -60,15 +60,6 @@ msgid "Essential modules are missing, downloading cannot start."
 msgstr ""
 "Des modules essentiels sont manquants, le téléchargement ne peut démarrer."
 
-#. Warning message
-#: SABnzbd.py
-msgid ""
-"Please be aware the 0.0.0.0 hostname will need an IPv6 address for external "
-"access"
-msgstr ""
-"S'il vous plaît soyez conscient que l'Hôte 0.0.0.0 aura besoin d'une adresse"
-" IPv6 pour les accès externes"
-
 #. Error message
 #: SABnzbd.py
 msgid "HTTP and HTTPS ports cannot be the same"
