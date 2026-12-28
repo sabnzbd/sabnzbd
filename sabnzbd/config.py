@@ -849,7 +849,7 @@ class SABnzbdConfig(configobj.ConfigObj):
         except (IOError, configobj.ConfigObjError, UnicodeEncodeError) as strerror:
             if try_backup:
                 # No luck!
-                return False, '"%s" is not a valid configuration file<br>Error message: %s' % (path, strerror)
+                return False, '"%s" is not a valid configuration file\nError message: %s' % (path, strerror)
             else:
                 # Try backup file
                 return self.read_config(path, True)

@@ -95,8 +95,11 @@ class NzbQueue:
                         nzo_ids = []
                         logging.error(T("Incompatible queuefile found, cannot proceed"))
                         if not repair:
-                            panic_queue(os.path.join(cfg.admin_dir.get_path(), QUEUE_FILE_NAME))
-                            exit_sab(2)
+                            try:
+                                panic_queue(os.path.join(cfg.admin_dir.get_path(), QUEUE_FILE_NAME))
+                            finally:
+                                # Continuing would overwrite the queue
+                                exit_sab(2)
             except Exception:
                 nzo_ids = []
                 logging.error(

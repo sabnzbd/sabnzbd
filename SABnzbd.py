@@ -292,8 +292,7 @@ def daemonize():
 def abort_and_show_error(browserhost, web_port, err="", panic_func=panic_port):
     """Abort program because the web-interface could not be started"""
     logging.error(T("Failed to start web-interface") + " : " + str(err))
-    if not sabnzbd.DAEMON:
-        panic_func(browserhost, web_port)
+    panic_func(browserhost, web_port)
     sabnzbd.halt()
     exit_sab(2)
 
@@ -585,7 +584,6 @@ def get_webhost(web_host, web_port, https_port):
 
     if web_port == https_port and sabnzbd.cfg.enable_https():
         sabnzbd.cfg.enable_https.set(False)
-        # Should have a translated message, but that's not available yet
         logging.error(T("HTTP and HTTPS ports cannot be the same"))
 
     return web_host, web_port, browserhost, https_port
@@ -946,6 +944,10 @@ def main():
         panic(msg, "Specify a correct file or delete this file.")
         exit_sab(1)
 
+    # Set the language before anything can fail with a translated message
+    sabnzbd.lang.set_locale_info("SABnzbd", sabnzbd.DIR_LANGUAGE)
+    sabnzbd.lang.set_language(sabnzbd.cfg.language())
+
     # Set root folders for HTTPS server file paths
     sabnzbd.cfg.set_root_folders2()
 
@@ -960,7 +962,7 @@ def main():
     if sabnzbd.DAEMON:
         if enable_https and https_port:
             if not port_is_free_or_abort(web_host, https_port, browserhost):
-                abort_and_show_error(browserhost, web_port)
+                abort_and_show_error(browserhost, https_port)
         if not port_is_free_or_abort(web_host, web_port, browserhost):
             abort_and_show_error(browserhost, web_port)
 
@@ -1383,8 +1385,7 @@ if sabnzbd.WINDOWS:
                 servicemanager.PYS_SERVICE_STOPPED,
                 0,
                 servicemanager.EVENTLOG_ERROR_TYPE,
-                (self._svc_name_, msg),
-                text,
+                (self._svc_name_, "%s: %s" % (msg, text)),
             )
 
 

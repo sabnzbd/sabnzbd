@@ -116,6 +116,21 @@ def test_service_stop_is_reported_before_shutdown():
     assert calls.ReportServiceStatus.call_args.args == (SABnzbd.win32service.SERVICE_STOP_PENDING,)
 
 
+@WINDOWS_ONLY
+def test_service_error_is_accepted_by_windows():
+    """The invalid handle makes sure nothing is logged, but pywin32 does check the arguments first"""
+    service = SABnzbd.SABnzbd
+    evtlog = SABnzbd.win32evtlogutil.win32evtlog
+    with (
+        mock.patch.object(evtlog, "RegisterEventSource", return_value=0),
+        mock.patch.object(evtlog, "ReportEvent", wraps=evtlog.ReportEvent) as report_event,
+        pytest.raises(SABnzbd.win32api.error) as error,
+    ):
+        service.ErrLogger(service, "Panic exit", "Port é is in use")
+    assert error.value.winerror == 6  # ERROR_INVALID_HANDLE
+    assert "Port é is in use" in str(report_event.call_args.args)
+
+
 @pytest.fixture
 def gui_logger():
     """Logger with only the GUI handler, without sending any notifications"""
