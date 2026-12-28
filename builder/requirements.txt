@@ -1,7 +1,7 @@
 # All sub-dependencies are listed below and installed with --no-dependencies for security
 pyinstaller==6.22.3
 packaging==26.4
-pyinstaller-hooks-contrib==2026.10
+pyinstaller-hooks-contrib==2026.11
 altgraph==0.17.5
 wrapt==2.5.2
 setuptools==84.2.1
