@@ -140,29 +140,17 @@ def time_format(fmt):
 
 def format_time_left(totalseconds: int, short_format: bool = False) -> str:
     """Calculate the time left in the format [DD:]HH:MM:SS or [DD:][HH:]MM:SS (short_format)"""
-    if totalseconds > 0:
-        try:
-            minutes, seconds = divmod(totalseconds, 60)
-            hours, minutes = divmod(minutes, 60)
-            days, hours = divmod(hours, 24)
-            if seconds < 10:
-                seconds = "0%s" % seconds
-            if hours > 0 or not short_format:
-                if minutes < 10:
-                    minutes = "0%s" % minutes
-                if days > 0:
-                    if hours < 10:
-                        hours = "0%s" % hours
-                    return "%s:%s:%s:%s" % (days, hours, minutes, seconds)
-                else:
-                    return "%s:%s:%s" % (hours, minutes, seconds)
-            else:
-                return "%s:%s" % (minutes, seconds)
-        except Exception:
-            pass
-    if short_format:
-        return "0:00"
-    return "0:00:00"
+    if totalseconds <= 0:
+        return "0:00" if short_format else "0:00:00"
+
+    minutes, seconds = divmod(totalseconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"{days}:{hours:02}:{minutes:02}:{seconds:02}"
+    if hours or not short_format:
+        return f"{hours}:{minutes:02}:{seconds:02}"
+    return f"{minutes}:{seconds:02}"
 
 
 def calc_age(date: datetime.datetime, trans: bool = False) -> str:
@@ -180,13 +168,9 @@ def calc_age(date: datetime.datetime, trans: bool = False) -> str:
         m = "m"
 
     try:
-        # Assume no tzinfo means it is localtime
-        if date.tzinfo is None:
-            date = date.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo)
-
-        now = datetime.datetime.now(datetime.UTC)
+        # No tzinfo means it is localtime, astimezone uses the UTC offset that applied at that date
+        date_diff = datetime.datetime.now(datetime.UTC) - date.astimezone()
         # Return time difference in human-readable format
-        date_diff = now - date
         if date_diff.days:
             return "%d%s" % (date_diff.days, d)
         elif date_diff.seconds >= 3600:
@@ -428,12 +412,8 @@ def get_serv_parms(service: str) -> list[str]:
     """Get the service command line parameters from Registry"""
     service_parms = []
     try:
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _SERVICE_KEY + service)
-        for n in range(winreg.QueryInfoKey(key)[1]):
-            name, service_parms, _val_type = winreg.EnumValue(key, n)
-            if name == _SERVICE_PARM:
-                break
-        winreg.CloseKey(key)
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _SERVICE_KEY + service) as key:
+            service_parms, _val_type = winreg.QueryValueEx(key, _SERVICE_PARM)
     except OSError:
         pass
 

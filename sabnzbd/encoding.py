@@ -95,5 +95,10 @@ def xml_name(input_value) -> str:
 
 
 def limit_encoded_length(inputstring: str, max_length: int) -> str:
-    """Limit the actual codepoint length of a string"""
-    return inputstring.encode("utf-8", errors="replace")[:max_length].decode(errors="ignore")
+    """Limit the length in bytes of a string, without leaving a part of a character at the end.
+    Undecodable bytes in filenames (surrogate escapes) are kept and count as a single byte.
+    """
+    limited = inputstring.encode("utf-8", "surrogateescape")[:max_length].decode("utf-8", "surrogateescape")
+    while not inputstring.startswith(limited):
+        limited = limited[:-1]
+    return limited

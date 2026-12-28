@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
@@ -88,6 +89,24 @@ class TestMisc:
         self.assertTime("1m", m)
         self.assertTime("1h", h)
         self.assertTime("1d", d)
+
+    def test_calc_age_across_dst_change(self, monkeypatch):
+        """Naive dates are local time at that date, not at the current UTC offset"""
+        try:
+            if hasattr(time, "tzset"):
+                # Make sure there is a DST change, not possible on Windows
+                monkeypatch.setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
+                time.tzset()
+            now = time.time()
+            for days in range(1, 365, 14):
+                # Just after and just before a full day, to detect an offset in either direction
+                for extra_minutes in (30, 23 * 60 + 30):
+                    date = datetime.datetime.fromtimestamp(now - days * 86400 - extra_minutes * 60)
+                    self.assertTime("%dd" % days, date)
+        finally:
+            monkeypatch.undo()
+            if hasattr(time, "tzset"):
+                time.tzset()
 
     def test_safe_lower(self):
         assert "all caps" == misc.safe_lower("ALL CAPS")
@@ -175,6 +194,33 @@ class TestMisc:
     def test_wildcard_to_re(self):
         assert "\\\\\\^\\$\\.\\[" == misc.wildcard_to_re("\\^$.[")
         assert "\\]\\(\\)\\+.\\|\\{\\}.*" == misc.wildcard_to_re("]()+?|{}*")
+
+    @pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows registry only")
+    @pytest.mark.parametrize(
+        "values, expected",
+        [
+            ({"ImagePath": "sab.exe", "CommandLine": ["-f", "sab.ini"]}, ["-f", "sab.ini"]),
+            # Other values should never be mistaken for the parameters
+            ({"ImagePath": "sab.exe"}, []),
+            ({"DependOnService": ["Tcpip"]}, []),
+            ({}, []),
+        ],
+    )
+    def test_get_serv_parms(self, values, expected):
+        def query_value(_key, name):
+            try:
+                return values[name], 0
+            except KeyError:
+                raise FileNotFoundError
+
+        with (
+            mock.patch("winreg.OpenKey"),
+            mock.patch("winreg.CloseKey"),
+            mock.patch("winreg.QueryInfoKey", return_value=(0, len(values), 0)),
+            mock.patch("winreg.EnumValue", side_effect=lambda _key, n: (*list(values.items())[n], 0)),
+            mock.patch("winreg.QueryValueEx", side_effect=query_value),
+        ):
+            assert misc.get_serv_parms("SABnzbd")[1:] == expected
 
     def test_cat_convert(self):
         # TODO: Make test
@@ -397,6 +443,9 @@ class TestMisc:
         assert "3:11:10" == misc.format_time_left(60 * 60 * 3 + 60 * 11 + 10, short_format=True)
         assert "13:11:10" == misc.format_time_left(60 * 60 * 13 + 60 * 11 + 10, short_format=True)
         assert "1:09:11:10" == misc.format_time_left(60 * 60 * 33 + 60 * 11 + 10, short_format=True)
+        # Days should not be lost if there are no hours
+        assert "1:00:00:00" == misc.format_time_left(86400, short_format=True)
+        assert "2:00:11:10" == misc.format_time_left(2 * 86400 + 60 * 11 + 10, short_format=True)
 
     @pytest.mark.parametrize(
         "value, default, expected, description",
