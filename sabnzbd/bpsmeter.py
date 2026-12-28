@@ -21,9 +21,11 @@ sabnzbd.bpsmeter - bpsmeter
 
 import time
 import logging
-from threading import Lock
+from threading import RLock
 import re
+from calendar import monthrange
 from collections import deque
+from datetime import datetime, timedelta
 from itertools import islice, repeat
 from typing import Optional
 
@@ -32,67 +34,56 @@ from sabnzbd.constants import BYTES_FILE_NAME, KIBI
 from sabnzbd.misc import to_units
 import sabnzbd.cfg as cfg
 
-DAY = float(24 * 60 * 60)
-WEEK = DAY * 7
-DAYS = (0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 BPS_LIST_MAX = 275
 
 RE_DAY = re.compile(r"^\s*(\d+)[^:]*")
 RE_HHMM = re.compile(r"(\d+):(\d+)\s*$")
 
-BPSMETER_LOCK = Lock()
+# The counters are used by the Downloader, its receive threads and the interface
+BPSMETER_LOCK = RLock()
+
+
+def midnight(t: float) -> datetime:
+    """Return start of the day in local time. It has no time zone on purpose, so calculations follow
+    the calendar. A day does not always have 24 hours, because of the changes to and from DST."""
+    return datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
 
 
 def tomorrow(t: float) -> float:
     """Return timestamp for tomorrow (midnight)"""
-    now = time.localtime(t)
-    ntime = (now[0], now[1], now[2], 0, 0, 0, now[6], now[7], now[8])
-    return time.mktime(ntime) + DAY
+    return (midnight(t) + timedelta(days=1)).timestamp()
 
 
 def this_week(t: float) -> float:
     """Return timestamp for start of this week (monday)"""
-    while 1:
-        tm = time.localtime(t)
-        if tm.tm_wday == 0:
-            break
-        t -= DAY
-    monday = (tm.tm_year, tm.tm_mon, tm.tm_mday, 0, 0, 0, 0, 0, tm.tm_isdst)
-    return time.mktime(monday)
+    today = midnight(t)
+    return (today - timedelta(days=today.weekday())).timestamp()
 
 
 def next_week(t: float) -> float:
     """Return timestamp for start of next week (monday)"""
-    return this_week(t) + WEEK
+    today = midnight(t)
+    return (today + timedelta(days=7 - today.weekday())).timestamp()
 
 
 def this_month(t: float) -> float:
-    """Return timestamp for start of next month"""
-    now = time.localtime(t)
-    ntime = (now[0], now[1], 1, 0, 0, 0, 0, 0, now[8])
-    return time.mktime(ntime)
-
-
-def last_month_day(tm: time.struct_time) -> int:
-    """Return last day of this month"""
-    year, month = tm[:2]
-    day = DAYS[month]
-    # This simple formula for leap years is good enough
-    if day == 28 and (year % 4) == 0:
-        day = 29
-    return day
+    """Return timestamp for start of this month"""
+    return midnight(t).replace(day=1).timestamp()
 
 
 def next_month(t: float) -> float:
     """Return timestamp for start of next month"""
-    now = time.localtime(t)
-    month = now.tm_mon + 1
-    year = now.tm_year
-    if month > 12:
-        month = 1
-        year += 1
-    ntime = (year, month, 1, 0, 0, 0, 0, 0, now[8])
-    return time.mktime(ntime)
+    return first_of_next_month(midnight(t)).timestamp()
+
+
+def first_of_next_month(date: datetime) -> datetime:
+    """Return the same time on the first day of next month"""
+    return (date.replace(day=1) + timedelta(days=31)).replace(day=1)
+
+
+def day_of_month(date: datetime, day: int) -> datetime:
+    """Return the same time on this day of the month, or on the last day if the month is too short"""
+    return date.replace(day=min(day, monthrange(date.year, date.month)[1]))
 
 
 class BPSMeter:
@@ -156,7 +147,7 @@ class BPSMeter:
 
         self.day_label: str = time.strftime("%Y-%m-%d")
         self.end_of_day: float = tomorrow(t)  # Time that current day will end
-        self.end_of_week: float = next_week(t)  # Time that current day will end
+        self.end_of_week: float = next_week(t)  # Time that current week will end
         self.end_of_month: float = next_month(t)  # Time that current month will end
         self.q_day = 1  # Day of quota reset
         self.q_period = "m"  # Daily/Weekly/Monthly quota = d/w/m
@@ -167,7 +158,7 @@ class BPSMeter:
         self.q_hour = 0  # Quota reset hour
         self.q_minute = 0  # Quota reset minute
         self.quota_enabled: bool = True  # Scheduled quota enable/disable
-        self.quota_notifications_sent: int = 0  # Track highest quota threshold that has been notified
+        self.quota_notifications_sent: float = 0.0  # Used percentage at the last check for notifications
 
     def save(self):
         """Save admin to disk"""
@@ -209,11 +200,13 @@ class BPSMeter:
         self.quota = self.left = cfg.quota_size.get_float()
 
     def read(self):
-        """Read admin from disk, return True when pause is needed"""
-        res = False
-        quota = self.left = cfg.quota_size.get_float()  # Quota for this period
+        """Read admin from disk. The Downloader does not exist yet, so nothing here can use it"""
         self.have_quota = bool(cfg.quota_size())
         data = sabnzbd.filesystem.load_admin(BYTES_FILE_NAME)
+        if data is None:
+            self.defaults()
+            return
+
         try:
             (
                 self.last_update,
@@ -235,44 +228,29 @@ class BPSMeter:
                 self.article_stats_tried, self.article_stats_failed = data[12:14]
 
             # Clean the data, it could have invalid values in older versions
-            for server in self.timeline_total:
-                for data_data in self.timeline_total[server]:
-                    if not isinstance(self.timeline_total[server][data_data], int):
-                        self.timeline_total[server][data_data] = 0
-
-            # Trigger quota actions
-            if abs(quota - self.quota) > 0.5:
-                self.change_quota()
-            res = self.reset_quota()
+            for timeline in self.timeline_total.values():
+                for day, amount in timeline.items():
+                    if not isinstance(amount, int):
+                        timeline[day] = 0
         except Exception:
+            logging.info("Could not use the data in %s", BYTES_FILE_NAME, exc_info=True)
             self.defaults()
-        return res
+            return
 
-    def init_server_stats(self, server: Optional[str] = None):
+        # A changed quota size is handled by get_quota, when the Scheduler is created
+        if self.have_quota:
+            self.reset_quota(allow_resume=False)
+        else:
+            self.quota = self.left = 0.0
+
+    def init_server_stats(self, server: str):
         """Initialize counters for "server" """
-        if server not in self.cached_amount:
-            self.cached_amount[server] = 0
-            self.server_bps[server] = 0.0
-        if server not in self.day_total:
-            self.day_total[server] = 0
-        if server not in self.week_total:
-            self.week_total[server] = 0
-        if server not in self.month_total:
-            self.month_total[server] = 0
-        if server not in self.grand_total:
-            self.grand_total[server] = 0
-        if server not in self.timeline_total:
-            self.timeline_total[server] = {}
-        if self.day_label not in self.timeline_total[server]:
-            self.timeline_total[server][self.day_label] = 0
-        if server not in self.server_bps:
-            self.server_bps[server] = 0.0
-        if server not in self.article_stats_tried:
-            self.article_stats_tried[server] = {}
-            self.article_stats_failed[server] = {}
-        if self.day_label not in self.article_stats_tried[server]:
-            self.article_stats_tried[server][self.day_label] = 0
-            self.article_stats_failed[server][self.day_label] = 0
+        with BPSMETER_LOCK:
+            self.server_bps.setdefault(server, 0.0)
+            for total in (self.cached_amount, self.day_total, self.week_total, self.month_total, self.grand_total):
+                total.setdefault(server, 0)
+            for daily in (self.timeline_total, self.article_stats_tried, self.article_stats_failed):
+                daily.setdefault(server, {}).setdefault(self.day_label, 0)
 
     def update(self, server: Optional[str] = None, amount: int = 0):
         """Update counters for "server" with "amount" bytes"""
@@ -304,9 +282,9 @@ class BPSMeter:
                     self.month_total = {}
                     self.end_of_month = next_month(t) - 1.0
 
-                # Need to reset all counters
-                for server in sabnzbd.Downloader.servers[:]:
-                    self.init_server_stats(server.id)
+                # Need to reset all counters, also of servers that are no longer active
+                for srv in self.cached_amount:
+                    self.init_server_stats(srv)
 
             # Cache dict references for faster access
             day_total = self.day_total
@@ -324,8 +302,8 @@ class BPSMeter:
             dt_last = max(last_update - start_time, 1e-6)
 
             # Add amounts that have been stored temporarily to statistics
-            for srv in self.cached_amount:
-                if cached := self.cached_amount[srv]:
+            for srv, cached in cached_amount.items():
+                if cached:
                     day_total[srv] += cached
                     week_total[srv] += cached
                     month_total[srv] += cached
@@ -373,22 +351,21 @@ class BPSMeter:
 
     def register_server_article_tried(self, server: str):
         """Keep track how many articles were tried for each server"""
-        self.article_stats_tried[server][self.day_label] += 1
+        with BPSMETER_LOCK:
+            self.article_stats_tried[server][self.day_label] += 1
 
     def register_server_article_failed(self, server: str):
         """Keep track how many articles failed for each server"""
-        self.article_stats_failed[server][self.day_label] += 1
+        with BPSMETER_LOCK:
+            self.article_stats_failed[server][self.day_label] += 1
 
     def reset(self):
-        t = time.time()
-        self.start_time = t
-        self.log_time = t
-        self.last_update = t
-
-        # Reset general BPS and the for all servers
-        self.bps = 0.0
-        for server in self.server_bps:
-            self.server_bps[server] = 0.0
+        """Reset the speed, in total and of every server"""
+        with BPSMETER_LOCK:
+            self.start_time = self.log_time = self.last_update = time.time()
+            self.bps = 0.0
+            for server in self.server_bps:
+                self.server_bps[server] = 0.0
 
     def add_empty_time(self):
         # Extra zeros, but never more than the maximum!
@@ -422,28 +399,25 @@ class BPSMeter:
 
     def clear_server(self, server: str):
         """Clean counters for specified server"""
-        if server in self.day_total:
-            del self.day_total[server]
-        if server in self.week_total:
-            del self.week_total[server]
-        if server in self.month_total:
-            del self.month_total[server]
-        if server in self.grand_total:
-            del self.grand_total[server]
-        if server in self.timeline_total:
-            del self.timeline_total[server]
-        if server in self.article_stats_tried:
-            del self.article_stats_tried[server]
-        if server in self.article_stats_failed:
-            del self.article_stats_failed[server]
-        self.init_server_stats(server)
+        with BPSMETER_LOCK:
+            for stats in (
+                self.day_total,
+                self.week_total,
+                self.month_total,
+                self.grand_total,
+                self.timeline_total,
+                self.article_stats_tried,
+                self.article_stats_failed,
+            ):
+                stats.pop(server, None)
+            self.init_server_stats(server)
         self.save()
 
     def get_bps_list(self):
-        refresh_rate = int(cfg.refresh_rate()) if cfg.refresh_rate() else 1
-        self.add_empty_time()
-        # We record every second, but display at the user's refresh-rate
-        return list(islice(self.bps_list, 0, None, refresh_rate))
+        with BPSMETER_LOCK:
+            self.add_empty_time()
+            # We record every second, but display at the user's refresh-rate
+            return list(islice(self.bps_list, 0, None, cfg.refresh_rate() or 1))
 
     def check_quota(self):
         """Pause the queue when all quota is spent
@@ -459,15 +433,9 @@ class BPSMeter:
             # Check for quota notifications (75%, 90%, 100%)
             # Only send notification for the highest applicable threshold that hasn't been notified yet
             used_percentage = ((self.quota - self.left) / self.quota) * 100
-            if used_percentage >= 100 and self.quota_notifications_sent < 100:
+            if used_percentage >= 100 > self.quota_notifications_sent:
                 sabnzbd.notifier.send_notification(T("Quota"), T("Quota spent, pausing downloading"), "quota")
-            elif used_percentage >= 90 and self.quota_notifications_sent < 90:
-                sabnzbd.notifier.send_notification(
-                    T("Quota"),
-                    T("Quota limit warning (%d%%)") % used_percentage,
-                    "quota",
-                )
-            elif used_percentage >= 75 and self.quota_notifications_sent < 75:
+            elif any(used_percentage >= limit > self.quota_notifications_sent for limit in (90, 75)):
                 sabnzbd.notifier.send_notification(
                     T("Quota"),
                     T("Quota limit warning (%d%%)") % used_percentage,
@@ -475,55 +443,37 @@ class BPSMeter:
                 )
             self.quota_notifications_sent = used_percentage
 
-    def reset_quota(self, force: bool = False):
-        """Check if it's time to reset the quota, optionally resuming
-        Return True, when still paused or should be paused
-        """
+    def reset_quota(self, force: bool = False, allow_resume: bool = True):
+        """Reset the quota if it's time to do so, optionally resuming"""
         if force or (self.have_quota and time.time() > (self.q_time - 50)):
             self.quota = self.left = cfg.quota_size.get_float()
-            self.quota_notifications_sent = 0
+            self.quota_notifications_sent = 0.0
             logging.info("Quota was reset to %s", self.quota)
-            if cfg.quota_resume():
+            if allow_resume and cfg.quota_resume():
                 logging.info("Auto-resume due to quota reset")
                 sabnzbd.notifier.send_notification(T("Quota"), T("Downloading resumed after quota reset"), "quota")
                 sabnzbd.Downloader.resume()
             self.next_reset()
-            return False
-        else:
-            return True
 
     def next_reset(self, t: Optional[float] = None):
         """Determine next reset time"""
-        t = t or time.time()
-        tm = time.localtime(t)
+        now = datetime.fromtimestamp(t or time.time())
+        reset = now.replace(hour=self.q_hour, minute=self.q_minute, second=0, microsecond=0, fold=0)
         if self.q_period == "d":
-            nx = (tm[0], tm[1], tm[2], self.q_hour, self.q_minute, 0, 0, 0, tm[8])
-            if (tm.tm_hour * 60 + tm.tm_min) >= (self.q_hour * 60 + self.q_minute):
-                # If today's moment has passed, it will happen tomorrow
-                t = time.mktime(nx) + 24 * 3600
-                tm = time.localtime(t)
+            if reset <= now:
+                reset += timedelta(days=1)
         elif self.q_period == "w":
-            if self.q_day < tm.tm_wday + 1 or (
-                self.q_day == tm.tm_wday + 1 and (tm.tm_hour * 60 + tm.tm_min) >= (self.q_hour * 60 + self.q_minute)
-            ):
-                tm = time.localtime(next_week(t))
-            dif = abs(self.q_day - tm.tm_wday - 1)
-            t = time.mktime(tm) + dif * 24 * 3600
-            tm = time.localtime(t)
+            reset += timedelta(days=self.q_day - now.isoweekday())
+            if reset <= now:
+                reset += timedelta(weeks=1)
         elif self.q_period == "m":
-            # A reset day past the end of a short month falls on its last day
-            day = min(last_month_day(tm), self.q_day)
-            if day < tm.tm_mday or (
-                day == tm.tm_mday and (tm.tm_hour * 60 + tm.tm_min) >= (self.q_hour * 60 + self.q_minute)
-            ):
-                tm = time.localtime(next_month(t))
-                day = min(last_month_day(tm), self.q_day)
-            tm = (tm[0], tm[1], day, self.q_hour, self.q_minute, 0, 0, 0, tm[8])
+            reset = day_of_month(reset, self.q_day)
+            if reset <= now:
+                reset = day_of_month(first_of_next_month(reset), self.q_day)
         else:
             return
-        tm = (tm[0], tm[1], tm[2], self.q_hour, self.q_minute, 0, 0, 0, tm[8])
-        self.q_time = time.mktime(tm)
-        logging.debug("Will reset quota at %s", tm)
+        self.q_time = reset.timestamp()
+        logging.debug("Will reset quota at %s", reset)
 
     def change_quota(self, allow_resume: bool = True):
         """Update quota, potentially pausing downloader"""
@@ -562,21 +512,16 @@ class BPSMeter:
             self.q_day = 1
             self.q_hour = self.q_minute = 0
             # Pattern = <day#> <hh:mm>
-            # The <day> and <hh:mm> part can both be optional
+            # The <hh:mm> part is optional, the <day> part can only be left out for a daily quota
             txt = cfg.quota_day().lower()
             if m := RE_DAY.search(txt):
                 self.q_day = int(m.group(1))
             if m := RE_HHMM.search(txt):
-                self.q_hour = int(m.group(1))
-                self.q_minute = int(m.group(2))
-            if self.q_period == "w":
-                self.q_day = max(1, self.q_day)
-                self.q_day = min(7, self.q_day)
-            elif self.q_period == "m":
-                self.q_day = max(1, self.q_day)
-                self.q_day = min(31, self.q_day)
-            else:
-                self.q_day = 1
+                # Anything past the end of the day becomes the last minute of the day
+                self.q_hour, self.q_minute = min((23, 59), (int(m.group(1)), min(59, int(m.group(2)))))
+            # A daily quota has no reset day
+            last_day = {"w": 7, "m": 31}.get(self.q_period, 1)
+            self.q_day = min(last_day, max(1, self.q_day))
             self.change_quota(allow_resume=False)
             return quota_handler, self.q_hour, self.q_minute
         else:
