@@ -20,16 +20,18 @@ tests.test_utils.test_check_dir - Testing SABnzbd checkdir util
 """
 
 import socket
+import threading
 import urllib.parse
 import urllib.request
 
 import pytest
+import socks
 from werkzeug import Request, Response
 
 import sabnzbd.cfg as cfg
 import sabnzbd.getipaddress as getipaddress
 from sabnzbd.get_addrinfo import AddrInfo
-from sabnzbd.getipaddress import addresslookup4, dnslookup, public_ipv4, local_ipv4, public_ipv6
+from sabnzbd.getipaddress import dnslookup, public_ipv4, local_ipv4, public_ipv6
 from sabnzbd.misc import is_ipv4_addr
 
 SELFTEST_HOST = "localhost"
@@ -76,14 +78,17 @@ def selftest_server(httpserver, monkeypatch):
 
 
 class TestGetIpAddress:
-    def test_addresslookup4(self):
-        address = addresslookup4(SELFTEST_HOST)
-        assert address
-        for item in address:
-            assert isinstance(item[0], type(socket.AF_INET))
-
     def test_dnslookup(self, selftest_server):
         assert dnslookup()
+
+    def test_dnslookup_timeout(self, selftest_server, monkeypatch):
+        release = threading.Event()
+        monkeypatch.setattr(getipaddress, "DEF_NETWORKING_SHORT_TIMEOUT", 0.1)
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args: release.wait(10))
+        try:
+            assert not dnslookup()
+        finally:
+            release.set()
 
     def test_public_ipv4(self, selftest_server):
         assert public_ipv4() == LOCAL_PUBLIC_IPV4
@@ -100,6 +105,16 @@ class TestGetIpAddress:
     def test_local_ipv4(self):
         if localipv4 := local_ipv4():
             assert is_ipv4_addr(localipv4)
+
+    def test_local_ipv4_ignores_proxy(self, monkeypatch):
+        expected = local_ipv4()
+
+        def proxied_socket(*args, **kwargs):
+            raise OSError("Should not use the proxy")
+
+        monkeypatch.setattr(socks.socksocket, "default_proxy", (socks.SOCKS5, "127.0.0.1", 1, True, None, None))
+        monkeypatch.setattr(socket, "socket", proxied_socket)
+        assert local_ipv4() == expected
 
     def test_public_ipv6(self, selftest_server):
         # Not all systems have IPv6

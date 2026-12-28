@@ -19,13 +19,13 @@
 sabnzbd.getipaddress
 """
 
-import functools
 import logging
 import socket
 import time
 import urllib.error
 import urllib.request
-from typing import Callable, Optional
+from socket import socket as direct_socket  # Before set_socks5_proxy() replaces socket.socket
+from typing import Optional
 
 import socks
 
@@ -35,42 +35,6 @@ from sabnzbd.encoding import ubtou
 from sabnzbd.get_addrinfo import get_fastest_addrinfo, family_type
 from sabnzbd.constants import DEF_NETWORKING_SHORT_TIMEOUT, DEF_PUBLIC_IP_CACHE_TTL
 from sabnzbd.decorators import conditional_cache
-
-
-def timeout(max_timeout: int):
-    """Timeout decorator, parameter in seconds."""
-
-    def timeout_decorator(item: Callable) -> Callable:
-        """Wrap the original function."""
-
-        @functools.wraps(item)
-        def func_wrapper(*args, **kwargs):
-            """Closure for function."""
-            # Raises a TimeoutError if execution exceeds max_timeout
-            # Raises a RuntimeError is SABnzbd is already shutting down when called
-            try:
-                return sabnzbd.THREAD_POOL.submit(item, *args, **kwargs).result(max_timeout)
-            except (TimeoutError, RuntimeError):
-                return None
-
-        return func_wrapper
-
-    return timeout_decorator
-
-
-@timeout(DEF_NETWORKING_SHORT_TIMEOUT)
-def addresslookup(myhost):
-    return socket.getaddrinfo(myhost, 80)
-
-
-@timeout(DEF_NETWORKING_SHORT_TIMEOUT)
-def addresslookup4(myhost):
-    return socket.getaddrinfo(myhost, 80, socket.AF_INET)
-
-
-@timeout(DEF_NETWORKING_SHORT_TIMEOUT)
-def addresslookup6(myhost):
-    return socket.getaddrinfo(myhost, 80, socket.AF_INET6)
 
 
 def active_socks5_proxy() -> Optional[str]:
@@ -90,7 +54,10 @@ def dnslookup() -> bool:
 
     start = time.time()
     try:
-        addresslookup(sabnzbd.cfg.selftest_host())
+        # getaddrinfo has no timeout of its own
+        sabnzbd.THREAD_POOL.submit(socket.getaddrinfo, sabnzbd.cfg.selftest_host(), 80).result(
+            DEF_NETWORKING_SHORT_TIMEOUT
+        )
         result = True
     except Exception:
         result = False
@@ -101,19 +68,10 @@ def dnslookup() -> bool:
 def local_ipv4() -> Optional[str]:
     """return IPv4 address of default local LAN interface"""
     try:
-        if not socks.socksocket.default_proxy:
-            # No socks5 proxy, so we can use UDP (SOCK_DGRAM) and a non-reachable host
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s_ipv4:
-                s_ipv4.connect(("10.255.255.255", 80))
-                ipv4 = s_ipv4.getsockname()[0]
-        else:
-            # socks5 proxy set, so we must use TCP (SOCK_STREAM) and a reachable host: the proxy server
-            socks5host = socks.socksocket.default_proxy[1]
-            socks5port = sabnzbd.misc.int_conv(socks.socksocket.default_proxy[2], default=1080)
-            logging.debug(f"Using proxy {socks5host} on port {socks5port} to determine local IPv4 address")
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s_ipv4:
-                s_ipv4.connect((socks5host, socks5port))
-                ipv4 = s_ipv4.getsockname()[0]
+        # Connecting UDP sends no packets, so the host doesn't need to be reachable
+        with direct_socket(socket.AF_INET, socket.SOCK_DGRAM) as s_ipv4:
+            s_ipv4.connect(("10.255.255.255", 80))
+            ipv4 = s_ipv4.getsockname()[0]
     except socket.error:
         ipv4 = None
 
