@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import wave
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
@@ -194,6 +195,17 @@ class TestMisc:
     def test_wildcard_to_re(self):
         assert "\\\\\\^\\$\\.\\[" == misc.wildcard_to_re("\\^$.[")
         assert "\\]\\(\\)\\+.\\|\\{\\}.*" == misc.wildcard_to_re("]()+?|{}*")
+
+    @pytest.mark.config({"api_key": "a&b#c+d %"})
+    def test_upload_file_to_sabnzbd_escapes_parameters(self):
+        with mock.patch("sabnzbd.misc.get_from_url") as get_from_url:
+            misc.upload_file_to_sabnzbd("http://localhost:8080/api?", "/tmp/a & apikey.nzb")
+        query = urllib.parse.urlparse(get_from_url.call_args.args[0]).query
+        assert urllib.parse.parse_qs(query) == {
+            "mode": ["addlocalfile"],
+            "name": ["/tmp/a & apikey.nzb"],
+            "apikey": ["a&b#c+d %"],
+        }
 
     @pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows registry only")
     @pytest.mark.parametrize(
