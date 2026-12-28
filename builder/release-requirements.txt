@@ -18,7 +18,7 @@ websocket-client==1.9.2
 
 # requests dependencies
 charset_normalizer==3.5.3
-idna==3.21
+idna==3.22
 certifi==2026.11.20
 
 # cryptography (via pyjwt[crypto]) dependencies
