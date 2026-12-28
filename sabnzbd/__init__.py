@@ -89,7 +89,7 @@ import sabnzbd.config as config
 import sabnzbd.cfg as cfg
 import sabnzbd.database
 import sabnzbd.sessionstore
-import sabnzbd.lang as lang
+import sabnzbd.lang
 import sabnzbd.nzb
 import sabnzbd.nzbparser as nzbparser
 import sabnzbd.rss as rss
@@ -274,9 +274,6 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     cfg.enable_https_verification.callback(cfg.guard_https_ver)
     cfg.guard_https_ver()
 
-    # Set language files
-    lang.set_locale_info("SABnzbd", DIR_LANGUAGE)
-    lang.set_language(cfg.language())
     sabnzbd.api.clear_trans_cache()
 
     # Set end-of-queue action
