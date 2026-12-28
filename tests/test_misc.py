@@ -54,14 +54,13 @@ from tests.testhelper import SAB_BASE_DIR
 
 
 @pytest.fixture
-def reset_language(compiled_language_files, monkeypatch):
-    """Provide a compiled-translations environment for a test and guarantee the global
-    translation state is restored on teardown"""
+def reset_language(monkeypatch):
+    """Guarantee the global translation state is restored on teardown"""
     monkeypatch.setattr(lang, "_DOMAIN", lang._DOMAIN)
     monkeypatch.setattr(lang, "_LOCALEDIR", lang._LOCALEDIR)
     monkeypatch.setitem(builtins.__dict__, "T", builtins.__dict__.get("T"))
     monkeypatch.setitem(builtins.__dict__, "TT", builtins.__dict__.get("TT"))
-    yield compiled_language_files
+    yield
     # Reset to the default (English) translators regardless of what the test selected
     lang.set_language()
 
@@ -427,8 +426,7 @@ class TestMisc:
         assert "2 days 2 hours 2 seconds" == misc.format_time_string(2 * 86400 + 2 * 60 * 60 + 2)
 
     def test_format_time_string_locale(self, reset_language):
-        locale_dir = reset_language
-        lang.set_locale_info("SABnzbd", locale_dir)
+        lang.set_locale_info("SABnzbd", os.path.join(SAB_BASE_DIR, "..", "locale"))
         lang.set_language("de")
         assert "1 Sekunde" == misc.format_time_string(1)
         assert "10 Sekunden" == misc.format_time_string(10)
