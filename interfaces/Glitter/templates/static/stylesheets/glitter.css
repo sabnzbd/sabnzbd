@@ -1750,7 +1750,7 @@ tr.queue-item>td:first-child>a {
 .nzb-dropzone {
     text-align: center;
     white-space: normal;
-    padding: 25px 10px;
+    padding: 15px 10px;
     margin-bottom: 10px;
     border: 2px dashed var(--clr-border);
 }
@@ -1764,7 +1764,10 @@ tr.queue-item>td:first-child>a {
 .nzb-dropzone em {
     display: block;
     max-width: 100%;
+    max-height: 10em;
+    overflow-y: auto;
     font-style: normal;
+    white-space: pre-line;
     word-break: break-all;
 }
 
