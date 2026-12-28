@@ -87,6 +87,11 @@ class TestEncoding:
         assert "hello" in limited_string, "Valid part of mixed string should be present"
         assert len(limited_string) <= 8, "Length of mixed string should be limited"
 
+        # Undecodable bytes in filenames count as one byte, and should be kept
+        assert ascii(enc.limit_encoded_length("a\udcf6b", 3)) == ascii("a\udcf6b")
+        assert ascii(enc.limit_encoded_length("a\udcf6b", 2)) == ascii("a\udcf6")
+        assert ascii(enc.limit_encoded_length("\udcf6\u20ac", 3)) == ascii("\udcf6"), "Never keep a part of a character"
+
         # Parametrized tests for various string and length combinations
         test_cases = [
             ("", 5, ""),

@@ -61,7 +61,7 @@ from sabnzbd.constants import (
     DEF_DOWNLOAD_DIR,
     DEF_COMPLETE_DIR,
 )
-from sabnzbd.encoding import correct_unknown_encoding, unicode_nfc_normalize, utob, limit_encoded_length
+from sabnzbd.encoding import correct_unknown_encoding, unicode_nfc_normalize, limit_encoded_length
 from rars import is_rarfile
 
 # For Windows: determine executable extensions
@@ -91,11 +91,8 @@ def is_listed_ext(ext: str, ext_list: list) -> bool:
     """
     for item in ext_list:
         if RE_EXT := sabnzbd.misc.convert_filter(item):
-            try:
-                if len(RE_EXT.match(ext).group()) == len(ext):
-                    return True
-            except Exception:
-                pass
+            if RE_EXT.fullmatch(ext):
+                return True
         elif item == ext:
             return True
     # No match found
@@ -281,10 +278,10 @@ def sanitize_filename(filename: str, allow_subdirs: bool = False) -> str:
     # Note: some filesystem can handle up to 255 UTF chars (which is more than 255 bytes) in the filename,
     # but we stay on the safe side: max DEF_FILE_MAX bytes
     try:
-        if len(utob(filename)) > DEF_FILE_MAX:
-            logging.debug("Filename %s is too long, so truncating", filename + ext)
+        if len(filename.encode("utf-8", "surrogateescape")) > DEF_FILE_MAX:
+            logging.debug("Filename %s is too long, so truncating", filename)
             ext = limit_encoded_length(ext, DEX_FILE_EXTENSION_MAX)
-            basename = limit_encoded_length(basename, DEF_FILE_MAX - len(ext))
+            basename = limit_encoded_length(basename, DEF_FILE_MAX - len(ext.encode("utf-8", "surrogateescape")))
     except UnicodeError:
         # Just in case of strange encoding problems, like #2714
         pass
@@ -317,8 +314,11 @@ def sanitize_foldername(foldername: str) -> str:
         foldername = replace_win_devices(foldername)
 
     # Make sure we check the underlying unicode length!
-    if len(utob(foldername)) >= sabnzbd.cfg.max_foldername_length():
+    try:
         foldername = limit_encoded_length(foldername, sabnzbd.cfg.max_foldername_length())
+    except UnicodeError:
+        # Just in case of strange encoding problems, same as in sanitize_filename
+        pass
 
     # And finally, make sure it doesn't end in a dot or a space
     # This is invalid on Windows and can cause trouble for some other tools
@@ -705,7 +705,11 @@ def fix_unix_encoding(folder: str):
                 new_name = correct_unknown_encoding(name)
                 if name != new_name:
                     try:
-                        renamer(os.path.join(root, name), os.path.join(root, new_name))
+                        # Never overwrite another file that already has the corrected name. We can't use
+                        # renamer, because it could cut the number that makes the name unique off again.
+                        new_path = get_unique_filename(os.path.join(root, sanitize_filename(new_name)))
+                        logging.debug('Renaming "%s" to "%s"', os.path.join(root, name), new_path)
+                        os.rename(os.path.join(root, name), new_path)
                     except Exception:
                         logging.info("Cannot correct name of %s", os.path.join(root, name))
 

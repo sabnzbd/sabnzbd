@@ -388,6 +388,30 @@ class TestFileFolderNameSanitizer:
         assert filesystem.sanitize_foldername("  ") == "unknown"
         assert filesystem.sanitize_foldername(" . .") == "unknown"
 
+    def test_surrogates(self):
+        # Names with broken encoding, should not raise
+        assert filesystem.sanitize_filename("demot\udcf6wers") == "demot\udcf6wers"
+        assert filesystem.sanitize_foldername("demot\udcf6wers") == "demot\udcf6wers"
+        assert filesystem.sanitize_foldername("demot\udcf6wers. ") == "demot\udcf6wers"
+
+    @pytest.mark.parametrize("name", ["a" * 300 + "\udcf6", "\udcf6" * 300, "\udcf6" + "é" * 200])
+    def test_surrogates_too_long(self, name):
+        # Every surrogate is a single byte on disk
+        foldername = filesystem.sanitize_foldername(name)
+        assert DEF_FOLDER_MAX - 1 <= len(foldername.encode("utf-8", "surrogateescape")) <= DEF_FOLDER_MAX
+        assert name.startswith(foldername)
+
+        filename = filesystem.sanitize_filename(name + ".mkv")
+        assert DEF_FILE_MAX - 1 <= len(filename.encode("utf-8", "surrogateescape")) <= DEF_FILE_MAX
+        assert filename.endswith(".mkv")
+        assert name.startswith(filename.removesuffix(".mkv"))
+
+    @pytest.mark.parametrize("name", ["é" * 200 + "." + "😀" * 30, "a" * 300 + "." + "é" * 19, "é" * 200 + ".mkv"])
+    def test_filename_too_long_multibyte_extension(self, name):
+        sanitized = filesystem.sanitize_filename(name)
+        assert len(sanitized.encode("utf-8")) <= DEF_FILE_MAX
+        assert os.path.splitext(sanitized)[1]
+
     def test_filename_too_long(self):
         # Note: some filesystem can handle up to 255 UTF chars (which is more than 255 bytes) in the filename,
         # but we stay on the safe side: max DEF_FILE_MAX bytes
@@ -1919,6 +1943,20 @@ class TestUnwantedExtensions:
                 # missing extension is never considered unwanted
                 assert filesystem.has_unwanted_extension(filename) is False
 
+    @pytest.mark.parametrize(
+        "ext, listed, result",
+        [
+            # The entire extension should match, no matter the order of the alternatives
+            ("mp3x", "re:mp3|mp3x", True),
+            ("mp3", "re:mp3|mp3x", True),
+            ("mp3xy", "re:mp3|mp3x", False),
+            # Invalid regex is compared literally
+            ("exe", "re:[", False),
+        ],
+    )
+    def test_is_listed_ext_full_match(self, ext, listed, result):
+        assert filesystem.is_listed_ext(ext, [listed]) is result
+
     @pytest.mark.config({"unwanted_extensions_mode": 0, "unwanted_extensions": ""})
     def test_has_unwanted_extension_empty_blacklist(self):
         for filename, result in self.test_params:
@@ -1932,6 +1970,39 @@ class TestUnwantedExtensions:
             else:
                 # missing extension is never considered unwanted
                 assert filesystem.has_unwanted_extension(filename) is False
+
+
+@pytest.mark.platform("linux")
+class TestFixUnixEncoding:
+    @staticmethod
+    def fix(fake_fs, names: list[str]) -> dict[str, str]:
+        """Create files that contain their own name, return the content by name after the correction"""
+        for name in names:
+            fake_fs.create_file("/job/sub/" + name, contents=ascii(name))
+        filesystem.fix_unix_encoding("/job")
+        return {name: Path("/job/sub", name).read_text() for name in os.listdir("/job/sub")}
+
+    def test_corrects_name(self, fake_fs):
+        assert self.fix(fake_fs, ["fr\udce8.bin", "good.bin"]) == {
+            "fr\u00e8.bin": ascii("fr\udce8.bin"),
+            "good.bin": ascii("good.bin"),
+        }
+
+    @pytest.mark.parametrize(
+        "broken, correct, unique",
+        [
+            ("fr\udce8.bin", "fr\u00e8.bin", "fr\u00e8.1.bin"),
+        ],
+    )
+    def test_never_overwrites(self, fake_fs, broken, correct, unique):
+        # What the broken name is corrected to is already taken by another file
+        assert self.fix(fake_fs, [broken, correct]) == {correct: ascii(correct), unique: ascii(broken)}
+
+    def test_never_overwrites_long_name(self, fake_fs):
+        # The added number should not be cut off again if the name already has the maximum length
+        broken = "a" * 240 + "\udce8.bin"
+        correct = filesystem.sanitize_filename("a" * 240 + "\u00e8.bin")
+        assert len(self.fix(fake_fs, [broken, correct])) == 2
 
 
 class TestOtherFileSystemFunctions:
