@@ -126,6 +126,13 @@ class NewsWrapper:
         # On connect the first "response" will be 200 Welcome
         self.decoder.expect(None)
 
+        # Open the connection in a separate thread due to avoid blocking
+        # For server-testing we do want blocking
+        if not self.blocking:
+            Thread(target=self.nntp.connect).start()
+        else:
+            self.nntp.connect()
+
     def finish_connect(self, code: int, message: str) -> None:
         """Perform login options"""
         if not (self.server.username or self.server.password or self.force_login):
@@ -652,13 +659,6 @@ class NNTP:
         # Create socket and store fileno of the socket
         self.sock: socket.socket | ssl.SSLSocket = socket.socket(self.addrinfo.family, self.addrinfo.type)
         self.fileno: int = self.sock.fileno()
-
-        # Open the connection in a separate thread due to avoid blocking
-        # For server-testing we do want blocking
-        if not self.nw.blocking:
-            Thread(target=self.connect).start()
-        else:
-            self.connect()
 
     def connect(self):
         """Start of connection, can be performed a-sync"""

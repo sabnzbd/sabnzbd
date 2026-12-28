@@ -398,9 +398,10 @@ class TestNewsWrapper:
         # Do we expect failure to connect?
         if not can_connect:
             with pytest.raises(OSError):
-                newswrapper.NNTP(nw, nw.server.info)
+                newswrapper.NNTP(nw, nw.server.info).connect()
         else:
             nntp = newswrapper.NNTP(nw, nw.server.info)
+            nntp.connect()
             assert nntp.sock.recv(len(TEST_DATA)) == TEST_DATA
 
             # Assert SSL data
@@ -435,7 +436,7 @@ class TestNewsWrapper:
         ],
     )
     def test_socket_binding_outgoing_ip(
-        self, test_host: str, local_ip: Optional[str], ip_protocol: Optional[IPProtocolVersion], monkeypatch
+        self, test_host: str, local_ip: Optional[str], ip_protocol: Optional[IPProtocolVersion]
     ):
         """Test to make sure that the binding of outgoing interface works as expected."""
         if local_ip is None and ip_protocol is not None:
@@ -460,13 +461,7 @@ class TestNewsWrapper:
 
         sabnzbd.cfg.outgoing_nntp_ip.set(local_ip)
 
-        # We mock the connect as it's being called in the Init, we want to have a "functional" newswrapper.NNTP instance
-        def mock_connect(self):
-            pass
-
-        with monkeypatch.context() as m:
-            m.setattr("sabnzbd.newswrapper.NNTP.connect", mock_connect)
-            nntp = newswrapper.NNTP(nw, nw.server.info)
+        nntp = newswrapper.NNTP(nw, nw.server.info)
 
         # The connection has crashed but the socket should have been bound to the provided ip in the configuration
         with pytest.raises(OSError) as excinfo:
