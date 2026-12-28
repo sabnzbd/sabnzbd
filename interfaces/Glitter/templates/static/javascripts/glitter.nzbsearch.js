@@ -106,6 +106,8 @@ function NzbSearchResult(data) {
     // stacked on top of the still-open search modal rather than replacing it
     self.openAddModal = function() {
         var addNzbModal = $('#modal-add-nzb');
+        // Previously selected files would be added instead of the URL
+        addNzbModal.find('input[name="nzbFile"]').val('').trigger('change');
         addNzbModal.find('input[name="nzbURL"]').val(self.url);
         $('#nzbname').val(self.title);
 

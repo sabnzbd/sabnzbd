@@ -149,7 +149,6 @@ SKIN_TEXT = {
     "link-pause": TT("Pause"),  #: Pause downloading
     "link-resume": TT("Resume"),  #: Resume downloading
     "button-add": TT("Add"),  #: Add NZB to queue (button)
-    "add": TT("Add"),  #: Add NZB to queue (header)
     "category": TT("Category"),  #: Job category
     "script": TT("Script"),
     "priority": TT("Priority"),
