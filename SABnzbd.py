@@ -1215,8 +1215,9 @@ def main():
         sabnzbd.BROWSER_URL = "http://%s:%s%s" % (browserhost, web_port, sabnzbd.cfg.url_base())
 
     if sabnzbd.WINDOWS:
-        # Write URL for uploads and version check directly to registry
-        set_connection_info(f"{sabnzbd.BROWSER_URL}/api?apikey={sabnzbd.cfg.api_key()}", inifile)
+        # Write URL for uploads and version check directly to registry. Without the API-key,
+        # because that can change while we are running.
+        set_connection_info(f"{sabnzbd.BROWSER_URL}/api?", inifile)
 
     if pid_path or pid_file:
         sabnzbd.pid_file(pid_path, pid_file, web_port)

@@ -561,18 +561,8 @@ def check_latest_version():
 def upload_file_to_sabnzbd(url: str, fp: str):
     """Function for uploading nzbs to a running SABnzbd instance"""
     try:
-        fp = urllib.parse.quote_plus(fp)
-        url = "%s&mode=addlocalfile&name=%s" % (url, fp)
-        # Add local API-key if it wasn't already in the registered URL
-        apikey = cfg.api_key()
-        if apikey and "apikey" not in url:
-            url = "%s&apikey=%s" % (url, apikey)
-        if "apikey" not in url:
-            # Use alternative login method
-            username = cfg.username()
-            password = cfg.password()
-            if username and password:
-                url = "%s&ma_username=%s&ma_password=%s" % (url, username, password)
+        params = {"mode": "addlocalfile", "name": fp, "apikey": cfg.api_key()}
+        url = "%s&%s" % (url, urllib.parse.urlencode(params))
         get_from_url(url)
     except Exception:
         logging.error(T("Failed to upload file: %s"), fp)
