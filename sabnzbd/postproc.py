@@ -99,7 +99,6 @@ import sabnzbd.emailer as emailer
 import sabnzbd.config as config
 import sabnzbd.cfg as cfg
 import sabnzbd.notifier as notifier
-import sabnzbd.utils.rarvolinfo as rarvolinfo
 import sabnzbd.utils.checkdir
 import sabnzbd.deobfuscate_filenames as deobfuscate
 
@@ -1051,6 +1050,29 @@ def rename_rar_file(filename: str, setname: str, download_path: str, extension: 
     renamer(filename, new_rar_name)
 
 
+def get_rar_extension(rar_path: str) -> tuple[int, str]:
+    """
+    Find out volume number and original extension of a rar file. Returns -1 and "" in case of file problems
+    So ... returns:     "part001.rar", ... "part005.rar"
+    or old number scheme (can only happen for rar3/rar4 files): "rar", r00, ... r89
+    """
+    try:
+        with rars.RarFile(rar_path, first_volume_only=True) as archive:
+            if archive.volume_index is None:
+                return -1, ""
+            volume = archive.volume_index + 1
+            if archive.family == rars.ArchiveFamily.RAR50_PLUS:
+                return volume, "part%03d.rar" % volume
+            if archive.volume_naming == rars.VolumeNaming.PART:
+                return volume, "part%02d.rar" % volume
+            if volume == 1:
+                # 1, 2, 3, 4 resp refers to .rar, .r00, .r01, .r02 ...
+                return volume, "rar"
+            return volume, "r%02d" % (volume - 2)
+    except (rars.Error, OSError):
+        return -1, ""
+
+
 def rar_renamer(nzo: NzbObject) -> int:
     """Deobfuscate rar file names: Use header and content information to give RAR-files decent names"""
     nzo.status = Status.VERIFYING
@@ -1097,7 +1119,7 @@ def rar_renamer(nzo: NzbObject) -> int:
             # bail out
             return renamed_files
 
-        rar_vol, new_extension = rarvolinfo.get_rar_extension(file_to_check)
+        rar_vol, new_extension = get_rar_extension(file_to_check)
         if rar_vol > 0:
             logging.debug("Detected volume-number %s from RAR-header: %s ", rar_vol, file_to_check)
             volnrext[file_to_check] = (rar_vol, new_extension)
