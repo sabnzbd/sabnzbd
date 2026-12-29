@@ -947,7 +947,7 @@ class TestProcessJobMissingArticles:
 
     @staticmethod
     def _process_job(
-        nzo: mock.Mock, rars: list[str] = (), unpack_error: int = 0, re_add: bool = False
+        nzo: mock.Mock, rars: list[str] = (), unpack_error: int = 0, re_add: bool = False, aborted_in: str = ""
     ) -> dict[str, mock.Mock]:
         file_sorter = mock.Mock()
         file_sorter.sorter_active = False
@@ -982,6 +982,8 @@ class TestProcessJobMissingArticles:
             mocks["parring"].return_value = (False, re_add)
             mocks["build_filelists"].return_value = ([], list(rars), [], [], [])
             mocks["unpacker"].return_value = (unpack_error, [])
+            if aborted_in:
+                mocks[aborted_in].side_effect = lambda *_: setattr(nzo, "pp_active", False) or mock.DEFAULT
             mocks["remove_unwanted_files"].return_value = ([], False)
             mocks["prepare_extraction_path"].return_value = (
                 os.path.join(SAB_CACHE_DIR, "_UNPACK_test_job"),
@@ -1066,3 +1068,14 @@ class TestProcessJobMissingArticles:
             self._process_job(nzo)
         assert nzo.status == Status.COMPLETED
         assert not nzo.fail_msg
+
+    @pytest.mark.parametrize("aborted_in", ["parring", "unpacker"])
+    @pytest.mark.config({"safe_postproc": False})
+    def test_an_aborted_job_is_kept_for_a_retry_when_unsafe(self, aborted_in):
+        nzo = self._make_nzo(bytes_missing=0, extrapars={"test_job": []}, unpack=True)
+        mocks = self._process_job(nzo, aborted_in=aborted_in)
+        assert mocks["unpacker"].called == (aborted_in == "unpacker")
+        mocks["cleanup_list"].assert_not_called()
+        nzo.purge_data.assert_called_once_with(delete_all_data=False)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg == "Post-processing was aborted"
