@@ -1076,7 +1076,7 @@ class TestProcessJobMissingArticles:
 
     @pytest.mark.config({"cleanup_list": ["nfo"]})
     def test_missing_bytes_without_a_known_file_still_fail(self, tmp_path):
-        # Such as a failed write, or a job saved by a version that did not mark failed articles
+        # Such as a job saved by a version that did not mark failed articles
         nzo = self._make_nzo_with_files(tmp_path, ["book.nfo"])
         nzo.bytes_missing += 1
         self._process_job(nzo)
@@ -1097,6 +1097,16 @@ class TestProcessJobMissingArticles:
         # As above, but the counted article is of the epub
         nzo = self._make_nzo_with_files(tmp_path, ["book.nfo", "book.epub"])
         nzo.bytes_missing = 100
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo"]})
+    def test_uncounted_missing_articles_do_not_hide_a_failed_write(self, tmp_path):
+        # A failed write is counted, but does not mark articles as failed
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo"])
+        nzo.finished_files[0].write_failed = True
+        nzo.bytes_missing = 1
         self._process_job(nzo)
         assert nzo.status == Status.FAILED
         assert nzo.fail_msg

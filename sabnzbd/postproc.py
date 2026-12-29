@@ -1276,14 +1276,18 @@ def is_missing_more_than_cleanup(nzo: NzbObject) -> bool:
     cleanup_bytes = 0
     for nzf in nzo.finished_files:
         # Missing articles of par2 files are not in bytes_missing
-        if nzf.is_par2 or not (failed_bytes := sum(article.bytes for article in nzf.decodetable if article.failed)):
+        if nzf.is_par2:
+            continue
+        if nzf.write_failed:
+            return True
+        if not (failed_bytes := sum(article.bytes for article in nzf.decodetable if article.failed)):
             continue
         if SPLITFILE_RE.search(nzf.filename) or not on_cleanup_list(
             get_filename(nzf.filename), skip_nzb=True, relative_path=nzf.filename
         ):
             return True
         cleanup_bytes += failed_bytes
-    # Not all missing bytes belong to a failed article, such as those of a failed write
+    # Jobs saved by older versions can have missing bytes without failed articles
     return nzo.bytes_missing > cleanup_bytes
 
 
