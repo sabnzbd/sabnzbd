@@ -482,6 +482,7 @@ def process_job(nzo: NzbObject) -> bool:
         # Check if user allows unsafe post-processing
         if flag_repair and cfg.safe_postproc():
             all_ok = all_ok and not par_error
+        all_ok = all_ok and nzo.pp_active
 
         # Without par2 there is nothing to repair missing articles with, RAR sets are left to unpack
         if all_ok and nzo.bytes_missing and not nzo.extrapars and cfg.safe_postproc():
@@ -524,6 +525,7 @@ def process_job(nzo: NzbObject) -> bool:
 
             if cfg.safe_postproc():
                 all_ok = all_ok and not unpack_error
+            all_ok = all_ok and nzo.pp_active
 
             if all_ok:
                 # Move any (left-over) files to destination
