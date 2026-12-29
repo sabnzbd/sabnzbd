@@ -470,6 +470,8 @@ def process_job(nzo: NzbObject) -> bool:
             if re_add:
                 # Try to get more par files
                 return False
+        elif all_ok:
+            save_on_disk_articles(nzo)
 
         # If we don't need extra par2, we can disconnect
         if not sabnzbd.NzbQueue.actives(grabs=False) and cfg.autodisconnect():
@@ -936,7 +938,8 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
                     par_error = not try_rar_check(nzo, rars)
 
             # Save that we already tried SFV/RAR-verification
-            verified[""] = not par_error
+            # Not with missing articles, a Retry has to download those again
+            verified[""] = not par_error and not nzo.bytes_missing
 
     if re_add:
         logging.info("Re-added %s to queue", nzo.final_name)
@@ -952,12 +955,16 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
 
     logging.debug("Verified sets: %s", verified)
     sabnzbd.filesystem.save_data(verified, VERIFIED_FILE, nzo.admin_path)
-
-    if on_disk_data := nzo.on_disk():
-        sabnzbd.filesystem.save_data((ONDISK_VERSION, on_disk_data), ONDISK_FILE, nzo.admin_path)
+    save_on_disk_articles(nzo)
 
     logging.info("Verification and repair finished for %s", nzo.final_name)
     return par_error, re_add
+
+
+def save_on_disk_articles(nzo: NzbObject) -> None:
+    """Save which articles of incomplete files are on disk, so a Retry only downloads the others"""
+    if on_disk_data := nzo.on_disk():
+        sabnzbd.filesystem.save_data((ONDISK_VERSION, on_disk_data), ONDISK_FILE, nzo.admin_path)
 
 
 def try_sfv_check(nzo: NzbObject) -> Optional[bool]:

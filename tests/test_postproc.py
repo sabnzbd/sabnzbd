@@ -872,6 +872,15 @@ class TestNzbOnlyDownload:
 
 
 class TestParring:
+    @pytest.mark.parametrize("bytes_missing, verified", [(0, True), (1000, False)])
+    def test_missing_articles_without_par2_are_not_verified(self, tmp_path, bytes_missing, verified):
+        # Otherwise a Retry skips the stored NZB and accepts the incomplete files
+        nzo = make_mock_nzo(admin_path=str(tmp_path), download_path=str(tmp_path), bytes_missing=bytes_missing)
+        nzo.sub_directories.return_value = []
+        nzo.on_disk.return_value = {}
+        assert postproc.parring(nzo) == (False, False)
+        assert load_data(VERIFIED_FILE, str(tmp_path)) == {"": verified}
+
     @pytest.mark.parametrize("direct_write", [True, False])
     def test_saves_the_articles_on_disk_for_a_retry(self, tmp_path, direct_write):
         sabnzbd.cfg.direct_write.set(direct_write)
@@ -1013,6 +1022,16 @@ class TestProcessJobMissingArticles:
         assert nzo.status == Status.FAILED
         assert nzo.fail_msg
         mocks["unpacker"].assert_not_called()
+
+    def test_missing_articles_without_repair_saves_the_articles_on_disk_for_a_retry(self, tmp_path):
+        nzo = self._make_nzo(bytes_missing=1000, extrapars={})
+        nzo.repair = False
+        nzo.admin_path = str(tmp_path)
+        nzo.on_disk.return_value = {"file.bin": [True, False]}
+        mocks = self._process_job(nzo)
+        mocks["parring"].assert_not_called()
+        assert nzo.status == Status.FAILED
+        assert load_data(ONDISK_FILE, str(tmp_path)) == (ONDISK_VERSION, {"file.bin": [True, False]})
 
     def test_missing_articles_without_par2_with_rars_is_left_to_unpack(self):
         nzo = self._make_nzo(bytes_missing=1000, extrapars={}, unpack=True)
