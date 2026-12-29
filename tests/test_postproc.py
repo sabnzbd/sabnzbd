@@ -1092,6 +1092,15 @@ class TestProcessJobMissingArticles:
         assert nzo.status == Status.COMPLETED
         assert not nzo.fail_msg
 
+    @pytest.mark.config({"cleanup_list": ["nfo"]})
+    def test_uncounted_missing_articles_do_not_hide_other_missing_articles(self, tmp_path):
+        # As above, but the counted article is of the epub
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo", "book.epub"])
+        nzo.bytes_missing = 100
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
     @pytest.mark.config({"cleanup_list": ["nfo", "par2"]})
     def test_missing_par2_articles_do_not_hide_other_missing_articles(self, tmp_path):
         # Missing articles of par2 files are not part of bytes_missing
