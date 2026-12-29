@@ -51,6 +51,7 @@ from sabnzbd.misc import (
     is_none,
 )
 from sabnzbd.filesystem import (
+    SPLITFILE_RE,
     points_into_program_dir,
     real_path,
     same_directory,
@@ -1267,7 +1268,8 @@ def cleanup_list(filelist: list[str], base_dir: str, skip_nzb: bool) -> list[str
 
 def bytes_missing_after_cleanup(nzo: NzbObject) -> int:
     """Missing bytes of the job, without those of files the cleanup list removes anyway.
-    NZB files still count, as they can be added to the queue before they are removed.
+    NZB files still count, as they can be added to the queue before they are removed, and so do
+    split files, as they are joined to a file that stays.
     """
     if not nzo.bytes_missing:
         return 0
@@ -1275,7 +1277,9 @@ def bytes_missing_after_cleanup(nzo: NzbObject) -> int:
         article.bytes
         for nzf in nzo.finished_files
         # Missing articles of par2 files are not in bytes_missing
-        if not nzf.is_par2 and on_cleanup_list(get_filename(nzf.filename), skip_nzb=True, relative_path=nzf.filename)
+        if not nzf.is_par2
+        and not SPLITFILE_RE.search(nzf.filename)
+        and on_cleanup_list(get_filename(nzf.filename), skip_nzb=True, relative_path=nzf.filename)
         for article in nzf.decodetable
         if article.failed
     )

@@ -1049,7 +1049,7 @@ class TestProcessJobMissingArticles:
         assert nzo.status == Status.COMPLETED
         assert not nzo.fail_msg
 
-    @pytest.mark.config({"cleanup_list": ["nfo", "nzb"]})
+    @pytest.mark.config({"cleanup_list": ["nfo", "nzb", "001"]})
     @pytest.mark.parametrize(
         "incomplete",
         [
@@ -1057,6 +1057,8 @@ class TestProcessJobMissingArticles:
             ["book.nfo", "book.epub"],
             # Incomplete NZB files would be added to the queue before the cleanup
             ["other.nzb"],
+            # Joined to a file that is not on the cleanup list
+            ["book.epub.001"],
         ],
     )
     def test_missing_articles_of_other_files_still_fail(self, tmp_path, incomplete):
