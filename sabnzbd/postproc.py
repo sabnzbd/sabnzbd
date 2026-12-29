@@ -484,7 +484,7 @@ def process_job(nzo: NzbObject) -> bool:
             all_ok = all_ok and not par_error
 
         # Without par2 there is nothing to repair missing articles with, RAR sets are left to unpack
-        if all_ok and nzo.bytes_missing and not nzo.extrapars and cfg.safe_postproc():
+        if all_ok and not nzo.extrapars and cfg.safe_postproc() and bytes_missing_after_cleanup(nzo) > 0:
             _, rars, _, _, _ = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
             if not (flag_unpack and rars):
                 emsg = T("Download failed - Not on your server(s)") + " - https://sabnzbd.org/not-complete"
@@ -1263,6 +1263,22 @@ def cleanup_list(filelist: list[str], base_dir: str, skip_nzb: bool) -> list[str
     # Remove the directories the removed files left behind, if they are now empty
     remove_empty_parent_directories(base_dir, removed_files)
     return remaining_files
+
+
+def bytes_missing_after_cleanup(nzo: NzbObject) -> int:
+    """Missing bytes of the job, without those of files the cleanup list removes anyway.
+    NZB files still count, as they can be added to the queue before they are removed.
+    """
+    if not nzo.bytes_missing:
+        return 0
+    return nzo.bytes_missing - sum(
+        article.bytes
+        for nzf in nzo.finished_files
+        # Missing articles of par2 files are not in bytes_missing
+        if not nzf.is_par2 and on_cleanup_list(get_filename(nzf.filename), skip_nzb=True, relative_path=nzf.filename)
+        for article in nzf.decodetable
+        if article.failed
+    )
 
 
 def remove_unwanted_files(nzo: NzbObject, filelist: list[str], base_dir: str) -> tuple[list[str], bool]:
