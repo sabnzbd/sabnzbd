@@ -30,6 +30,7 @@ import pytest
 import sabnzbd
 import sabnzbd.bpsmeter as bpsmeter
 from sabnzbd.bpsmeter import BPSMeter
+from sabnzbd.utils import kronos
 
 SERVER = "news.example.com"
 OTHER_SERVER = "news.example.org"
@@ -77,16 +78,14 @@ def dst_time_zone(monkeypatch):
 def clock(monkeypatch):
     """Clock that only moves when it is told to"""
     now = SimpleNamespace(value=stamp(2026, 1, 1))
-    monkeypatch.setattr(
-        bpsmeter,
-        "time",
-        SimpleNamespace(
-            time=lambda: now.value,
-            localtime=lambda t=None: time.localtime(now.value if t is None else t),
-            strftime=lambda fmt: time.strftime(fmt, time.localtime(now.value)),
-            mktime=time.mktime,
-        ),
+    fake_time = SimpleNamespace(
+        time=lambda: now.value,
+        localtime=lambda t=None: time.localtime(now.value if t is None else t),
+        strftime=lambda fmt: time.strftime(fmt, time.localtime(now.value)),
+        mktime=time.mktime,
     )
+    for module in (bpsmeter, kronos):
+        monkeypatch.setattr(module, "time", fake_time)
     return now
 
 
@@ -106,15 +105,15 @@ def notifications(monkeypatch):
     return messages
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def admin(monkeypatch):
     """Content of the totals that are read from and saved to the admin folder"""
-    stored = SimpleNamespace(data=None)
+    stored = SimpleNamespace(data=None, history_size=(0, 0, 0))
     monkeypatch.setattr(sabnzbd.filesystem, "load_admin", lambda _: stored.data)
     monkeypatch.setattr(sabnzbd.filesystem, "save_admin", lambda data, _: setattr(stored, "data", data))
     # Used when there is nothing that can be read
     pool = mock.MagicMock()
-    pool.connection.return_value.__enter__.return_value.get_history_size.return_value = (111, 22, 3)
+    pool.connection.return_value.__enter__.return_value.get_history_size = lambda: stored.history_size
     monkeypatch.setattr(sabnzbd, "db_pool", pool)
     return stored
 
@@ -203,6 +202,31 @@ class TestNextReset:
     def test_dst_change(self, dst_time_zone, now, period, day, expected):
         assert self.next_reset(now, period, day) == expected
 
+    @pytest.mark.parametrize("period, day", [("d", 1), ("w", 7), ("m", 25)])
+    def test_hour_that_happens_twice(self, dst_time_zone, period, day):
+        """When DST ends, 02:15 happens before and after the first 02:30"""
+        meter = BPSMeter()
+        meter.q_period = period
+        meter.q_day = day
+        meter.q_hour = 2
+        meter.q_minute = 30
+
+        first = stamp(2026, 10, 25) + 2 * 3600 + 15 * 60
+        meter.next_reset(first)
+        assert meter.q_time == first + 15 * 60
+
+        second = first + 3600
+        assert local(first) == local(second) == "2026-10-25 02:15:00"
+        meter.next_reset(second)
+        assert (
+            local(meter.q_time)
+            == {
+                "d": "2026-10-26 02:30:00",
+                "w": "2026-11-01 02:30:00",
+                "m": "2026-11-25 02:30:00",
+            }[period]
+        )
+
     def test_monthly_quota_is_reset_once_a_month(self, dst_time_zone, clock, config_env):
         """The scheduler checks the quota every day, also in the month when DST ends"""
         meter = BPSMeter()
@@ -217,6 +241,65 @@ class TestNextReset:
             if meter.left != -1.0:
                 resets.append(day)
         assert resets == [1]
+
+
+class TestScheduledReset:
+    """The scheduler checks the quota once a day, so it has to be at the time of the reset"""
+
+    @pytest.mark.parametrize(
+        "now, time_of_day, today, tomorrow",
+        [
+            # No DST change nearby
+            ((2026, 1, 14, 12), (12, 30), (2026, 1, 14, 12, 30), (2026, 1, 15, 12, 30)),
+            ((2026, 1, 14, 12), (12, 0), (2026, 1, 15, 12, 0), (2026, 1, 15, 12, 0)),
+            ((2026, 12, 31, 12), (0, 0), (2027, 1, 1), (2027, 1, 1)),
+            # DST starts, there is no 02:30
+            ((2026, 3, 28, 12), (0, 0), (2026, 3, 29), (2026, 3, 29)),
+            ((2026, 3, 28, 12), (2, 30), (2026, 3, 29, 3, 30), (2026, 3, 29, 3, 30)),
+            ((2026, 3, 28, 12), (6, 30), (2026, 3, 29, 6, 30), (2026, 3, 29, 6, 30)),
+            ((2026, 3, 29, 0, 0, 1), (6, 30), (2026, 3, 29, 6, 30), (2026, 3, 30, 6, 30)),
+            # DST ends
+            ((2026, 10, 24, 12), (0, 0), (2026, 10, 25), (2026, 10, 25)),
+            ((2026, 10, 24, 12), (6, 30), (2026, 10, 25, 6, 30), (2026, 10, 25, 6, 30)),
+            ((2026, 10, 25, 0, 0, 1), (6, 30), (2026, 10, 25, 6, 30), (2026, 10, 26, 6, 30)),
+        ],
+    )
+    def test_schedule_time(self, dst_time_zone, clock, now, time_of_day, today, tomorrow):
+        clock.value = stamp(*now)
+        task = kronos.DayTaskRescheduler(time_of_day)
+        assert local(task.get_schedule_time(True)) == local(stamp(*today))
+        assert local(task.get_schedule_time(False)) == local(stamp(*tomorrow))
+
+    @pytest.mark.parametrize("month, day", [(3, 29), (10, 25)])
+    @pytest.mark.parametrize("period", ["d", "w", "m"])
+    @pytest.mark.parametrize("hour, minute", [(0, 0), (1, 30), (2, 30), (3, 0), (6, 30), (12, 0), (23, 30)])
+    def test_reset_on_the_day_dst_changes(self, dst_time_zone, clock, config_env, month, day, period, hour, minute):
+        """The quota is reset on the day of the change, not a day later or twice"""
+        clock.value = stamp(2026, month, day - 2, 12)
+        meter = BPSMeter()
+        meter.have_quota = True
+        meter.q_period = period
+        meter.q_day = {"d": 1, "w": 7, "m": day}[period]
+        meter.q_hour = hour
+        meter.q_minute = minute
+        meter.next_reset()
+
+        resets = []
+        task = kronos.DayTaskRescheduler((hour, minute))
+        clock.value = task.get_schedule_time(True)
+        while clock.value < stamp(2026, month, day + 2, 12):
+            meter.left = -1.0
+            meter.reset_quota()
+            if meter.left != -1.0:
+                resets.append(time.localtime(clock.value).tm_mday)
+            clock.value = task.get_schedule_time(False)
+
+        if period == "d":
+            # Depending on the time, the first and last one are just outside these days
+            assert resets == list(range(resets[0], resets[0] + len(resets)))
+            assert day in resets
+        else:
+            assert resets == [day]
 
 
 class TestUpdate:
@@ -371,6 +454,8 @@ class TestRead:
     def store(admin, **changes):
         """Save totals of a quota of 1000 with 400 left, and return the meter that saved them"""
         meter = BPSMeter()
+        # There is no Downloader to pause
+        meter.have_quota = False
         meter.init_server_stats(SERVER)
         meter.update(SERVER, 5000)
         meter.update()
@@ -408,7 +493,6 @@ class TestRead:
         stored = self.store(admin, **changes)
 
         meter = BPSMeter()
-        meter.read()
         self.assert_same_stats(meter, stored)
         assert meter.have_quota
         assert meter.left == left
@@ -422,7 +506,6 @@ class TestRead:
         stored = self.store(admin, **changes)
 
         meter = BPSMeter()
-        meter.read()
         self.assert_same_stats(meter, stored)
 
         # Starts paused, until the Scheduler has determined the state
@@ -438,16 +521,15 @@ class TestRead:
     def test_quota_removed(self, admin):
         stored = self.store(admin)
         meter = BPSMeter()
-        meter.read()
         self.assert_same_stats(meter, stored)
         assert not meter.have_quota
         assert meter.quota == meter.left == 0
 
     def test_nothing_stored(self, admin, caplog):
         sabnzbd.cfg.quota_size.set("1000")
-        meter = BPSMeter()
+        admin.history_size = (111, 22, 3)
         with caplog.at_level(logging.INFO):
-            meter.read()
+            meter = BPSMeter()
         assert meter.get_sums() == (111, 22, 3, 0)
         assert meter.quota == meter.left == 1000.0
         assert "Traceback" not in caplog.text
@@ -455,9 +537,9 @@ class TestRead:
     @pytest.mark.parametrize("data", [(1, 2, 3), "not the totals", 5])
     def test_invalid_data(self, admin, caplog, data):
         admin.data = data
-        meter = BPSMeter()
+        admin.history_size = (111, 22, 3)
         with caplog.at_level(logging.INFO):
-            meter.read()
+            meter = BPSMeter()
         assert meter.get_sums() == (111, 22, 3, 0)
         # Losing the statistics should never go unnoticed
         assert "Traceback" in caplog.text
@@ -467,7 +549,6 @@ class TestRead:
         # Article statistics were added later
         admin.data = admin.data[:12]
         meter = BPSMeter()
-        meter.read()
         assert meter.timeline_total == {SERVER: {"2020-01-01": 0, "2020-01-02": 5}}
         assert meter.grand_total == {SERVER: 5000}
         assert meter.article_stats_tried == {}
@@ -527,6 +608,7 @@ class TestQuota:
         meter.have_quota = True
 
         # Not time yet
+        meter.left = 0.0
         meter.q_time = time.time() + 3600
         meter.reset_quota()
         assert meter.left == 0
