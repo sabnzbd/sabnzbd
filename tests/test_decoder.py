@@ -473,7 +473,12 @@ class TestYencPartCheck:
     @staticmethod
     def _nzf(part_check: Optional[bool] = None) -> SimpleNamespace:
         return SimpleNamespace(
-            lock=threading.RLock(), filename="foo.bin", filename_checked=True, file_size=100000, part_check=part_check
+            lock=threading.RLock(),
+            filename="foo.bin",
+            filename_checked=True,
+            file_size=100000,
+            part_check=part_check,
+            write_failed=False,
         )
 
     def test_first_article_decides_the_check(self):
@@ -490,15 +495,22 @@ class TestYencPartCheck:
         decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=2), self._response(part=2))
         assert nzf.part_check is True
 
+    @pytest.mark.parametrize("expected", [11, 0])
     @pytest.mark.parametrize("stream", [False, True])
-    def test_article_of_another_post_is_rejected(self, tmp_path, stream):
+    def test_article_of_another_post_is_rejected(self, tmp_path, stream, expected):
+        """Without an expected part it was requested before the check was on"""
         article = Article("foo@bar", 1234, self._nzf(part_check=True), partnum=11)
-        writer = sabctools.FileWriter(str(tmp_path / "foo.bin")) if stream else None
-        response = self._response(part=346, expected=11, sink=writer)
+        writer = None
+        if stream:
+            writer = sabctools.FileWriter(str(tmp_path / "foo.bin"))
+        response = self._response(part=346, expected=expected, sink=writer)
+        written = False
         if writer:
             writer.close()
-            assert os.path.getsize(writer.path) == 0
+            written = os.path.getsize(writer.path) > 0
+        assert written is (stream and not expected)
         with pytest.raises(decoder.BadData) as error:
             decoder.decode_yenc(article, response)
         assert error.value.data is None
         assert article.data_begin is None
+        assert article.nzf.write_failed is written

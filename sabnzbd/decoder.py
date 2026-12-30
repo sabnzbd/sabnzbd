@@ -236,6 +236,9 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
                         )
         if nzf.part_check and part != partnum:
             logging.info("Article %s is yEnc part %d, not NZB segment %d", article.article, part, partnum)
+            if response.data is None and response.bytes_decoded:
+                # Already streamed to the file
+                nzf.write_failed = True
             raise BadData(None)
 
     # Let SABCTools do all the heavy lifting
