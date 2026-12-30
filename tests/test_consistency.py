@@ -21,10 +21,13 @@ tests.test_consistency - Keep things consistent
 
 import os
 import re
+import importlib.metadata
 
 import lxml.html
 import pytest
 import requests
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 import sabnzbd
 from sabnzbd.skintext import SKIN_TEXT
@@ -35,6 +38,21 @@ class TestVersion:
     def test_sabctools_version_match(self):
         with open("requirements.txt", "r") as reqs:
             assert f"sabctools=={sabnzbd.constants.SABCTOOLS_VERSION_REQUIRED}" in reqs.read()
+
+    def test_apprise_dependencies_listed(self):
+        """The requirements are installed without dependencies, so all of them must be listed"""
+        with open("requirements.txt", "r") as reqs:
+            listed = {canonicalize_name(name) for name in re.findall(r"^[\w.-]+", reqs.read(), re.MULTILINE)}
+
+        dependencies = [Requirement(dependency) for dependency in importlib.metadata.requires("apprise")]
+        needed = {
+            canonicalize_name(dependency.name)
+            for dependency in dependencies
+            if not dependency.marker or dependency.marker.evaluate({"extra": ""})
+        }
+        # Only used for the timezone option of Apprise URLs on Windows, but adds 600+ files to the binaries
+        ignored = {"tzdata"}
+        assert not needed - listed - ignored
 
 
 class TestSkintext:
