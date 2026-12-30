@@ -500,17 +500,12 @@
                     <label class="btn btn-default btn-file nzb-dropzone" data-tooltip="true" data-placement="bottom" title="$file_exts">
                         <span class="glyphicon glyphicon-plus-sign"></span>
                         <em>$T('Glitter-dropFiles')</em>
-                        <input type="file" multiple name="nzbFile" class="form-control" accept="$file_exts" data-bind="event : { change: addNZBFromBrowse }" />
+                        <input type="file" multiple name="nzbFile" class="form-control" accept="$file_exts" data-bind="event : { change: updateDropzoneLabel }" />
                     </label>
                 </fieldset>
                 <fieldset>
                     <legend class="row-wrap-text">$T('Glitter-addFromURL')</legend>
-                    <div class="input-group">
-                        <input type="text" name="nzbURL" class="form-control" placeholder="$T('enterURL')" />
-                        <span class="input-group-btn">
-                            <input type="submit" name="Add" value="$T('add')" class="btn btn-default" />
-                        </span>
-                    </div>
+                    <input type="text" name="nzbURL" class="form-control" placeholder="$T('enterURL')" />
                 </fieldset>
                 <hr />
                 <div class="form-group">
@@ -563,12 +558,15 @@
                 </div>
                 <div class="clearfix"></div>
             </div>
+            <div class="modal-footer">
+                <button type="submit" class="btn btn-default"><span class="glyphicon glyphicon-plus-sign"></span> $T('Glitter-addNZB')</button>
+            </div>
         </form>
     </div>
 </div>
 
 <div id="modal-nzbsearch" class="modal fade" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="modal-nzbsearch-title">
-    <div class="modal-dialog nzbsearch-dialog">
+    <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header nzbsearch-header">
                 <button type="button" class="close" data-dismiss="modal" aria-label="$T('close')"><span aria-hidden="true">&times;</span></button>
@@ -627,13 +625,15 @@
                                     <!-- /ko -->
                                 </td>
                                 <td class="nzbsearch-title">
-                                    <!-- ko if: detailsUrl -->
-                                    <a data-bind="text: title, attr: { href: detailsUrl, title: title }" target="_blank" rel="noopener"></a>
-                                    <!-- /ko -->
-                                    <!-- ko ifnot: detailsUrl -->
-                                    <span data-bind="text: title, attr: { title: title }"></span>
-                                    <!-- /ko -->
-                                    <span class="glyphicon glyphicon-lock" data-bind="visible: hasPassword" title="$T('Glitter-nzbsearchPassword')"></span>
+                                    <div class="nzbsearch-title-wrap">
+                                        <!-- ko if: detailsUrl -->
+                                        <a data-bind="text: title, attr: { href: detailsUrl, title: title }" target="_blank" rel="noopener"></a>
+                                        <!-- /ko -->
+                                        <!-- ko ifnot: detailsUrl -->
+                                        <span data-bind="text: title, attr: { title: title }"></span>
+                                        <!-- /ko -->
+                                        <span class="glyphicon glyphicon-lock" data-bind="visible: hasPassword" title="$T('Glitter-nzbsearchPassword')"></span>
+                                    </div>
                                 </td>
                                 <td class="nzbsearch-col-size" data-bind="text: sizeText"></td>
                                 <td class="nzbsearch-col-age" data-bind="text: ageText"></td>
@@ -689,7 +689,7 @@
                         </div>
 
                         <table class="table item-files-table">
-                            <tbody data-bind="sortable: { data: filelist.fileItems, afterMove: filelist.move, options: { start: filelist.removeUpdate, stop: filelist.triggerUpdate, containment: '#modal-item-filelist', items: '.files-sortable', distance: 10 } }">
+                            <tbody data-bind="sortable: { data: filelist.fileItems, afterMove: filelist.move, options: { start: filelist.removeUpdate, stop: filelist.setUpdate, containment: '#modal-item-filelist', items: '.files-sortable', distance: 10 } }">
                                 <tr data-bind="css: { 'files-sortable' : canselect(), 'files-done' : isdone() }">
                                     <td class="row-wrap-text">
                                         <div class="progress">

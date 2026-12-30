@@ -408,7 +408,7 @@ function ViewModel() {
     self.pauseToggle = function() {
         callAPI({
             mode: (self.downloadsPaused() ? "resume" : "pause")
-        }).then(self.refresh);
+        }).then(function() { self.refresh() });
         self.downloadsPaused(!self.downloadsPaused());
     }
 
@@ -418,7 +418,7 @@ function ViewModel() {
             mode: 'config',
             name: 'set_pause',
             value: $(event.currentTarget).data('time')
-        }).then(self.refresh);
+        }).then(function() { self.refresh() });
         self.downloadsPaused(true);
     };
 
@@ -547,7 +547,7 @@ function ViewModel() {
         callAPI({
             mode: "warnings",
             name: "clear"
-        }).done(self.refresh)
+        }).done(function() { self.refresh() })
     }
 
     // Clear messages
@@ -628,9 +628,21 @@ function ViewModel() {
         if (fileName) $(event.target).closest('.btn-file').find('em').text(fileName)
     }
 
-    // Add right away when files are picked in the Add NZB modal
-    self.addNZBFromBrowse = function(data, event) {
-        self.addNZB(event.target.form)
+    // Show which files are selected in the Add NZB modal
+    self.updateDropzoneLabel = function() {
+        var fileNames = $.map($('#modal-add-nzb input[name="nzbFile"]')[0].files, function(file) { return file.name })
+        var label = $('.nzb-dropzone em').html(glitterTranslate.dropFiles)
+        if (fileNames.length) label.text(fileNames.join('\n'))
+    }
+
+    // Only select the files when the Add NZB modal is open, otherwise add right away
+    self.dropNZB = function(files) {
+        if ($('.nzb-dropzone').is(':visible')) {
+            $('#modal-add-nzb input[name="nzbFile"]')[0].files = files
+            self.updateDropzoneLabel()
+        } else {
+            self.addNZBFromFile(files)
+        }
     }
 
     // Add NZB form
@@ -643,7 +655,7 @@ function ViewModel() {
         }
 
         // Disable the buttons to prevent multiple uploads
-        let submit_buttons = $(form).find("input[type='submit']")
+        let submit_buttons = $(form).find("button[type='submit']")
         submit_buttons.attr("disabled", true)
 
         // Upload file using the method we also use for drag-and-drop
@@ -737,6 +749,7 @@ function ViewModel() {
                 // Reset the form
                 $('#modal-add-nzb form').trigger('reset');
                 $('#nzbname').val('')
+                self.updateDropzoneLabel()
             }
         }).fail(function(xhr, status, error) {
             // Update the uploading notification text to show error
@@ -866,7 +879,8 @@ function ViewModel() {
         // Check size on open
         checkSize()
 
-        // Set the interval
+        // Set the interval, replacing any that is still running
+        clearInterval(connectionRefresh)
         connectionRefresh = setInterval(function() {
             // Start small
             checkSize()
@@ -1184,7 +1198,7 @@ function ViewModel() {
             self.allMessages.push({
                 index: 'TipsMsgV110',
                 type: glitterTranslate.status['INFO'],
-                text: glitterTranslate.glitterTips + ' <a class="queue-update-sab" href="https://sabnzbd.org/wiki/extra/glitter-tips-and-tricks" target="_blank">Glitter Tips and Tricks <span class="glyphicon glyphicon-new-window"></span></a>',
+                text: glitterTranslate.glitterTips + ' <a class="queue-update-sab" href="https://sabnzbd.org/wiki/advanced/interface-tips-and-tricks" target="_blank">Interface Tips and Tricks <span class="glyphicon glyphicon-new-window"></span></a>',
                 css: 'info',
                 clear: function() {
                     // Update the config to not show again

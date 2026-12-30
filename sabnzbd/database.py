@@ -433,14 +433,14 @@ class HistoryDB:
         """Add a new job entry to the database"""
         t = build_history_info(nzo, storage, postproc_time, script_output, script_line)
 
-        self.execute(
+        if self.execute(
             """INSERT INTO history (completed, name, nzb_name, category, pp, script, report,
             url, status, nzo_id, storage, path, script_log, script_line, download_time, postproc_time, stage_log,
             downloaded, fail_message, url_info, bytes, duplicate_key, md5sum, password, time_added)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             t,
-        )
-        logging.info("Added job %s to history", nzo.final_name)
+        ):
+            logging.info("Added job %s to history", nzo.final_name)
 
     def fetch_history(
         self,

@@ -66,6 +66,7 @@ from sabnzbd.filesystem import (
     get_filename,
     get_filepath,
     SEVENMULTI_RE,
+    is_sevenfile,
     is_size,
     get_basename,
     create_all_dirs,
@@ -84,7 +85,6 @@ RAR_EXTRACTED_RE = re.compile(r"^(Extracting|Creating|...)\s+(.*?)\s+OK\s*$")
 SEVENZIP_PATH_RE = re.compile("^Path = (.+)")
 
 # Constants
-SEVENZIP_ID = b"7z\xbc\xaf'\x1c"
 RAR_COMMAND = None
 NICE_COMMAND = None
 SEVENZIP_COMMAND = None
@@ -951,25 +951,26 @@ def unseven(nzo: NzbObject, workdir_complete: str, one_folder: bool, sevens: lis
     unseven_failed = False
     new_files = []
 
-    # Find multi-volume sets, because 7zip will not provide actual set members
-    seven_sets = {}
+    # Find multi-volume sets, because 7zip will not provide actual set members.
+    # Any other file is a set of its own, even if only its extension differs from another.
+    seven_sets: dict[str, list[str]] = {}
     for seven in sevens:
-        setname = setname_from_path(seven)
-        if SEVENMULTI_RE.search(setname):
-            # Remove the ".001" part
-            setname = get_basename(setname)
-        if setname not in seven_sets:
-            seven_sets[setname] = []
-        seven_sets[setname].append(seven)
+        set_path = seven
+        if SEVENMULTI_RE.search(seven):
+            # Remove the ".001" part. A lone "x.7z" next to "x.7z.001" would join that set,
+            # we accept this as it does not happen in practice.
+            set_path = get_basename(seven)
+        seven_sets.setdefault(set_path, []).append(seven)
 
     # Unpack each set
-    for seven_set in seven_sets:
+    for set_path, set_files in seven_sets.items():
+        seven_set = setname_from_path(set_path)
         logging.info("Starting extract on 7zip set/file: %s ", seven_set)
-        nzo.set_action_line(T("Unpacking"), setname_from_path(seven_set))
+        nzo.set_action_line(T("Unpacking"), seven_set)
 
         # Sort, so that x.001 is the first one
-        seven_sets[seven_set].sort()
-        seven_path = seven_sets[seven_set][0]
+        set_files.sort()
+        seven_path = set_files[0]
 
         if workdir_complete and seven_path.startswith(nzo.download_path):
             extraction_path = workdir_complete
@@ -980,7 +981,7 @@ def unseven(nzo: NzbObject, workdir_complete: str, one_folder: bool, sevens: lis
         if res:
             unseven_failed = True
         elif nzo.delete:
-            for seven in seven_sets[seven_set]:
+            for seven in set_files:
                 try:
                     remove_file(seven)
                 except Exception:
@@ -1215,7 +1216,7 @@ def par2_repair(nzo: NzbObject, setname: str) -> tuple[bool, bool]:
             nzo.set_action_line(T("Repair"), T("Starting Repair"))
             logging.info('Scanning "%s"', parfile)
 
-            joinables, _, _, _, _ = build_filelists(nzo.download_path, check_rar=False)
+            joinables, _, _, _, _ = build_filelists(nzo.download_path, check_signature=False)
 
             finished, readd, used_joinables, used_for_repair = par2_verify_and_repair(parfile, nzo, setname, joinables)
 
@@ -1801,14 +1802,6 @@ def pre_queue(nzo: NzbObject, pp: Optional[int], cat: str) -> list[Any]:
             logging.info("Pre-Q accepts %s", nzo.final_name)
 
     return values
-
-
-def is_sevenfile(path: str) -> bool:
-    """Return True if path has 7Zip-signature and 7Zip is detected"""
-    with open(path, "rb") as sevenzip:
-        if sevenzip.read(6) == SEVENZIP_ID:
-            return bool(SEVENZIP_COMMAND)
-    return False
 
 
 class SevenZip:

@@ -163,7 +163,7 @@ LanguageTable = {
     "pt_BR": ("Portuguese Brazilian", "Português Brasileiro", 0, False),
     "rm": ("Romansh", "Rumantsch grischun", 0, False),
     "rn": ("Kirundi", "kiRundi", 0, False),
-    "ro": ("Romanian", "Româna", 1250, False),
+    "ro": ("Romanian", "Română", 1250, False),
     "sc": ("Sardinian", "Sardu", 0, False),
     "se": ("Northern Sami", "Davvisámegiella", 0, False),
     "sm": ("Samoan", "Gagana fa'a Samoa", 0, False),

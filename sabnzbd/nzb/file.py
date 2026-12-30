@@ -32,7 +32,6 @@ from sabnzbd.nzb.article import TryList, Article
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import (
     sanitize_filename,
-    remove_file,
     get_new_id,
     save_data,
     load_data,
@@ -79,7 +78,7 @@ class NzbFile(TryList):
     """Representation of one file consisting of multiple articles"""
 
     # Pre-define attributes to save memory
-    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated")
+    __slots__ = (*NzbFileSaver, "lock", "file_lock", "assembler_next_index", "preallocated", "article_count")
 
     def __init__(self, date, subject, raw_article_db, file_bytes, nzo):
         """Setup object"""
@@ -106,6 +105,8 @@ class NzbFile(TryList):
 
         self.bytes: int = file_bytes
         self.bytes_left: int = file_bytes
+        # Not saved, so unknown after a restart until the import is finished
+        self.article_count: Optional[int] = len(raw_article_db)
 
         self.nzo = nzo  # NzbObject reference
         self.deleted = False
@@ -167,6 +168,8 @@ class NzbFile(TryList):
             # Make sure we have labeled the lowest part number
             # Also when DirectUnpack is disabled we need to know
             self.decodetable[0].lowest_partnum = True
+
+            self.article_count = len(self.decodetable)
 
             # Mark safe to continue
             self.import_finished = True
@@ -317,14 +320,6 @@ class NzbFile(TryList):
         with self.lock:
             return not self.articles
 
-    def remove_admin(self):
-        """Remove article database from disk (sabnzbd_nzf_<id>)"""
-        try:
-            logging.debug("Removing article database for %s", self.nzf_id)
-            remove_file(os.path.join(self.nzo.admin_path, self.nzf_id))
-        except Exception:
-            pass
-
     @synchronized()
     def contiguous_offset(self) -> int:
         """The next file offset to write to continue sequentially.
@@ -434,6 +429,9 @@ class NzbFile(TryList):
         self.file_lock = threading.RLock()
         self.assembler_next_index = 0
         self.preallocated = False
+        self.article_count = None
+        if self.import_finished:
+            self.article_count = len(self.decodetable)
         if isinstance(self.articles, list):
             # Converted from list to dict
             self.articles = {x: x for x in self.articles}

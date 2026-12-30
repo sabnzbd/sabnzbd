@@ -812,11 +812,9 @@ def get_titles(
 
 
 def replace_word(word_input: str, one: str, two: str) -> str:
-    """Regex replace on just words"""
-    if matches := re.findall(r"\W(%s)(\W|$)" % one, word_input, re.I):
-        for _ in matches:
-            word_input = word_input.replace(one, two)
-    return word_input
+    """Replace 'one' by 'two' where it is a word of its own and not the first word,
+    leaving other words that merely contain it alone"""
+    return re.sub(r"(?<=\W)%s(?=\W|$)" % re.escape(one), two, word_input)
 
 
 def get_descriptions(nzo: Optional[NzbObject], guess: Optional[MatchesDict]) -> tuple[str, str, str]:

@@ -46,8 +46,9 @@ function QueueListModel(parent) {
     self.shouldUpdate = function() {
         return !self.dragging;
     }
-    self.dragStart = function() {
+    self.dragStart = function(event) {
         self.dragging = true;
+        $(event.target).parent().addClass('table-active-sorting')
     }
     self.dragStop = function(event) {
         // Remove that extra label
@@ -126,7 +127,7 @@ function QueueListModel(parent) {
             mode: "switch",
             value: itemMoved.id,
             value2: itemReplaced.index()
-        }).then(self.parent.refresh);
+        }).then(function() { self.parent.refresh() });
     };
 
     // Move button clicked
@@ -144,7 +145,7 @@ function QueueListModel(parent) {
             mode: "switch",
             value: itemMoved.id,
             value2: targetIndex
-        }).then(self.parent.refresh);
+        }).then(function() { self.parent.refresh() });
 
     }
 
@@ -267,7 +268,7 @@ function QueueListModel(parent) {
             name: 'sort',
             sort: sort,
             dir: dir
-        }).then(parent.refresh)
+        }).then(function() { parent.refresh() })
     }
 
     // Show the input box
@@ -574,7 +575,7 @@ function QueueModel(parent, data) {
     self.hasDropdown = ko.observable(false);
 
     // Color of the progress bar
-    self.progressColor = ko.computed(function() {
+    self.progressColor = ko.pureComputed(function() {
         // Checking
         if(self.status() === 'Checking') {
             return '#58A9FA'
@@ -613,7 +614,7 @@ function QueueModel(parent, data) {
             return self.missingMB().toFixed(0) + ' MB ' + glitterTranslate.misingArt
         }
     })
-    self.statusText = ko.computed(function() {
+    self.statusText = ko.pureComputed(function() {
         // Checking
         if(self.status() === 'Checking') {
             return glitterTranslate.checking
@@ -631,7 +632,7 @@ function QueueModel(parent, data) {
     });
 
     // Icon to better show force-priority
-    self.queueIcon = ko.computed(function() {
+    self.queueIcon = ko.pureComputed(function() {
         // Force comes first
         if(self.priority() === 2) {
             return 'glyphicon-forward'
@@ -702,7 +703,7 @@ function QueueModel(parent, data) {
             mode: 'queue',
             name: (self.pausedStatus() ? 'resume' : 'pause'),
             value: self.id
-        }).then(self.parent.parent.refresh);
+        }).then(function() { self.parent.parent.refresh() });
     };
 
     // Edit name
@@ -765,7 +766,7 @@ function QueueModel(parent, data) {
                 name: 'rename',
                 value: self.id,
                 value2: newName
-            }).then(self.parent.parent.refresh)
+            }).then(function() { self.parent.parent.refresh() })
     })
 
     // See items

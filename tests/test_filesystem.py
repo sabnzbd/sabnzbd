@@ -578,6 +578,23 @@ class TestSameDirectory:
         assert 2 == filesystem.same_directory(link_to_incomplete, os.path.join(incomplete, "sub"))
         assert 0 == filesystem.same_directory(link_to_sub, incomplete)
 
+    def test_unreadable_device(self, tmp_path, monkeypatch):
+        """Links cannot be seen on an unreadable device, so refuse unless explicitly allowed"""
+        base = str(tmp_path)
+        sub = os.path.join(base, "sub")
+        monkeypatch.setattr(sabnzbd, "DIR_PROG", base)
+        with mock.patch("os.path.realpath", side_effect=OSError("I/O device error")):
+            for check in (
+                lambda: filesystem.same_directory(base, sub),
+                lambda: filesystem.points_into_program_dir(sub),
+                lambda: filesystem.points_outside(base, sub),
+                lambda: filesystem.points_into_admin_dir(sub, base),
+            ):
+                with pytest.raises(OSError):
+                    check()
+            assert 2 == filesystem.same_directory(base, sub, allow_unreadable=True)
+            assert filesystem.points_into_program_dir(sub, allow_unreadable=True)
+
 
 class TestPointsIntoAdminDir:
     def test_by_name(self, tmp_path):

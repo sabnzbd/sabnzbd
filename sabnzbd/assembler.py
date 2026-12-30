@@ -193,12 +193,15 @@ class Assembler(Thread):
     def close_writer(self, nzf: NzbFile) -> None:
         """Close the handle for this file, if one is open"""
         with self.writers_lock:
+            writer = self.writers.get(nzf.nzf_id)
             self.recent_writers.pop(nzf.nzf_id, None)
-            writer = self.writers.pop(nzf.nzf_id, None)
 
         if writer is not None:
             # Outside the lock: close waits for writes still in flight
             writer.close()
+            with self.writers_lock:
+                if self.writers.get(nzf.nzf_id) is writer:
+                    self.writers.pop(nzf.nzf_id)
 
     def close_all_writers(self) -> None:
         """Release every open handle, on shutdown"""
@@ -373,9 +376,7 @@ class Assembler(Thread):
                         if file_done:
                             self.clear_ready_bytes(nzf)
 
-                            # Clean-up admin data
                             logging.info("Decoding finished %s", filepath)
-                            nzf.remove_admin()
 
                             # Do rar-related processing
                             if rarfile.is_rarfile(filepath):

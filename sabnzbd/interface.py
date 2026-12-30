@@ -197,8 +197,8 @@ def check_hostname(request: Request) -> bool:
     Similar to CVE-2019-5702, we need to add protection even
     if only allowed to be accessed via localhost.
     """
-    # If login is enabled, no API-key can be deducted
-    if login_configured():
+    # If login is required, no API-key can be deducted
+    if not login_bypassed(request):
         return True
 
     # Don't allow requests without Host
@@ -1140,8 +1140,7 @@ def index_config_server(request: Request):
     servers = config.get_servers()
     server_names = sorted(
         servers,
-        key=lambda svr: "%d%02d%s"
-        % (int(not servers[svr].enable()), servers[svr].priority(), servers[svr].displayname().lower()),
+        key=lambda svr: (not servers[svr].enable(), servers[svr].priority(), servers[svr].displayname().lower()),
     )
     for svr in server_names:
         new.append(servers[svr].get_dict(for_public_api=True))
@@ -1339,7 +1338,8 @@ def config_rss_index(request: Request):
     feeds = config.get_rss()
     with sabnzbd.rss.rss_repository() as repo:
         job_counts = repo.count_feed_jobs()
-    for feed in feeds:
+    # Enabled feeds first, then by name
+    for feed in sorted(feeds, key=lambda f: (not feeds[f].enable(), f.lower())):
         rss[feed] = feeds[feed].get_dict()
         rss[feed]["count_matched"] = job_counts.get((feed, RSSState.GOOD), 0)
         rss[feed]["count_unmatched"] = job_counts.get((feed, RSSState.BAD), 0)
@@ -2478,12 +2478,6 @@ class ThreadedServer(uvicorn.Server):
         self._startup_done = threading.Event()
         super().__init__(*args, **kwargs)
 
-    @staticmethod
-    def _ignore_connection_reset(loop: asyncio.AbstractEventLoop, context: dict[str, Any]):
-        # Harmless Windows Proactor noise when a client resets a closing connection
-        if not isinstance(context.get("exception"), ConnectionResetError):
-            loop.default_exception_handler(context)
-
     async def startup(self, sockets: Optional[list[socket.socket]] = None):
         await super().startup(sockets=sockets)
         protocol = functools.partial(
@@ -2493,7 +2487,6 @@ class ThreadedServer(uvicorn.Server):
             app_state=self.lifespan.state,
         )
         loop = asyncio.get_running_loop()
-        loop.set_exception_handler(self._ignore_connection_reset)
         for sock in self._http_sockets:
             self.servers.append(await loop.create_server(protocol, sock=sock, backlog=self.config.backlog))
         # Only signal here on success, a failure is signalled by _run() so that

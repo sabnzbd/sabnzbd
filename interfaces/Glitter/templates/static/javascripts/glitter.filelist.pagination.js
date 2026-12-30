@@ -3,9 +3,7 @@ function Fileslisting(parent) {
     var self = this;
     self.parent = parent;
     self.fileItems = ko.observableArray([]);
-
-    // Prevent flash of unstyled content when deleting items
-    self.fileItems.extend({ rateLimit: 50 })
+    self.isActive = false;
 
     // Need to reserve these names to be overwritten
     self.filelist_name = ko.observable();
@@ -15,6 +13,7 @@ function Fileslisting(parent) {
     self.loadFiles = function(queue_item) {
         // Update
         self.currentItem = queue_item;
+        self.isActive = true;
         self.fileItems.removeAll()
         self.triggerUpdate()
 
@@ -33,18 +32,21 @@ function Fileslisting(parent) {
         $('#modal-item-files').modal('show');
 
         // Stop updating on closing of the modal
-        $('#modal-item-files').on('hidden.bs.modal', function () {
+        $('#modal-item-files').off('hidden.bs.modal.filelist').on('hidden.bs.modal.filelist', function () {
+            self.isActive = false;
             self.removeUpdate();
         })
     }
 
     // Trigger update
     self.triggerUpdate = function() {
-        // Call API
         callAPI({
             mode: 'get_files',
             value: self.currentItem.id
         }).then(function(response) {
+            // Modal was closed in the meantime
+            if(!self.isActive) return;
+
             // When there's no files left we close the modal and the update will be stopped
             // For example when the job has finished downloading
             if(response.files.length === 0) {
@@ -52,28 +54,19 @@ function Fileslisting(parent) {
                 return;
             }
 
-            // Go over them all
-            var newItems = [];
-            $.each(response.files, function(index, slot) {
-                // Existing or updating?
-                var existingItem = ko.utils.arrayFirst(self.fileItems(), function(i) {
-                    return i.nzf_id() === slot.nzf_id;
-                });
-
-                if(existingItem) {
-                    // Update the rest
-                    existingItem.updateFromData(slot);
-                } else {
-                    // Add files item
-                    newItems.push(new FileslistingModel(self, slot));
-                }
+            // Rebuild in server order, reusing existing models so their rows are kept
+            var existingItems = {};
+            $.each(self.fileItems(), function(index, fileItem) {
+                existingItems[fileItem.nzf_id()] = fileItem;
             })
-
-            // Add new ones in 1 time instead of every single push
-            if(newItems.length > 0) {
-                ko.utils.arrayPushAll(self.fileItems, newItems);
-                self.fileItems.valueHasMutated();
-            }
+            self.fileItems($.map(response.files, function(slot) {
+                var existingItem = existingItems[slot.nzf_id];
+                if(existingItem) {
+                    existingItem.updateFromData(slot);
+                    return existingItem;
+                }
+                return new FileslistingModel(self, slot);
+            }))
 
             // Check if we show/hide completed
             if(localStorageGetItem('showCompletedFiles') === 'No') {
@@ -88,6 +81,8 @@ function Fileslisting(parent) {
 
     // Set update
     self.setUpdate = function() {
+        // Never run more than one refresh loop
+        clearTimeout(self.updateTimeout)
         self.updateTimeout = setTimeout(function() {
             self.triggerUpdate()
         }, parent.refreshRate() * 1000)
@@ -98,7 +93,7 @@ function Fileslisting(parent) {
         clearTimeout(self.updateTimeout)
     }
 
-    // Move in sortable
+    // Move in sortable, the list is already in the new order locally
     self.move = function(event) {
         // How much did we move?
         var nrMoves = event.sourceIndex - event.targetIndex;
@@ -111,8 +106,7 @@ function Fileslisting(parent) {
             nzf_ids: event.item.nzf_id(),
             size: Math.abs(nrMoves)
         }).then(function() {
-            // Refresh all the files
-            self.loadFiles(self.currentItem)
+            self.triggerUpdate()
         })
     };
 
@@ -131,8 +125,7 @@ function Fileslisting(parent) {
             value: self.currentItem.id,
             nzf_ids: item.nzf_id()
         }).then(function() {
-            // Refresh all the files
-            self.loadFiles(self.currentItem)
+            self.triggerUpdate()
         })
     };
 
@@ -151,8 +144,7 @@ function Fileslisting(parent) {
             value: self.currentItem.id,
             value2: nzfIds.join()
         }).then(function() {
-            // Refresh all the files
-            self.loadFiles(self.currentItem)
+            self.triggerUpdate()
         })
     }
 

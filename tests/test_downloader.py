@@ -128,9 +128,7 @@ def mock_downloader(mocker):
     downloader.add_socket = lambda nw: Downloader.add_socket(downloader, nw)
     downloader.remove_socket = lambda nw: Downloader.remove_socket(downloader, nw)
     downloader.finish_connect_nw = lambda nw, resp: Downloader.finish_connect_nw(downloader, nw, resp)
-    downloader.reset_nw = lambda nw, reset_msg=None, warn=False, wait=True, count_article_try=True, retry_article=True, article=None: Downloader.reset_nw(
-        downloader, nw, reset_msg, warn, wait, count_article_try, retry_article, article
-    )
+    downloader.reset_nw = lambda nw, *args, **kwargs: Downloader.reset_nw(downloader, nw, *args, **kwargs)
 
     sabnzbd.Downloader = downloader
     yield downloader
@@ -161,6 +159,20 @@ def test_server(request, fake_nntp_server):
     )
     server.addrinfo = addrinfo
     return server
+
+
+class FinishedThread(threading.Thread):
+    """Thread that is finished by the time start() returns"""
+
+    def start(self):
+        super().start()
+        self.join(timeout=5)
+
+
+@pytest.fixture
+def instant_connect(monkeypatch):
+    """Finish the connection attempt before the thread that started it continues"""
+    monkeypatch.setattr("sabnzbd.newswrapper.Thread", FinishedThread)
 
 
 @pytest.fixture
@@ -265,6 +277,37 @@ class TestConnectionStateMachine:
         assert nw.nntp is None
         assert nw.connected is False
         assert nw.ready is False
+
+    def test_instant_connect_is_watched(self, test_server, mock_downloader, instant_connect):
+        """A connection that is made instantly should be watched right away, not after the server timeout"""
+        nw = NewsWrapper(test_server, thrdnum=1)
+        test_server.idle_threads.add(nw)
+
+        nw.init_connect()
+
+        assert nw.connected is True
+        assert nw in test_server.busy_threads
+        assert nw not in test_server.idle_threads
+        assert mock_downloader.selector.get_key(nw.nntp.fileno).data is nw
+        assert nw.decoder.expected == 1
+
+        nw.hard_reset(wait=False)
+
+    @pytest.mark.config({"outgoing_nntp_ip": "192.0.2.1"})
+    def test_instant_connect_failure_resets_once(self, test_server, mock_downloader, instant_connect):
+        """A connection that fails instantly should be reset by the failure, without init_connect raising"""
+        nw = NewsWrapper(test_server, thrdnum=1)
+        test_server.idle_threads.add(nw)
+
+        nw.init_connect()
+
+        assert "192.0.2.1" in test_server.warning
+        assert test_server.bad_cons == 1
+        assert nw.generation == 1
+        assert nw.nntp is None
+        assert nw.connected is False
+        assert nw in test_server.idle_threads
+        assert nw.timeout > time.time()
 
 
 def test_one_read_per_select_event(monkeypatch):

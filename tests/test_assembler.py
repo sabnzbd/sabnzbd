@@ -33,7 +33,7 @@ import sabctools
 import sabnzbd
 from sabnzbd.assembler import Assembler
 from sabnzbd.constants import ASSEMBLER_MAX_IDLE_WRITERS, GIGI, Status
-from sabnzbd.filesystem import Diskspace
+from sabnzbd.filesystem import Diskspace, save_data
 from sabnzbd.misc import pp_to_opts
 from sabnzbd.newswrapper import NewsWrapper
 from sabnzbd.nzb import Article, NzbFile, NzbObject
@@ -610,6 +610,19 @@ class TestAssembler:
         self.nzf.finalize_crc32()
         assert self.nzf.crc32 is None
 
+    def test_a_finished_file_can_still_be_imported(self, assembler):
+        """The job can be restored from before the file was imported, if it was not saved since"""
+        self._make_request(self.nzf, [self._make_article(self.nzf, offset=0, data=bytearray(b"hello"))])
+        save_data([["second-article", 5]], self.nzf.nzf_id, self.nzo.admin_path)
+        with mock.patch.object(Assembler, "diskspace_check"):
+            sabnzbd.Assembler.process(self.nzo, self.nzf, file_done=True)
+            sabnzbd.Assembler.stop()
+            sabnzbd.Assembler.run()
+        assert self.nzf.assembled
+
+        self.nzf.finish_import()
+        assert self.nzf.decodetable[-1].article == "second-article"
+
 
 class TestDiskspaceCheck:
     """Tests for Assembler.diskspace_check"""
@@ -1043,6 +1056,39 @@ class TestWriterCache:
         writer = assembler.get_writer(nzf)
         assembler.close_writer(nzf)
         assert writer.closed is True
+        assert nzf.nzf_id not in assembler.writers
+
+    def test_close_writer_waits_for_a_close_in_progress(self, assembler, tmp_path):
+        nzf = self.make_nzf(tmp_path, "closing")
+        lock = threading.Lock()
+        closing = threading.Event()
+        finish = threading.Event()
+
+        class Writer:
+            def flush(self):
+                pass
+
+            def close(self):
+                with lock:
+                    closing.set()
+                    finish.wait(10)
+
+        with mock.patch("sabctools.FileWriter", side_effect=lambda path: Writer()):
+            assembler.get_writer(nzf)
+
+        first = threading.Thread(target=assembler.close_writer, args=(nzf,))
+        second = threading.Thread(target=assembler.close_writer, args=(nzf,))
+        first.start()
+        assert closing.wait(10)
+        try:
+            second.start()
+            second.join(0.2)
+            assert second.is_alive()
+        finally:
+            finish.set()
+            first.join(10)
+            second.join(10)
+
         assert nzf.nzf_id not in assembler.writers
 
     def test_close_writer_is_safe_without_one(self, assembler, tmp_path):

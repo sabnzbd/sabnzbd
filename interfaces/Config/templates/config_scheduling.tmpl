@@ -89,7 +89,7 @@ else:
                         <!--#set $odd = True#-->
                         <!--#for $schednum, $line in enumerate($schedlines)#-->
                             <!--#set $odd = not $odd#-->
-                            <form data-form="del-schedule" action="$url('config/scheduling/del_schedule')" method="post">
+                            <form data-form="del-schedule" action="$url('config/scheduling/del_schedule')" method="post" autocomplete="off">
                                 <input type="hidden" name="line" value="$line"/>
                                 <div class="field-pair">
                                     <input type="checkbox" name="schedenabled" value="$line" aria-label="$T('enabled')" aria-describedby="schedule-description-$schednum" <!--#if int($taskinfo[$schednum][5]) > 0 then 'checked="checked"' else ""#-->>

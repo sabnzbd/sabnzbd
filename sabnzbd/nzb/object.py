@@ -608,6 +608,20 @@ class NzbObject(TryList):
         logging.info("File %s added to queue", nzf.filename)
 
     @synchronized()
+    def remove_first_article(self, article: Article) -> bool:
+        """Stop waiting for this first article, returns True if it was the last one"""
+        if article not in self.first_articles:
+            return False
+        self.first_articles.remove(article)
+        if self.first_articles:
+            return False
+
+        # Do we have rename information from par2
+        if self.md5of16k:
+            self.verify_all_filenames_and_resort()
+        return True
+
+    @synchronized()
     def remove_nzf(self, nzf: NzbFile) -> bool:
         if nzf in self.files:
             self.files.remove(nzf)
@@ -615,6 +629,9 @@ class NzbObject(TryList):
             self.finished_files.append(nzf)
         nzf.import_finished = True
         nzf.deleted = True
+        # Otherwise it would be requested and discarded over and over
+        if nzf.decodetable:
+            self.remove_first_article(nzf.decodetable[0])
         return not bool(self.files)
 
     def sort_nzfs(self):
@@ -903,18 +920,10 @@ class NzbObject(TryList):
             self.bytes_downloaded += article.bytes
 
         # First or regular article?
-        if article.lowest_partnum and self.first_articles and article in self.first_articles:
-            self.first_articles.remove(article)
-
-            # All first articles done?
-            if not self.first_articles:
-                # Do we have rename information from par2
-                if self.md5of16k:
-                    self.verify_all_filenames_and_resort()
-
-                # Check the availability of these first articles
-                if cfg.fail_hopeless_jobs() and cfg.fast_fail():
-                    job_can_succeed = self.check_first_article_availability()
+        if article.lowest_partnum and self.remove_first_article(article):
+            # All first articles done, check their availability
+            if cfg.fail_hopeless_jobs() and cfg.fast_fail():
+                job_can_succeed = self.check_first_article_availability()
 
         # Remove from file-tracking
         file_done = nzf.remove_article(article, success)
@@ -1201,7 +1210,8 @@ class NzbObject(TryList):
 
     @synchronized()
     def reset_lost_articles(self):
-        """Download again the decoded articles of a restored job that were neither written nor saved"""
+        """Download again the articles of a restored job that were requested or decoded, but neither
+        written nor saved"""
         refetch = []
         for nzf in itertools.chain(self.files, self.finished_files):
             # A finished file with articles left was removed by the user
@@ -1228,6 +1238,9 @@ class NzbObject(TryList):
             self.finished_files.remove(nzf)
             self.files.insert(0, nzf)
             nzf.deleted = False
+        # The servers they list can have been given articles that never arrived
+        for nzf in self.files:
+            nzf.reset_try_list()
 
     @synchronized()
     def add_parfile(self, parfile: NzbFile) -> bool:
@@ -1250,7 +1263,8 @@ class NzbObject(TryList):
     def remove_extrapar(self, parfile: NzbFile):
         """Remove par file from any/all sets"""
         for parset in list(self.extrapars):
-            if parfile in self.extrapars[parset]:
+            # Postponing a file again lists it twice
+            while parfile in self.extrapars[parset]:
                 self.extrapars[parset].remove(parfile)
             # Remove empty sets, when we found (based on md5of16k pack)
             # that all par2 files actually belong to a different set
@@ -1439,7 +1453,7 @@ class NzbObject(TryList):
             for article_test in self.first_articles:
                 article = article_test.get_article(server, servers)
                 if not article:
-                    break
+                    continue
                 articles.append(article)
                 if len(articles) >= fetch_limit:
                     break
@@ -1474,6 +1488,7 @@ class NzbObject(TryList):
         for nzf in nzf_remove_list:
             nzf.deleted = True
             self.files.remove(nzf)
+            self.remove_first_article(nzf.decodetable[0])
 
         # If cleanup emptied the active files list, end this job
         if nzf_remove_list and not self.files:

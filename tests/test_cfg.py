@@ -273,6 +273,17 @@ class TestValidators:
         assert cfg.validate_category_dir("", parent_dir, "") == (None, parent_dir)
         assert cfg.validate_category_dir("", parent_dir + "*", "")[1] is None
 
+    def test_validate_dirs_device_error(self, prog_dir):
+        """An unreadable device should not raise, and the path itself should still be checked"""
+        other_dir = os.path.join(os.path.dirname(prog_dir), "other")
+        with mock.patch("os.path.realpath", side_effect=OSError("I/O device error")):
+            assert cfg.validate_category_dir("", other_dir, "") == (None, other_dir)
+            assert cfg.validate_category_dir("", "../incomplete/movies", "")[1] is None
+            assert cfg.validate_category_dir("", os.path.join(prog_dir, "email"), "")[1] is None
+            assert cfg.validate_download_vs_complete_dir(prog_dir, other_dir, DEF_COMPLETE_DIR) == (None, other_dir)
+            assert cfg.validate_download_vs_complete_dir(prog_dir, "email", DEF_COMPLETE_DIR)[1] is None
+            assert cfg.validate_scriptdir_not_appdir(prog_dir, other_dir, "") == (None, other_dir)
+
     def test_validate_host(self):
         # valid input
         assert cfg.validate_host("127.0.0.1") == (None, "127.0.0.1")

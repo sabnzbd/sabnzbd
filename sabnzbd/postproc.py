@@ -255,7 +255,6 @@ class PostProcessor(Thread):
                     except Exception:
                         pass
                 result = True
-            return result
         return result
 
     def empty(self) -> bool:
@@ -616,6 +615,7 @@ def process_job(nzo: NzbObject) -> bool:
                         clip_path(workdir_complete),
                     )
                     logging.info("Traceback: ", exc_info=True)
+                    workdir_complete = tmp_workdir_complete
                     # Better disable sorting because filenames are all off now
                     file_sorter.sorter_active = False
 
@@ -903,7 +903,7 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
         # This can happen even if par2 is present, it is always performed
         # so that in the next section the try_rar_check can be used if no
         # par2 check was performed in the previous part
-        _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False, extra_dirs=nzo.sub_directories())
+        _, rars, _, _, _ = build_filelists(nzo.download_path, check_signature=False, extra_dirs=nzo.sub_directories())
         if not rars or rar_sets_missing_first_volume(rars):
             # Returns number of renamed RAR's
             rar_renamer(nzo)
@@ -923,7 +923,9 @@ def parring(nzo: NzbObject) -> tuple[bool, bool]:
             # If no luck with SFV, do RAR-check
             if sfv_check_result is None and cfg.enable_unrar():
                 # Check for RAR's with a sensible extension
-                _, rars, _, _, _ = build_filelists(nzo.download_path, check_rar=False, extra_dirs=nzo.sub_directories())
+                _, rars, _, _, _ = build_filelists(
+                    nzo.download_path, check_signature=False, extra_dirs=nzo.sub_directories()
+                )
                 if rars:
                     par_error = not try_rar_check(nzo, rars)
 
