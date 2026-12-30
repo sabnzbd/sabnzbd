@@ -2383,7 +2383,7 @@ msgstr "Indexers"
 msgid "Are you sure you want to shutdown SABnzbd?"
 msgstr "Weet je zeker dat je SABnzbd wilt afsluiten?"
 
-#. Add NZB to queue (button) - Add NZB to queue (header)
+#. Add NZB to queue (button)
 #: sabnzbd/skintext.py
 msgid "Add"
 msgstr "Toevoegen"

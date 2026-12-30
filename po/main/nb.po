@@ -2287,7 +2287,7 @@ msgstr ""
 msgid "Are you sure you want to shutdown SABnzbd?"
 msgstr "Er sikker på at du vil slå av SABnzbd?"
 
-#. Add NZB to queue (button) - Add NZB to queue (header)
+#. Add NZB to queue (button)
 #: sabnzbd/skintext.py
 msgid "Add"
 msgstr "Legg-til"

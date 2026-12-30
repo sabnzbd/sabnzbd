@@ -1613,28 +1613,38 @@ msgid ""
 "Use port 1024 or higher, or put a reverse proxy in front of SABnzbd to keep "
 "using the low port."
 msgstr ""
+"Choisissez un port à partir de 1024, ou installez un reverse proxy en amont "
+"de SABnzbd afin de conserver le port inférieur."
 
 #: sabnzbd/panic.py
 msgid ""
 "%s is not a valid host address for the web interface. Safe values are "
 "localhost and 0.0.0.0."
 msgstr ""
+"%s n'est pas une adresse d'hôte valide pour l'interface web. Les valeurs "
+"sûres sont localhost et 0.0.0.0."
 
 #: sabnzbd/panic.py
 msgid ""
 "The queue in %s was saved by another SABnzbd version and cannot be used."
 msgstr ""
+"La file d'attente dans %s a été enregistrée par une autre version de SABnzbd"
+" et ne peut pas être utilisée."
 
 #: sabnzbd/panic.py
 msgid ""
 "Finish the queue with that version first, or erase the current queue and "
 "history with --clean."
 msgstr ""
+"Terminez d'abord la file d'attente avec cette version, ou effacez la file "
+"d'attente et l'historique actuels avec --clean."
 
 #: sabnzbd/panic.py
 msgid ""
 "Cannot find the web interface files in %s. Please install SABnzbd again."
 msgstr ""
+"Impossible de trouver les fichiers de l'interface web dans %s. Veuillez "
+"réinstaller SABnzbd."
 
 #. Warning message
 #: sabnzbd/panic.py
@@ -2397,7 +2407,7 @@ msgstr "Indexeurs"
 msgid "Are you sure you want to shutdown SABnzbd?"
 msgstr "Etes-vous sûr de vouloir arrêter SABnzbd ?"
 
-#. Add NZB to queue (button) - Add NZB to queue (header)
+#. Add NZB to queue (button)
 #: sabnzbd/skintext.py
 msgid "Add"
 msgstr "Ajouter"
