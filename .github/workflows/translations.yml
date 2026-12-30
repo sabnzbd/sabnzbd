@@ -36,7 +36,9 @@ jobs:
         # local versions, so we only do it when local .po files actually changed.
         run: |
           TX_VERSION="v1.6.17"
+          TX_SHA256="002dec5b9e71248a7e6a0808118e9da940205828d5a33ce88e04bb57a967164d"
           curl -fsSL "https://github.com/transifex/cli/releases/download/${TX_VERSION}/tx-linux-amd64.tar.gz" -o tx-linux-amd64.tar.gz
+          echo "${TX_SHA256}  tx-linux-amd64.tar.gz" | sha256sum --check
           tar -xzf tx-linux-amd64.tar.gz
           PUSH_ARGS="--source"
           if git show --name-only --format= HEAD | grep -qE '^po/.+\.po$'; then

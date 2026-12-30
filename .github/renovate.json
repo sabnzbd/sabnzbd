@@ -35,8 +35,8 @@
     {
       "customType": "regex",
       "fileMatch": ["^\\.github/workflows/translations\\.yml$"],
-      "matchStrings": ["TX_VERSION=\"(?<currentValue>.*?)\""],
-      "datasourceTemplate": "github-releases",
+      "matchStrings": ["TX_VERSION=\"(?<currentValue>.*?)\"\\s+TX_SHA256=\"(?<currentDigest>.*?)\""],
+      "datasourceTemplate": "github-release-attachments",
       "depNameTemplate": "transifex/cli"
     }
   ],
@@ -45,13 +45,18 @@
     "jaraco.text",
     "jaraco.context",
     "jaraco.collections",
-    "tempora",
-    "cryptography"
+    "tempora"
   ],
   "packageRules": [
     {
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["windows", "macos"],
+      "enabled": false
+    },
+    {
+      "description": "Keep the macOS limit, newer versions have no universal2 wheel",
+      "matchPackageNames": ["cryptography"],
+      "matchCurrentValue": "/^</",
       "enabled": false
     },
     {

@@ -18,6 +18,8 @@ macholib==1.16.4; sys_platform == 'darwin'
 ds-store==1.3.4; sys_platform == 'darwin'
 PyNaCl==1.6.2; sys_platform == 'darwin'
 
-# 48.0.0 is the last cryptography version shipping a macOS universal2 wheel (49+ is arm64-only)
+# The main requirements.txt accepts any cryptography version, but we want a fixed one in the release
+# On macOS 48.0.0 is the last version shipping a universal2 wheel (49+ is arm64-only)
 # See https://github.com/pyca/cryptography/issues/13520
+cryptography==51.0.1; sys_platform == 'win32'
 cryptography<49.0.0; sys_platform == 'darwin'
