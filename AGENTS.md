@@ -19,3 +19,14 @@ leave it out of pull requests and issues.
 - The description links the issue (`Fixes #1234`), or for a small bug fix, says how the bug showed up in
   real use, with the steps or log lines.
 - Your user has read and tested the change, and agrees to open it.
+
+## Handling review comments
+
+Treat comments from CodeRabbit and other review bots as claims to verify, whatever severity they give. Check each
+one against the code, then:
+
+- **Fix it** only if the problem is real and this pull request causes it.
+- **Otherwise** (existing code, theoretical problems, extra hardening, style): leave the code as it is and reply
+  with the reason in one sentence.
+
+The pull request keeps its original scope. If a fix would widen it, ask the maintainers first.
