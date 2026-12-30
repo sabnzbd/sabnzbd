@@ -125,6 +125,12 @@ class TestParsing:
         with pytest.raises(nzbsearch.IndexerError) as exc:
             nzbsearch.parse_xml_response(b'<error code="100" description="Incorrect user credentials"/>')
         assert str(exc.value) == "Incorrect user credentials"
+        assert exc.value.code == 100
+
+        # Unknown and unsupported encodings do not raise a regular ParseError
+        for encoding in (b"unknown", b"utf-32"):
+            with pytest.raises(nzbsearch.IndexerError, match="Invalid indexer response"):
+                nzbsearch.parse_xml_response(b'<?xml version="1.0" encoding="%s"?><error code="100"/>' % encoding)
 
         # A normal RSS body must pass through untouched
         nzbsearch.parse_xml_response(b"<rss><channel></channel></rss>")
