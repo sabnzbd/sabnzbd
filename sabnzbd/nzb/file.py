@@ -151,7 +151,7 @@ class NzbFile(TryList):
         self.direct_written: bool = True
         self.md5of16k: Optional[bytes] = None
         self.file_size: Optional[int] = None
-        # A streamed write was lost, so what the articles say about the file is not trusted
+        # A streamed write was lost or of another post, so what the articles say about the file is not trusted
         self.write_failed: bool = False
         # Whether the yEnc part of each article must match its NZB segment number, None until an article decides
         self.part_check: Optional[bool] = None

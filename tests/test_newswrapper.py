@@ -188,11 +188,16 @@ class TestRequestBounds:
         article.nzf.nzo.par2_block_size.return_value = block_size
         # None while the file's size is unknown, passed on as is
         article.nzf.file_size = file_size
-        article.nzf.part_check = part_check
+        article.nzf.part_check = None
         article.partnum = 7
         nw.next_request = (b"BODY <test@example.invalid>\r\n", article)
         monkeypatch.setattr(newswrapper.NewsWrapper, "prepare_request", mock.Mock(return_value=True))
-        monkeypatch.setattr(newswrapper.NewsWrapper, "article_sink", mock.Mock(return_value=None))
+
+        def article_sink(_, article):
+            # Decided by another thread just before the file can be streamed to
+            article.nzf.part_check = part_check
+
+        monkeypatch.setattr(newswrapper.NewsWrapper, "article_sink", article_sink)
 
         nw.write()
 
