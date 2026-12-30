@@ -481,7 +481,11 @@ def nzbfile_parser(full_nzb_path: str, nzo):
                                 logging.info("Skipping article %s due to strange size (%s)", article_id, segment_size)
                                 nzo.increase_bad_articles_counter("bad_articles")
                             else:
-                                raw_article_db[partnum] = (article_id, segment_size, partnum)
+                                part = partnum
+                                if not 0 < part < 2**31:
+                                    # Cannot be a yEnc part
+                                    part = None
+                                raw_article_db[partnum] = (article_id, segment_size, part)
                                 file_bytes += segment_size
                         except Exception:
                             # In case of missing attributes
