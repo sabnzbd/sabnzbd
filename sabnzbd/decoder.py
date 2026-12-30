@@ -220,24 +220,33 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
         raise SinkFailed
 
     nzf = article.nzf
-    if (partnum := article.partnum) and (part := response.part):
-        # Much smaller than in the NZB, which can count the article's headers too
-        undersized = response.part_size < 0.9 * article.bytes - 1000
-        if nzf.part_check is None and not undersized:
+    if article.partnum and response.part:
+        if nzf.part_check is None:
             with nzf.lock:
                 if nzf.part_check is None:
-                    nzf.part_check = part == partnum
-                    if not nzf.part_check:
+                    if response.part == article.partnum:
+                        nzf.yenc_size = response.file_size
+                        nzf.part_check = True
+                    elif size_fits_file(nzf, response):
+                        nzf.part_check = False
                         logging.info(
                             "Not checking yEnc parts of %s, part %d of %s is NZB segment %d",
                             nzf.filename,
-                            part,
+                            response.part,
                             article.article,
-                            partnum,
+                            article.partnum,
                         )
-        part_check = nzf.part_check
-        if part != partnum and (part_check or (part_check is None and undersized)):
-            logging.info("Article %s is yEnc part %d, not NZB segment %d", article.article, part, partnum)
+        # Much smaller than in the NZB, which can count the article's headers too
+        undersized = response.part_size < 0.9 * article.bytes - 1000
+        refused = nzf.part_check is None and undersized and response.part != article.partnum
+        if refused or article.is_of_another_post(response):
+            logging.info(
+                "Article %s is yEnc part %d of %d bytes, not NZB segment %d",
+                article.article,
+                response.part,
+                response.file_size,
+                article.partnum,
+            )
             if response.data is None and response.bytes_decoded:
                 # Already streamed to the file
                 nzf.write_failed = True

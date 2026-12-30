@@ -174,8 +174,8 @@ class TestPrecheckResponses:
 class TestRequestBounds:
     @pytest.mark.parametrize("file_size", [1000, None])
     @pytest.mark.parametrize("block_size", [16384, 0])
-    @pytest.mark.parametrize("part_check, part", [(True, 7), (False, None), (None, None)])
-    def test_requests_carry_the_bounds(self, monkeypatch, file_size, block_size, part_check, part):
+    @pytest.mark.parametrize("part_check, part, size", [(True, 7, 900), (False, None, None), (None, None, None)])
+    def test_requests_carry_the_bounds(self, monkeypatch, file_size, block_size, part_check, part, size):
         server = mock.Mock(pipelining_requests=1)
         nw = newswrapper.NewsWrapper(server, 0)
         nw.nntp = mock.Mock(write_buffer=b"")
@@ -196,12 +196,15 @@ class TestRequestBounds:
         def article_sink(_, article):
             # Decided by another thread just before the file can be streamed to
             article.nzf.part_check = part_check
+            article.nzf.yenc_size = 900
 
         monkeypatch.setattr(newswrapper.NewsWrapper, "article_sink", article_sink)
 
         nw.write()
 
-        nw.decoder.expect.assert_called_once_with(article, None, block_size=block_size, max_end=file_size, part=part)
+        nw.decoder.expect.assert_called_once_with(
+            article, None, block_size=block_size, max_end=file_size, part=part, size=size
+        )
         assert real_decoder.pending == (article,)
 
 

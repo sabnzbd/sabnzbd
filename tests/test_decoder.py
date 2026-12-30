@@ -467,88 +467,115 @@ class TestDecodeOnDisk:
 
 
 class TestYencPartCheck:
+    """A file of 1000 articles of 100 bytes"""
+
+    SIZE = 100000
+    OTHER_SIZE = 191896576
+
     @staticmethod
     def _response(
-        part: int, expected: int = 0, sink: Optional[sabctools.FileWriter] = None, size: int = 100
+        part: int,
+        file_size: int = SIZE,
+        size: int = 100,
+        sink: Optional[sabctools.FileWriter] = None,
+        expected: Optional[int] = None,
     ) -> sabctools.NNTPResponse:
         encoded, crc = sabctools.yenc_encode(b"a" * size)
         raw_data = (
-            f"222 0 <foo@bar>\r\n=ybegin part={part} line=128 size=100000 name=foo.bin\r\n"
+            f"222 0 <foo@bar>\r\n=ybegin part={part} line=128 size={file_size} name=foo.bin\r\n"
             f"=ypart begin={(part - 1) * size + 1} end={part * size}\r\n".encode()
             + encoded
             + f"\r\n=yend size={size} part={part} pcrc32={crc:08x}\r\n.\r\n".encode()
         )
         dec = sabctools.Decoder(len(raw_data))
-        dec.expect(None, sink, part=expected)
+        dec.expect(None, sink, part=expected, size=TestYencPartCheck.SIZE)
         BytesIO(raw_data).readinto(dec)
         dec.process(len(raw_data))
         return next(dec)
 
     @staticmethod
-    def _nzf(part_check: Optional[bool] = None) -> SimpleNamespace:
+    def _nzf(part_check: Optional[bool] = None, yenc_size: Optional[int] = None) -> SimpleNamespace:
         return SimpleNamespace(
             lock=threading.RLock(),
             filename="foo.bin",
             filename_checked=True,
-            file_size=100000,
+            file_size=TestYencPartCheck.SIZE,
+            article_count=1000,
             part_check=part_check,
+            yenc_size=yenc_size,
             write_failed=False,
         )
 
-    def test_first_article_decides_the_check(self):
+    @pytest.mark.parametrize(
+        "part, file_size, size, article_bytes, part_check, refused",
+        [
+            # The part matches, whatever its size
+            (3, SIZE, 100, 103, True, False),
+            (3, 12345, 100, 103, True, False),
+            # Another part, but the size fits the file
+            (7, SIZE, 100, 103, False, False),
+            # Neither, and much smaller than in the NZB
+            (7, OTHER_SIZE, 5000, 10000, None, True),
+            # Neither, but about its size in the NZB, also when that counts the headers
+            (7, OTHER_SIZE, 5000, 5160, None, False),
+            (7, OTHER_SIZE, 2000, 2800, None, False),
+        ],
+    )
+    def test_undecided(self, part, file_size, size, article_bytes, part_check, refused):
         nzf = self._nzf()
-        decoder.decode_yenc(Article("foo@bar", 103, nzf, partnum=3), self._response(part=7))
-        assert nzf.part_check is False
-        assert decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=4), self._response(part=8))
+        article = Article("foo@bar", article_bytes, nzf, partnum=3)
+        response = self._response(part, file_size, size)
+        if refused:
+            with pytest.raises(decoder.BadData):
+                decoder.decode_yenc(article, response)
+        else:
+            assert decoder.decode_yenc(article, response)
+        assert nzf.part_check is part_check
+        if part_check:
+            assert nzf.yenc_size == file_size
 
-    def test_article_much_smaller_than_in_the_nzb_does_not_decide(self):
-        nzf = self._nzf()
-        decoder.decode_yenc(Article("foo@bar", 10000, nzf, partnum=1), self._response(part=1, size=5000))
-        assert nzf.part_check is None
-        with pytest.raises(decoder.BadData):
-            decoder.decode_yenc(Article("foo@bar", 10000, nzf, partnum=1), self._response(part=7, size=5000))
-        assert nzf.part_check is None
-        decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=2), self._response(part=2))
-        assert nzf.part_check is True
-
-    def test_article_much_smaller_than_in_the_nzb_is_kept_without_the_check(self):
-        article = Article("foo@bar", 10000, self._nzf(part_check=False), partnum=1)
-        assert decoder.decode_yenc(article, self._response(part=7, size=5000))
-
-    def test_article_headers_do_not_make_a_small_article_undersized(self):
-        nzf = self._nzf()
-        assert decoder.decode_yenc(Article("foo@bar", 2800, nzf, partnum=1), self._response(part=7, size=2000))
-        assert nzf.part_check is False
-
-    @pytest.mark.parametrize("expected", [11, 0])
-    @pytest.mark.parametrize("stream", [False, True])
-    def test_article_of_another_post_is_rejected(self, tmp_path, stream, expected):
+    @pytest.mark.parametrize("expected", [11, None])
+    @pytest.mark.parametrize(
+        "part, file_size, refused",
+        [(11, OTHER_SIZE, False), (12, SIZE, False), (346, OTHER_SIZE, True), (346, 0, True)],
+    )
+    def test_checked(self, part, file_size, refused, expected):
         """Without an expected part it was requested before the check was on"""
-        article = Article("foo@bar", 1234, self._nzf(part_check=True), partnum=11)
-        writer = None
-        if stream:
-            writer = sabctools.FileWriter(str(tmp_path / "foo.bin"))
-        response = self._response(part=346, expected=expected, sink=writer)
-        written = False
-        if writer:
-            writer.close()
-            written = os.path.getsize(writer.path) > 0
-        assert written is (stream and not expected)
-        with pytest.raises(decoder.BadData) as error:
+        article = Article("foo@bar", 103, self._nzf(True, self.SIZE), partnum=11)
+        response = self._response(part, file_size, expected=expected)
+        if refused:
+            with pytest.raises(decoder.BadData) as error:
+                decoder.decode_yenc(article, response)
+            assert error.value.data is None
+            assert article.data_begin is None
+        else:
+            assert decoder.decode_yenc(article, response)
+
+    def test_not_checked(self):
+        article = Article("foo@bar", 10000, self._nzf(False), partnum=11)
+        assert decoder.decode_yenc(article, self._response(346, self.OTHER_SIZE, 5000))
+
+    @pytest.mark.parametrize("expected", [11, None])
+    def test_streamed_article_of_another_post(self, tmp_path, expected):
+        article = Article("foo@bar", 103, self._nzf(True, self.SIZE), partnum=11)
+        writer = sabctools.FileWriter(str(tmp_path / "foo.bin"))
+        response = self._response(346, self.OTHER_SIZE, sink=writer, expected=expected)
+        writer.close()
+        written = os.path.getsize(writer.path) > 0
+        assert written is (expected is None)
+        with pytest.raises(decoder.BadData):
             decoder.decode_yenc(article, response)
-        assert error.value.data is None
-        assert article.data_begin is None
         assert article.nzf.write_failed is written
 
-    @pytest.mark.parametrize("expected", [11, 0])
+    @pytest.mark.parametrize("expected", [11, None])
     def test_article_of_another_post_counts_as_bad(self, monkeypatch, expected):
         queue = mock.Mock()
         monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
         monkeypatch.setattr(sabnzbd, "BPSMeter", mock.Mock(), raising=False)
         monkeypatch.setattr(Article, "search_new_server", mock.Mock(return_value=False))
-        article = Article("foo@bar", 1234, self._nzf(part_check=True), partnum=11)
+        article = Article("foo@bar", 103, self._nzf(True, self.SIZE), partnum=11)
         article.fetcher = mock.Mock()
         article.nzf.nzo = mock.Mock(precheck=False)
-        Downloader.decode(article, self._response(part=346, expected=expected))
+        Downloader.decode(article, self._response(346, self.OTHER_SIZE, expected=expected))
         article.nzf.nzo.increase_bad_articles_counter.assert_called_once_with("bad_articles")
         queue.register_article.assert_called_once_with(article, False)

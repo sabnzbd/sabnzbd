@@ -78,6 +78,7 @@ NzbFileSaver = (
     "file_size",
     "write_failed",
     "part_check",
+    "yenc_size",
 )
 
 
@@ -153,8 +154,10 @@ class NzbFile(TryList):
         self.file_size: Optional[int] = None
         # A streamed write was lost or of another post, so what the articles say about the file is not trusted
         self.write_failed: bool = False
-        # Whether the yEnc part of each article must match its NZB segment number, None until an article decides
+        # Whether an article is refused when neither its yEnc part nor size match, None until an article decides
         self.part_check: Optional[bool] = None
+        # The yEnc size of the article that switched part_check on
+        self.yenc_size: Optional[int] = None
         self.assembler_next_index: int = 0
 
         # Add first article to decodetable, this way we can check
