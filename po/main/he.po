@@ -548,7 +548,7 @@ msgstr "אתה חייב לקבוע רוחב פס מרבי לפני שאתה קו
 msgid "Cannot connect to server %s [%s]"
 msgstr "לא ניתן להתחבר אל השרת %s [%s]"
 
-#: sabnzbd/downloader.py, sabnzbd/urlgrabber.py
+#: sabnzbd/downloader.py
 msgid "Server name does not resolve"
 msgstr "שם השרת אינו פותר"
 
@@ -5182,6 +5182,11 @@ msgstr "כישלון בשינוי שם %s אל %s"
 msgid "Failed to rename similar file: %s to %s"
 msgstr "כישלון בשינוי שם של קובץ דומה: %s אל %s"
 
+#. Error message
+#: sabnzbd/urlgrabber.py
+msgid "URLGRABBER CRASHED"
+msgstr "תופס כתובות קרס"
+
 #: sabnzbd/urlgrabber.py
 msgid "Unauthorized access"
 msgstr "גישה בלתי מורשת"
@@ -5193,15 +5198,6 @@ msgstr "קובץ לא על השרת"
 #: sabnzbd/urlgrabber.py
 msgid "Server could not complete request"
 msgstr "השרת לא היה יכול להשלים בקשה"
-
-#. Error message
-#: sabnzbd/urlgrabber.py
-msgid "URLGRABBER CRASHED"
-msgstr "תופס כתובות קרס"
-
-#: sabnzbd/urlgrabber.py
-msgid "Unusable NZB file"
-msgstr "קובץ NZB בלתי שמיש"
 
 #: sabnzbd/urlgrabber.py
 msgid "URL Fetching failed; %s"

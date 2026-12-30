@@ -588,7 +588,7 @@ msgstr ""
 msgid "Cannot connect to server %s [%s]"
 msgstr "Verbinding maken met server %s [%s] niet mogelijk"
 
-#: sabnzbd/downloader.py, sabnzbd/urlgrabber.py
+#: sabnzbd/downloader.py
 msgid "Server name does not resolve"
 msgstr "Servernaam niet te vinden"
 
@@ -5355,6 +5355,11 @@ msgstr "Hernoemen van %s naar %s mislukt"
 msgid "Failed to rename similar file: %s to %s"
 msgstr "Hernoemen van gelijkaardig bestand %s naar %s mislukt"
 
+#. Error message
+#: sabnzbd/urlgrabber.py
+msgid "URLGRABBER CRASHED"
+msgstr "URLGRABBER FATALE FOUT"
+
 #: sabnzbd/urlgrabber.py
 msgid "Unauthorized access"
 msgstr "Geen toegangsrechten"
@@ -5366,15 +5371,6 @@ msgstr "Bestand bestaat niet op de server"
 #: sabnzbd/urlgrabber.py
 msgid "Server could not complete request"
 msgstr "De server kon de opdracht niet uitvoeren"
-
-#. Error message
-#: sabnzbd/urlgrabber.py
-msgid "URLGRABBER CRASHED"
-msgstr "URLGRABBER FATALE FOUT"
-
-#: sabnzbd/urlgrabber.py
-msgid "Unusable NZB file"
-msgstr "Onbruikbaar NZB-bestand"
 
 #: sabnzbd/urlgrabber.py
 msgid "URL Fetching failed; %s"

@@ -529,7 +529,7 @@ msgstr "Du måste ange maximal bandbredd innan du kan ange bandbreddsgräns"
 msgid "Cannot connect to server %s [%s]"
 msgstr "Kan ej ansluta till server %s [%s]"
 
-#: sabnzbd/downloader.py, sabnzbd/urlgrabber.py
+#: sabnzbd/downloader.py
 msgid "Server name does not resolve"
 msgstr "Servernamn kunde inte läsas"
 
@@ -5107,6 +5107,11 @@ msgstr ""
 msgid "Failed to rename similar file: %s to %s"
 msgstr "Det gick inte att döpa om liknande fil: %s till %s"
 
+#. Error message
+#: sabnzbd/urlgrabber.py
+msgid "URLGRABBER CRASHED"
+msgstr "URLGRABBER KRASHADE"
+
 #: sabnzbd/urlgrabber.py
 msgid "Unauthorized access"
 msgstr "Otillåten åtkomst"
@@ -5118,15 +5123,6 @@ msgstr ""
 #: sabnzbd/urlgrabber.py
 msgid "Server could not complete request"
 msgstr ""
-
-#. Error message
-#: sabnzbd/urlgrabber.py
-msgid "URLGRABBER CRASHED"
-msgstr "URLGRABBER KRASHADE"
-
-#: sabnzbd/urlgrabber.py
-msgid "Unusable NZB file"
-msgstr "Oanvändbar NZB fil"
 
 #: sabnzbd/urlgrabber.py
 msgid "URL Fetching failed; %s"

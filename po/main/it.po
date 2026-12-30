@@ -576,7 +576,7 @@ msgstr ""
 msgid "Cannot connect to server %s [%s]"
 msgstr "Impossibile connettersi al server %s [%s]"
 
-#: sabnzbd/downloader.py, sabnzbd/urlgrabber.py
+#: sabnzbd/downloader.py
 msgid "Server name does not resolve"
 msgstr "Il nome del server non viene risolto"
 
@@ -5303,6 +5303,11 @@ msgstr "Rinomina di %s in %s fallita"
 msgid "Failed to rename similar file: %s to %s"
 msgstr "Rinomina di un file simile fallita: %s in %s"
 
+#. Error message
+#: sabnzbd/urlgrabber.py
+msgid "URLGRABBER CRASHED"
+msgstr "URLGRABBER SI È ARRESTATO"
+
 #: sabnzbd/urlgrabber.py
 msgid "Unauthorized access"
 msgstr "Accesso non autorizzato"
@@ -5314,15 +5319,6 @@ msgstr "File non presente sul server"
 #: sabnzbd/urlgrabber.py
 msgid "Server could not complete request"
 msgstr "Il server non ha potuto completare la richiesta"
-
-#. Error message
-#: sabnzbd/urlgrabber.py
-msgid "URLGRABBER CRASHED"
-msgstr "URLGRABBER SI È ARRESTATO"
-
-#: sabnzbd/urlgrabber.py
-msgid "Unusable NZB file"
-msgstr "File NZB inutilizzabile"
 
 #: sabnzbd/urlgrabber.py
 msgid "URL Fetching failed; %s"

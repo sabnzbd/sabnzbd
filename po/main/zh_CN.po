@@ -531,7 +531,7 @@ msgstr "设置带宽限制前，您必须设置最大带宽值"
 msgid "Cannot connect to server %s [%s]"
 msgstr "无法连接到服务器 %s [%s]"
 
-#: sabnzbd/downloader.py, sabnzbd/urlgrabber.py
+#: sabnzbd/downloader.py
 msgid "Server name does not resolve"
 msgstr "服务器名无法解析"
 
@@ -5068,6 +5068,11 @@ msgstr "无法将 %s 重命名为 %s"
 msgid "Failed to rename similar file: %s to %s"
 msgstr "重命名相似文件失败: %s 为 %s"
 
+#. Error message
+#: sabnzbd/urlgrabber.py
+msgid "URLGRABBER CRASHED"
+msgstr "*URLGRABBER 已崩溃*"
+
 #: sabnzbd/urlgrabber.py
 msgid "Unauthorized access"
 msgstr "未授权访问"
@@ -5079,15 +5084,6 @@ msgstr "服务器上无此文件"
 #: sabnzbd/urlgrabber.py
 msgid "Server could not complete request"
 msgstr "服务器无法完成请求"
-
-#. Error message
-#: sabnzbd/urlgrabber.py
-msgid "URLGRABBER CRASHED"
-msgstr "*URLGRABBER 已崩溃*"
-
-#: sabnzbd/urlgrabber.py
-msgid "Unusable NZB file"
-msgstr "不可用的 NZB 文件"
 
 #: sabnzbd/urlgrabber.py
 msgid "URL Fetching failed; %s"
