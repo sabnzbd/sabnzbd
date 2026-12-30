@@ -456,13 +456,15 @@ class TestDecodeOnDisk:
 
 class TestYencPartCheck:
     @staticmethod
-    def _response(part: int, expected: int = 0, sink: Optional[sabctools.FileWriter] = None) -> sabctools.NNTPResponse:
-        encoded, crc = sabctools.yenc_encode(b"a" * 100)
+    def _response(
+        part: int, expected: int = 0, sink: Optional[sabctools.FileWriter] = None, size: int = 100
+    ) -> sabctools.NNTPResponse:
+        encoded, crc = sabctools.yenc_encode(b"a" * size)
         raw_data = (
             f"222 0 <foo@bar>\r\n=ybegin part={part} line=128 size=100000 name=foo.bin\r\n"
-            f"=ypart begin={part * 100 - 99} end={part * 100}\r\n".encode()
+            f"=ypart begin={(part - 1) * size + 1} end={part * size}\r\n".encode()
             + encoded
-            + f"\r\n=yend size=100 part={part} pcrc32={crc:08x}\r\n.\r\n".encode()
+            + f"\r\n=yend size={size} part={part} pcrc32={crc:08x}\r\n.\r\n".encode()
         )
         dec = sabctools.Decoder(len(raw_data))
         dec.expect(None, sink, part=expected)
@@ -487,13 +489,24 @@ class TestYencPartCheck:
         assert nzf.part_check is False
         assert decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=4), self._response(part=8))
 
-    @pytest.mark.parametrize("part", [1, 7])
-    def test_article_much_smaller_than_in_the_nzb_does_not_decide(self, part):
+    def test_article_much_smaller_than_in_the_nzb_does_not_decide(self):
         nzf = self._nzf()
-        decoder.decode_yenc(Article("foo@bar", 206, nzf, partnum=1), self._response(part=part))
+        decoder.decode_yenc(Article("foo@bar", 10000, nzf, partnum=1), self._response(part=1, size=5000))
+        assert nzf.part_check is None
+        with pytest.raises(decoder.BadData):
+            decoder.decode_yenc(Article("foo@bar", 10000, nzf, partnum=1), self._response(part=7, size=5000))
         assert nzf.part_check is None
         decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=2), self._response(part=2))
         assert nzf.part_check is True
+
+    def test_article_much_smaller_than_in_the_nzb_is_kept_without_the_check(self):
+        article = Article("foo@bar", 10000, self._nzf(part_check=False), partnum=1)
+        assert decoder.decode_yenc(article, self._response(part=7, size=5000))
+
+    def test_article_headers_do_not_make_a_small_article_undersized(self):
+        nzf = self._nzf()
+        assert decoder.decode_yenc(Article("foo@bar", 2800, nzf, partnum=1), self._response(part=7, size=2000))
+        assert nzf.part_check is False
 
     @pytest.mark.parametrize("expected", [11, 0])
     @pytest.mark.parametrize("stream", [False, True])
