@@ -739,7 +739,8 @@ def guess_what(name: str) -> MatchesDict:
 def path_subst(path: str, mapping: list[tuple[str, str]]) -> str:
     """Replace the sort string elements in the path with the real values provided by the mapping;
     non-elements are copied verbatim."""
-    # Added ugly hack to prevent %ext from being masked by %e
+    # Added ugly hack to prevent %ext from being masked by %e: at a %ext
+    # marker only the %ext key itself may match, other keys are skipped
     newpath = []
     plen = len(path)
     n = 0
@@ -747,7 +748,7 @@ def path_subst(path: str, mapping: list[tuple[str, str]]) -> str:
         result = path[n]
         if result == "%":
             for key, value in mapping:
-                if path.startswith(key, n) and not path.startswith("%ext", n):
+                if path.startswith(key, n) and (key == "%ext" or not path.startswith("%ext", n)):
                     n += len(key) - 1
                     result = value
                     break
