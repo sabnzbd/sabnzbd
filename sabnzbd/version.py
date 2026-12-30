@@ -7,4 +7,4 @@
 # Do not forget to update the appdata file for every major release!
 
 __version__ = "5.2.1"
-__baseline__ = "unknown"
+__baseline__ = "1bfeb7e1c8aa6a7a2dcce41da7874a2b0ad153d3"
