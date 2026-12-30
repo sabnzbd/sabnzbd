@@ -221,8 +221,9 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
 
     nzf = article.nzf
     if (partnum := article.partnum) and (part := response.part):
-        # An article much smaller than in the NZB does not decide
-        if nzf.part_check is None and response.part_size > 0.9 * article.bytes:
+        # Much smaller than in the NZB, which can count the article's headers too
+        undersized = response.part_size < 0.9 * article.bytes - 1000
+        if nzf.part_check is None and not undersized:
             with nzf.lock:
                 if nzf.part_check is None:
                     nzf.part_check = part == partnum
@@ -234,7 +235,8 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
                             article.article,
                             partnum,
                         )
-        if nzf.part_check and part != partnum:
+        part_check = nzf.part_check
+        if part != partnum and (part_check or (part_check is None and undersized)):
             logging.info("Article %s is yEnc part %d, not NZB segment %d", article.article, part, partnum)
             if response.data is None and response.bytes_decoded:
                 # Already streamed to the file
