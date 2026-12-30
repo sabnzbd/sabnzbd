@@ -1803,6 +1803,7 @@ class TestQueuePickleTypes:
             "file_size": 5000,
             "write_failed": False,
             "part_check": True,
+            "yenc_size": 5000,
         }
         nzo_values = {
             "filename": "test.nzb",

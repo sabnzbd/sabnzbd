@@ -25,6 +25,7 @@ import threading
 from typing import Optional
 from weakref import WeakValueDictionary
 
+import sabctools
 import sabnzbd
 from sabnzbd.downloader import Server
 from sabnzbd.filesystem import get_new_id
@@ -212,6 +213,16 @@ class Article(TryList):
 
         logging.info("Article %s unavailable on all servers, discarding", self.article)
         return False
+
+    def is_of_another_post(self, response: sabctools.NNTPResponse) -> bool:
+        """Whether both the yEnc part and size of a file that is checked for them differ"""
+        return bool(
+            self.nzf.part_check
+            and self.partnum
+            and response.part
+            and response.part != self.partnum
+            and (not response.file_size or response.file_size != self.nzf.yenc_size)
+        )
 
     @property
     def can_direct_write(self) -> bool:

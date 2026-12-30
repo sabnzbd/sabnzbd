@@ -491,16 +491,17 @@ class NewsWrapper:
 
                     # Before the bounds, which are known once there is a sink
                     sink = self.article_sink(article)
-                    block_size = max_end = part = None
+                    block_size = max_end = part = size = None
                     if article:
                         # The par2 block size to split the article's CRC at, 0 while no par2 set describes its file
                         block_size = article.nzf.nzo.par2_block_size(article.nzf.filename)
                         # Bounds a streamed body to the file: one whose range ends past it is discarded
                         max_end = article.nzf.file_size
-                        # The yEnc part the article must carry: another one is discarded
+                        # An article of another yEnc part is discarded, unless it has the size
                         if article.nzf.part_check:
                             part = article.partnum
-                    self.decoder.expect(article, sink, block_size=block_size, max_end=max_end, part=part)
+                            size = article.nzf.yenc_size
+                    self.decoder.expect(article, sink, block_size=block_size, max_end=max_end, part=part, size=size)
                     self.next_request = None
                 else:
                     # Concurrency limit reached; wait until a response is read to prevent hot looping on EVENT_WRITE
