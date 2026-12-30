@@ -293,7 +293,6 @@ def initialize(pause_downloader=False, clean_up=False, repair=0):
     sabnzbd.ArticleCache = sabnzbd.articlecache.ArticleCache()
     sabnzbd.BPSMeter = sabnzbd.bpsmeter.BPSMeter()
     sabnzbd.NzbQueue = sabnzbd.nzbqueue.NzbQueue()
-    sabnzbd.BPSMeter.read()
     # Stays paused until Scheduler.analyse sets the actual state
     sabnzbd.Downloader = sabnzbd.downloader.Downloader(paused=True)
     sabnzbd.Assembler = sabnzbd.assembler.Assembler()

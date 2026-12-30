@@ -77,6 +77,7 @@ import time
 import weakref
 import logging
 import threading
+from datetime import datetime, timedelta
 
 
 class method:
@@ -335,20 +336,15 @@ class DayTaskRescheduler:
 
     def get_schedule_time(self, today):
         """Calculate the time value at which this task is to be scheduled."""
-        now = list(time.localtime())
-        if today:
-            # schedule for today. let's see if that is still possible
-            if (now[3], now[4]) >= self.timeonday:
-                # too bad, it will be tomorrow
-                now[2] += 1
-        else:
-            # tomorrow
-            now[2] += 1
-        # set new time on day (hour,minute)
-        now[3], now[4] = self.timeonday
-        # seconds
-        now[5] = 0
-        return time.mktime(tuple(now))
+        now = datetime.fromtimestamp(time.time())
+        hour, minute = self.timeonday
+        # It has no time zone on purpose, so the time is also right if DST starts or ends in between
+        day = now.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+        # schedule for today. let's see if that is still possible
+        if not today or (now.hour, now.minute) >= self.timeonday:
+            # too bad, it will be tomorrow
+            day += timedelta(days=1)
+        return (day + timedelta(hours=hour, minutes=minute)).timestamp()
 
     def reschedule(self, scheduler):
         """Reschedule this task according to the daytime for the task.
