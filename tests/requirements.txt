@@ -1,6 +1,5 @@
 # Testing requirements
 pytest
-setuptools
 pytest-playwright
 playwright>=1.55
 requests
@@ -10,9 +9,7 @@ pytest-httpserver
 flaky
 xmltodict
 tavern
-flask
 tavalidate
-importlib_metadata
 lxml
 black
 pytest-mock

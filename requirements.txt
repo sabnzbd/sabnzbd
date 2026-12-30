@@ -65,8 +65,6 @@ idna==3.22
 urllib3==2.8.0
 certifi==2026.11.20
 oauthlib==4.0.1
-PyJWT==2.15.1
-blinker==1.9.0
 
 # Optional support for *nix tray icon.
 # Note that pygobject depends on pycairo, which requires pkg-config and cairo headers.

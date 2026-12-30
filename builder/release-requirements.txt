@@ -7,7 +7,6 @@ pefile==2024.8.26
 pynacl==1.6.2
 requests==2.34.2
 pyjwt==2.15.1
-typing-extensions==4.16.0
 urllib3==2.8.0
 
 # praw dependencies
