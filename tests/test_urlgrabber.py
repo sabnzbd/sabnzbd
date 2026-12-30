@@ -20,6 +20,7 @@ tests.test_urlgrabber - Testing functions in urlgrabber.py
 """
 
 import gzip
+import re
 import ssl
 import threading
 import time
@@ -32,7 +33,7 @@ from werkzeug import Response
 import sabnzbd
 import sabnzbd.cfg as cfg
 import sabnzbd.urlgrabber as urlgrabber
-from sabnzbd.constants import DEF_NETWORKING_TIMEOUT, FUTURE_Q_FOLDER, HIGH_PRIORITY, DuplicateStatus, Status
+from sabnzbd.constants import DEF_NETWORKING_TIMEOUT, HIGH_PRIORITY, MAX_URL_FETCHES, DuplicateStatus, Status
 from sabnzbd.misc import create_https_certificates
 from sabnzbd.nzb import NzbObject, NzbRejected, NzbRejectToHistory
 from sabnzbd.nzbparser import AddNzbFileResult
@@ -47,7 +48,7 @@ def indexer_error(code: int, description: str) -> bytes:
 
 @pytest.fixture(scope="module")
 def http_server():
-    with HTTPServer(host="127.0.0.1") as server:
+    with HTTPServer(host="127.0.0.1", threaded=True) as server:
         yield server
 
 
@@ -75,8 +76,8 @@ class TestURLGrabber:
     def setup_grabber(self, http_server, tmp_path, mocker):
         http_server.clear()
         self.server = http_server
-        self.future_dir = tmp_path / FUTURE_Q_FOLDER
-        self.future_dir.mkdir()
+        self.temp_dir = tmp_path
+        mocker.patch("tempfile.tempdir", str(tmp_path))
 
         # Record what would be added to the queue
         self.added = []
@@ -89,7 +90,6 @@ class TestURLGrabber:
 
         mocker.patch("sabnzbd.nzbparser.add_nzbfile", side_effect=add_nzbfile)
         mocker.patch("sabnzbd.notifier.send_notification")
-        mocker.patch.object(cfg.admin_dir, "get_path", return_value=str(tmp_path))
         self.nzb_queue = mocker.patch("sabnzbd.NzbQueue", create=True)
 
         # Record how long the URLGrabber would sleep before something is added, without really waiting
@@ -119,8 +119,8 @@ class TestURLGrabber:
             setattr(nzo, name, value)
         return nzo
 
-    def grab(self, url, other_jobs=(), stop_at_retry=True, **attributes):
-        """Process a job for the URL, until it is added, failed or scheduled to be retried"""
+    def grab(self, url, other_jobs=(), stop_at_retry=True, expected=1, **attributes):
+        """Process a job for the URL, until the expected number is added, or it failed or is scheduled to be retried"""
         nzo = self.create_job(url, **attributes)
         tries = nzo.url_tries
         self.added.clear()
@@ -129,7 +129,7 @@ class TestURLGrabber:
 
         def finished():
             retried = stop_at_retry and nzo.url_tries > tries
-            return self.added or self.nzb_queue.fail_to_history.called or retried
+            return len(self.added) >= expected or self.nzb_queue.fail_to_history.called or retried
 
         grabber = urlgrabber.URLGrabber()
         grabber.start()
@@ -138,10 +138,11 @@ class TestURLGrabber:
         finally:
             grabber.stop()
             grabber.join(timeout=5)
+            grabber.pool.shutdown()
         assert not grabber.is_alive()
 
         # Never leave anything behind
-        assert not list(self.future_dir.iterdir())
+        assert not list(self.temp_dir.iterdir())
         return nzo
 
     def assert_retry(self, nzo, wait):
@@ -228,6 +229,7 @@ class TestURLGrabber:
         [
             # Based on the URL
             ("/files/my%20job.nzb", {}, "my job.nzb"),
+            ("/files/my job.nzb", {}, "my job.nzb"),
             ("/files/job.zip", {}, "job.zip.nzb"),
             ("/api", {}, "api.nzb"),
             ("/", {}, "unknown.nzb"),
@@ -403,6 +405,77 @@ class TestURLGrabber:
         self.grab(self.respond("/active.nzb"), other_jobs=[removed_job])
         assert [name for name, _, _ in self.added] == ["active.nzb"]
 
+    def test_parallel_fetches(self):
+        """A slow response should not hold up the others"""
+        paths = ["/%s.nzb" % i for i in range(MAX_URL_FETCHES + 1)]
+        slow, *others, above_maximum = paths
+        requested = []
+        arrived, finished = threading.Semaphore(0), threading.Semaphore(0)
+        maximum_checked = threading.Event()
+
+        def respond(request):
+            if request.path == slow:
+                for _ in others:
+                    assert arrived.acquire(timeout=5)
+                # Give the one above the maximum the time to show up
+                assert not maximum_checked.wait(0.1)
+                assert above_maximum not in requested
+                maximum_checked.set()
+                for _ in (*others, above_maximum):
+                    assert finished.acquire(timeout=5)
+            else:
+                requested.append(request.path)
+                arrived.release()
+                assert maximum_checked.wait(timeout=5)
+                finished.release()
+            # The same filename should not be a problem
+            return Response(request.path, headers={"X-DNZB-Name": "job"})
+
+        self.server.expect_request(re.compile(".*")).respond_with_handler(respond)
+        jobs = [self.create_job(self.server.url_for(path)) for path in paths[:-1]]
+        self.grab(self.server.url_for(above_maximum), other_jobs=jobs, expected=len(paths))
+        assert sorted(data.decode() for _, data, _ in self.added) == paths
+
+    @pytest.mark.parametrize("status", [200, 404])
+    def test_stop_during_fetch(self, status):
+        """The job should stay in the queue, whatever the result is"""
+        requested, stopped = threading.Event(), threading.Event()
+
+        def respond(_):
+            requested.set()
+            assert stopped.wait(timeout=5)
+            return Response(NZB_DATA, status=status)
+
+        self.server.expect_request("/get.nzb").respond_with_handler(respond)
+        job = self.create_job(self.server.url_for("/get.nzb"))
+        self.nzb_queue.get_urls.return_value = [(job.url, job)]
+        grabber = urlgrabber.URLGrabber()
+        grabber.start()
+        assert requested.wait(timeout=5)
+        grabber.stop()
+        stopped.set()
+        grabber.join(timeout=5)
+        grabber.pool.shutdown()
+
+        # Also when it stops right after the download
+        grabber.add_nzb("get.nzb", job.url, job)
+        assert not self.added
+        self.nzb_queue.fail_to_history.assert_not_called()
+
+    def test_paused_while_waiting_for_worker(self):
+        paused_job = self.create_job(self.respond("/paused.nzb"))
+        all_busy = threading.Barrier(MAX_URL_FETCHES)
+
+        def respond(_):
+            all_busy.wait(timeout=5)
+            paused_job.status = Status.PAUSED
+            return Response(NZB_DATA)
+
+        self.server.expect_request("/busy.nzb").respond_with_handler(respond)
+        busy_jobs = [self.create_job(self.server.url_for("/busy.nzb")) for _ in range(MAX_URL_FETCHES)]
+        self.grab(self.respond("/active.nzb"), other_jobs=[*busy_jobs, paused_job], expected=len(busy_jobs) + 1)
+        assert "/paused.nzb" not in [request.path for request, _ in self.server.log]
+
     def test_skip_inactive_jobs(self):
         """Jobs that should not be fetched, should also not hold up the others"""
         inactive_jobs = []
@@ -427,9 +500,11 @@ class TestAddUrl:
         self.url_grabber = mocker.patch("sabnzbd.URLGrabber", create=True)
 
     def test_add(self):
-        assert urlgrabber.add_url(self.URL) == (AddNzbFileResult.OK, ["nzo_id"])
+        # Surrounding spaces are easily added when copying a URL
+        assert urlgrabber.add_url(" %s " % self.URL) == (AddNzbFileResult.OK, ["nzo_id"])
         future_nzo = self.nzb_queue.add.call_args.args[0]
         assert future_nzo.futuretype
+        assert future_nzo.url == self.URL
         self.url_grabber.add.assert_called_once_with(self.URL, future_nzo)
 
     def test_not_a_url(self):
