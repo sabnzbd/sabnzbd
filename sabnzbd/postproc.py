@@ -51,6 +51,7 @@ from sabnzbd.misc import (
     is_none,
 )
 from sabnzbd.filesystem import (
+    SPLITFILE_RE,
     points_into_program_dir,
     real_path,
     same_directory,
@@ -484,7 +485,7 @@ def process_job(nzo: NzbObject) -> bool:
             all_ok = all_ok and not par_error
 
         # Without par2 there is nothing to repair missing articles with, RAR sets are left to unpack
-        if all_ok and nzo.bytes_missing and not nzo.extrapars and cfg.safe_postproc():
+        if all_ok and not nzo.extrapars and cfg.safe_postproc() and is_missing_more_than_cleanup(nzo):
             _, rars, _, _, _ = build_filelists(nzo.download_path, extra_dirs=nzo.sub_directories())
             if not (flag_unpack and rars):
                 emsg = T("Download failed - Not on your server(s)") + " - https://sabnzbd.org/not-complete"
@@ -1263,6 +1264,31 @@ def cleanup_list(filelist: list[str], base_dir: str, skip_nzb: bool) -> list[str
     # Remove the directories the removed files left behind, if they are now empty
     remove_empty_parent_directories(base_dir, removed_files)
     return remaining_files
+
+
+def is_missing_more_than_cleanup(nzo: NzbObject) -> bool:
+    """Is the job missing anything besides articles of files the cleanup list removes anyway?
+    NZB files still count, as they can be added to the queue before they are removed, and so do
+    split files, as they are joined to a file that stays.
+    """
+    if not nzo.bytes_missing:
+        return False
+    cleanup_bytes = 0
+    for nzf in nzo.finished_files:
+        # Missing articles of par2 files are not in bytes_missing
+        if nzf.is_par2:
+            continue
+        if nzf.write_failed:
+            return True
+        if not (failed_bytes := sum(article.bytes for article in nzf.decodetable if article.failed)):
+            continue
+        if SPLITFILE_RE.search(nzf.filename) or not on_cleanup_list(
+            get_filename(nzf.filename), skip_nzb=True, relative_path=nzf.filename
+        ):
+            return True
+        cleanup_bytes += failed_bytes
+    # Jobs saved by older versions can have missing bytes without failed articles
+    return nzo.bytes_missing > cleanup_bytes
 
 
 def remove_unwanted_files(nzo: NzbObject, filelist: list[str], base_dir: str) -> tuple[list[str], bool]:

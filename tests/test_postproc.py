@@ -38,7 +38,7 @@ from sabnzbd.deobfuscate_filenames import deobfuscate
 from sabnzbd.directunpacker import DirectUnpacker
 from sabnzbd.filesystem import clip_path, globber_full, load_data, save_data
 from sabnzbd.misc import sort_to_opts
-from sabnzbd.nzb import NzbObject
+from sabnzbd.nzb import NzbFile, NzbObject
 from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, create_file, make_mock_nzo
 
 
@@ -1024,3 +1024,99 @@ class TestProcessJobMissingArticles:
             self._process_job(nzo)
         assert nzo.status == Status.COMPLETED
         assert not nzo.fail_msg
+
+    def _make_nzo_with_files(self, admin_path, incomplete: list[str]) -> mock.Mock:
+        """Job of an epub and an nfo, plus any other incomplete file, that lost an article of each incomplete file"""
+        with mock.patch.object(NzbObject, "admin_path", new_callable=mock.PropertyMock, return_value=str(admin_path)):
+            job = NzbObject("test.nzb")
+            for filename in dict.fromkeys(["book.epub", "book.nfo", *incomplete]):
+                nzf = NzbFile(date=job.avg_date, subject=filename, raw_article_db=[], file_bytes=200, nzo=job)
+                nzf.filename = filename
+                job.add_nzf(nzf)
+                for part in range(2):
+                    article = nzf.add_article(("%s-%s" % (filename, part), 100))
+                    job.remove_article(article, success=not (part and filename in incomplete))
+        nzo = self._make_nzo(bytes_missing=job.bytes_missing, extrapars={})
+        nzo.finished_files = job.finished_files
+        return nzo
+
+    @pytest.mark.config({"cleanup_list": ["nfo", "extras/*"]})
+    @pytest.mark.parametrize("incomplete", [["book.nfo"], ["BOOK.NFO"], ["book.nfo", "extras/cover.jpg"]])
+    def test_missing_articles_of_cleanup_list_files_are_ignored(self, tmp_path, incomplete):
+        nzo = self._make_nzo_with_files(tmp_path, incomplete)
+        assert nzo.bytes_missing
+        self._process_job(nzo)
+        assert nzo.status == Status.COMPLETED
+        assert not nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo", "nzb", "001"]})
+    @pytest.mark.parametrize(
+        "incomplete",
+        [
+            ["book.epub"],
+            ["book.nfo", "book.epub"],
+            # Incomplete NZB files would be added to the queue before the cleanup
+            ["other.nzb"],
+            # Joined to a file that is not on the cleanup list
+            ["book.epub.001"],
+        ],
+    )
+    def test_missing_articles_of_other_files_still_fail(self, tmp_path, incomplete):
+        nzo = self._make_nzo_with_files(tmp_path, incomplete)
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": []})
+    def test_missing_articles_are_not_ignored_without_cleanup_list(self, tmp_path):
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo"])
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo"]})
+    def test_missing_bytes_without_a_known_file_still_fail(self, tmp_path):
+        # Such as a job saved by a version that did not mark failed articles
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo"])
+        nzo.bytes_missing += 1
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo"]})
+    def test_uncounted_missing_articles_of_cleanup_list_files_are_ignored(self, tmp_path):
+        # Jobs saved by 5.2.0 can have failed articles that are not in bytes_missing
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo"])
+        nzo.bytes_missing -= 1
+        self._process_job(nzo)
+        assert nzo.status == Status.COMPLETED
+        assert not nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo"]})
+    def test_uncounted_missing_articles_do_not_hide_other_missing_articles(self, tmp_path):
+        # As above, but the counted article is of the epub
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo", "book.epub"])
+        nzo.bytes_missing = 100
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo"]})
+    def test_uncounted_missing_articles_do_not_hide_a_failed_write(self, tmp_path):
+        # A failed write is counted, but does not mark articles as failed
+        nzo = self._make_nzo_with_files(tmp_path, ["book.nfo"])
+        nzo.finished_files[0].write_failed = True
+        nzo.bytes_missing = 1
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
+
+    @pytest.mark.config({"cleanup_list": ["nfo", "par2"]})
+    def test_missing_par2_articles_do_not_hide_other_missing_articles(self, tmp_path):
+        # Missing articles of par2 files are not part of bytes_missing
+        nzo = self._make_nzo_with_files(tmp_path, ["book.epub", "book.par2"])
+        nzo.finished_files[-1].is_par2 = True
+        nzo.bytes_missing = 100
+        self._process_job(nzo)
+        assert nzo.status == Status.FAILED
+        assert nzo.fail_msg
