@@ -1,7 +1,6 @@
 # All sub-dependencies are listed below and installed with --no-dependencies for security
 PyGithub==2.11.0
 praw==8.0.3
-pefile==2024.8.26
 
 # PyGithub dependencies
 pynacl==1.6.2

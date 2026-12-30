@@ -78,18 +78,6 @@ EXTRA_FOLDERS = [
 ]
 
 
-def pe_has_authenticode_signature(pe_file: str) -> bool:
-    """Check if a PE file (.exe) has an embedded Authenticode signature by
-    inspecting the certificate table in the optional header data directory."""
-    # Imported here as tools/extract_pot.py execs this file without
-    # the build dependencies to get the RELEASE_VERSION_BASE
-    import pefile
-
-    pe = pefile.PE(pe_file, fast_load=True)
-    security = pe.OPTIONAL_HEADER.DATA_DIRECTORY[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_SECURITY"]]
-    return security.VirtualAddress != 0 and security.Size != 0
-
-
 def setup_logging():
     """Log to stdout, including the function the message came from.
     Debug messages are shown when GitHub Actions debug logging is enabled."""

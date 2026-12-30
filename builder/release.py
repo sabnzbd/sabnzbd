@@ -35,7 +35,6 @@ from common import (
     RELEASE_README,
     RELEASE_THIS,
     RELEASE_TITLE,
-    pe_has_authenticode_signature,
     setup_logging,
 )
 
@@ -55,12 +54,6 @@ for file_to_check in files_to_check:
     if not os.path.exists(file_to_check):
         raise RuntimeError("Release file %s is missing!" % file_to_check)
 logging.info("All release files are present")
-
-# When releasing, the Windows installer must be signed
-if RELEASE_THIS:
-    if not pe_has_authenticode_signature(RELEASE_WIN_INSTALLER):
-        raise RuntimeError("%s is not signed!" % RELEASE_WIN_INSTALLER)
-    logging.info("%s has an Authenticode signature", RELEASE_WIN_INSTALLER)
 
 # Check if tagged as release and check for token
 gh_token = os.environ.get("AUTOMATION_GITHUB_TOKEN", "")
@@ -161,7 +154,7 @@ if RELEASE_THIS and gh_token:
             # Also update the wiki-settings, these only use x.x notation
             new_config_yml = re.sub(
                 b"wiki_version: '[^']*'",
-                b"wiki_version: '%s'" % RELEASE_VERSION_BYTES[:3],
+                b"wiki_version: '%s'" % RELEASE_VERSION_BYTES.rpartition(b".")[0],
                 new_config_yml,
             )
 

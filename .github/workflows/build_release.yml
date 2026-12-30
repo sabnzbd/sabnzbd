@@ -100,6 +100,9 @@ jobs:
         github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
         wait-for-completion: true
         output-artifact-directory: "signed"
+    - name: Test Windows installer
+      if: matrix.architecture == 'x64'
+      run: python builder/package.py test-installer
     - name: Upload Windows installer (signed)
       if: matrix.architecture == 'x64' && contains(github.ref, 'refs/tags/')
       uses: actions/upload-artifact@v7
@@ -163,6 +166,7 @@ jobs:
         security set-keychain-settings -lut 21600 build.keychain
         security import certificate.p12 -k build.keychain -P "$CERTIFICATES_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/xcrun
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_KEYCHAIN_TEMP_PASSWORD" build.keychain
+        rm certificate.p12
     - name: Build source distribution
       # Run this on macOS so the line endings are correct by default
       run: python builder/package.py source

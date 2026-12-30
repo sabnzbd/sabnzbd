@@ -49,7 +49,6 @@ from common import (
     EXTRA_FOLDERS,
     APPDATA_FILE,
     RELEASE_VERSION_BASE,
-    pe_has_authenticode_signature,
     setup_logging,
 )
 
@@ -73,37 +72,22 @@ def safe_remove(path):
             os.remove(path)
 
 
-def run_external_command(command: list[str], print_output: bool = True, **kwargs):
-    """Wrapper to ease the use of calling external programs"""
+def run_external_command(command: list[str], capture_output: bool = False, **kwargs):
+    """Run an external program, the output is shown live unless it is captured"""
     # Only log the program, the arguments can contain secrets
     logging.info("Running %s", command[0])
-    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
-    output, _ = process.communicate()
-    ret = process.wait()
-    if (output and print_output) or ret != 0:
-        logging.info("Command output:\n%s", output.rstrip())
-    if ret != 0:
-        raise RuntimeError("Command returned non-zero exit code %s!" % ret)
-    return output
-
-
-def run_git_command(parms):
-    """Run git command, raise error if it failed"""
-    return run_external_command(["git", *parms])
+    stdout = subprocess.PIPE if capture_output else None
+    result = subprocess.run(command, text=True, stdout=stdout, stderr=subprocess.STDOUT, **kwargs)
+    if result.returncode != 0:
+        if result.stdout:
+            logging.info("Command output:\n%s", result.stdout.rstrip())
+        raise RuntimeError("Command returned non-zero exit code %s!" % result.returncode)
+    return result.stdout
 
 
 def patch_version_file(release_name):
-    """Patch in the Git commit hash, but only when this is
-    an unmodified checkout
-    """
-    git_output = run_git_command(["log", "-1"])
-    for line in git_output.split("\n"):
-        if "commit " in line:
-            commit = line.split(" ")[1].strip()
-            break
-    else:
-        raise TypeError("Commit hash not found")
-
+    """Patch in the version and the Git commit hash"""
+    commit = run_external_command(["git", "rev-parse", "HEAD"], capture_output=True).strip()
     logging.info("Patching %s with version %s and commit %s", VERSION_FILE, release_name, commit)
     with open(VERSION_FILE, "r") as ver:
         version_file = ver.read()
@@ -196,11 +180,20 @@ def test_macos_min_version(binary_path: str):
 def get_codesign_info(file_path: str) -> str:
     """Return the signature details of a file, or an empty string if it is unsigned or the signature is invalid"""
     try:
-        run_external_command(["codesign", "--verify", "--deep", "--strict", file_path], print_output=False)
-        return run_external_command(["codesign", "-d", "--verbose=4", file_path], print_output=False)
+        run_external_command(["codesign", "--verify", "--deep", "--strict", file_path], capture_output=True)
+        return run_external_command(["codesign", "-d", "--verbose=4", file_path], capture_output=True)
     except RuntimeError:
         logging.debug("%s is not signed or has an invalid signature", file_path)
         return ""
+
+
+def verify_authenticode_signature(file_path: str):
+    """Let Windows check that the signature is trusted and matches the file"""
+    command = f"(Get-AuthenticodeSignature '{file_path}').Status"
+    status = run_external_command(["pwsh", "-NoProfile", "-Command", command], capture_output=True).strip()
+    if status != "Valid":
+        raise RuntimeError(f"Signature of {file_path} is not valid: {status}")
+    logging.info("%s has a valid Authenticode signature", file_path)
 
 
 def test_sab_binary(binary_path: str):
@@ -224,8 +217,9 @@ def test_sab_binary(binary_path: str):
             except Exception:
                 time.sleep(1)
         else:
-            # Log console output and give some time to print
-            logging.error("%s", sabnzbd_process.stdout.read().rstrip())
+            # Stop it first, the output can only be read completely after it exits
+            sabnzbd_process.kill()
+            logging.error("%s", sabnzbd_process.communicate()[0].rstrip())
             time.sleep(1)
             raise urllib.error.URLError("Could not connect to SABnzbd")
 
@@ -259,13 +253,13 @@ def test_sab_binary(binary_path: str):
 
         # Log the output for verification
         with open(os.path.join(config_dir, "logs", "sabnzbd.log"), "r") as log_file:
-            # Wait after printing so the output is nicely displayed in case of problems
             log_text = log_file.read()
             logging.info("%s", log_text.rstrip())
-            time.sleep(5)
 
             # Make sure no extra errors/warnings were reported
             if "ERROR" in log_text or "WARNING" in log_text:
+                # Wait after printing so the output is nicely displayed
+                time.sleep(5)
                 raise RuntimeError("Warning or error reported during execution")
 
 
@@ -347,9 +341,7 @@ if __name__ == "__main__":
 
             # Make sure the executables are actually signed
             for exe_to_check in ("dist/SABnzbd/SABnzbd.exe", "dist/SABnzbd/SABnzbd-console.exe"):
-                if not pe_has_authenticode_signature(exe_to_check):
-                    raise RuntimeError("%s is not signed!" % exe_to_check)
-                logging.info("%s has an Authenticode signature", exe_to_check)
+                verify_authenticode_signature(exe_to_check)
         elif RELEASE_THIS:
             raise FileNotFoundError("Signed SABnzbd executable not found, required for release!")
         else:
@@ -368,6 +360,21 @@ if __name__ == "__main__":
                 "builder/win/NSIS_Installer.nsi",
             ]
         )
+
+    if "test-installer" in sys.argv:
+        # This replaces any existing installation
+        if sys.platform != "win32" or not ON_GITHUB_ACTIONS:
+            raise RuntimeError("Installer should only be tested on Windows during CI")
+
+        # Test the signed version when releasing
+        installer_path = RELEASE_WIN_INSTALLER
+        if RELEASE_THIS:
+            installer_path = f"signed/{RELEASE_WIN_INSTALLER}"
+            verify_authenticode_signature(installer_path)
+
+        # Silent install, always ends up in the default folder
+        run_external_command([os.path.abspath(installer_path), "/S"])
+        test_sab_binary(os.path.join(os.environ["PROGRAMFILES"], "SABnzbd", "SABnzbd.exe"))
 
     if "app" in sys.argv:
         # Must be run on macOS
@@ -416,7 +423,7 @@ if __name__ == "__main__":
                         authority,
                         file_to_sign,
                     ],
-                    print_output=False,
+                    capture_output=True,
                 )
                 logging.info("Signed %s!", file_to_sign)
 
@@ -481,7 +488,9 @@ if __name__ == "__main__":
                         notarization_pass,
                         "--wait",
                     ],
+                    capture_output=True,
                 )
+                logging.info("Notarization result:\n%s", upload_result.rstrip())
 
                 # Check if success
                 if "status: accepted" not in upload_result.lower():
@@ -539,9 +548,12 @@ if __name__ == "__main__":
             logging.warning("Signing skipped, missing SIGNING_AUTH.")
 
     if "source" in sys.argv:
+        # Git usually checks out Windows line endings on Windows
+        if sys.platform == "win32":
+            raise RuntimeError("Source distribution should not be created on Windows")
+
         # Prepare Source distribution package.
         # We assume the sources are freshly cloned from the repo
-        # Make sure all source files are Unix format
         src_folder = "srcdist"
         safe_remove(src_folder)
         os.mkdir(src_folder)
@@ -562,48 +574,19 @@ if __name__ == "__main__":
         for source_file in EXTRA_FILES:
             shutil.copyfile(source_file, os.path.join(src_folder, source_file))
 
-        # Make sure all line-endings are correct
-        # Skip test data directories which contain binary files with misleading extensions
-        for input_filename in glob.glob("%s/**/*.*" % src_folder, recursive=True):
-            if os.path.join("tests", "data", "") in input_filename:
-                continue
-            base, ext = os.path.splitext(input_filename)
-            if ext.lower() not in (".py", ".txt", ".css", ".js", ".tmpl", ".sh", ".cmd"):
-                continue
-            logging.debug("Converting line endings of %s", input_filename)
-
-            with open(input_filename, "rb") as input_data:
-                data = input_data.read()
-            data = data.replace(b"\r", b"")
-            with open(input_filename, "wb") as output_data:
-                output_data.write(data)
+        def set_owner_and_mode(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo:
+            """Make the result independent of the system we build on"""
+            tarinfo.uid = tarinfo.gid = 0
+            # Force Linux/macOS scripts as executable
+            executables = ("SABnzbd.py", "Sample-PostProc.sh", "make_mo.py", "msgfmt.py")
+            is_executable = tarinfo.isdir() or os.path.basename(tarinfo.name) in executables
+            tarinfo.mode = 0o755 if is_executable else 0o644
+            return tarinfo
 
         # Create tar.gz file for source distro
         logging.info("Creating %s", RELEASE_SRC)
         with tarfile.open(RELEASE_SRC, "w:gz") as tar_output:
-            for root, dirs, files in os.walk(src_folder):
-                for _file in files:
-                    input_path = os.path.join(root, _file)
-                    if sys.platform == "win32":
-                        tar_path = input_path.replace("srcdist\\", RELEASE_NAME + "/").replace("\\", "/")
-                    else:
-                        tar_path = input_path.replace("srcdist/", RELEASE_NAME + "/")
-                    tarinfo = tar_output.gettarinfo(input_path, tar_path)
-                    tarinfo.uid = 0
-                    tarinfo.gid = 0
-                    if _file in ("SABnzbd.py", "Sample-PostProc.sh", "make_mo.py", "msgfmt.py"):
-                        # Force Linux/macOS scripts as executable
-                        tarinfo.mode = 0o755
-                    else:
-                        tarinfo.mode = 0o644
-
-                    with open(input_path, "rb") as f:
-                        tar_output.addfile(tarinfo, f)
+            tar_output.add(src_folder, arcname=RELEASE_NAME, filter=set_owner_and_mode)
 
         # Remove source folder
         safe_remove(src_folder)
-
-    # Reset!
-    logging.info("Resetting the git checkout")
-    run_git_command(["reset", "--hard"])
-    run_git_command(["clean", "-f"])
