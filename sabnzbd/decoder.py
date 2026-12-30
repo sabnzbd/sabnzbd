@@ -260,10 +260,11 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
             if nzf.file_size is None:
                 file_size = nzf.nzo.par2_file_size(nzf.filename)
                 # Some posters randomise the yEnc size, so it must at least hold this article and every article but the last,
-                # and be no more than the encoded bytes in the NZB
+                # and be no more than the encoded bytes in the NZB. The article must not be much smaller than in the NZB
                 if (
                     not file_size
                     and nzf.article_count
+                    and response.part_size > 0.9 * article.bytes
                     and (yenc_size := response.file_size)
                     and (nzf.article_count - 1) * response.part_size < yenc_size <= nzf.bytes
                     and yenc_size >= response.part_begin + response.part_size

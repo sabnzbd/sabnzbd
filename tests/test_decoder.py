@@ -346,9 +346,9 @@ class TestYencFileSize:
         nzf = mock.Mock(file_size=None, filename_checked=True, file_lock=threading.RLock(), article_count=1, bytes=5000)
         nzf.nzo.par2_file_size.return_value = par2_size
         with pytest.raises(decoder.BadData):
-            decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 5000, crc_ok=False))
+            decoder.decode_yenc(Article("foo@bar", 103, nzf), self._response(payload, 5000, crc_ok=False))
         assert nzf.file_size is None
-        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, 1000))
+        decoder.decode_yenc(Article("foo@bar", 103, nzf), self._response(payload, 1000))
         assert nzf.file_size == expected
 
     @pytest.mark.parametrize(
@@ -372,7 +372,7 @@ class TestYencFileSize:
             bytes=6800,
         )
         nzf.nzo.par2_file_size.return_value = None
-        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size))
+        decoder.decode_yenc(Article("foo@bar", 103, nzf), self._response(payload, size))
         assert nzf.file_size == expected
 
     @pytest.mark.parametrize("size, expected", [(149, None), (150, 150)])
@@ -386,8 +386,23 @@ class TestYencFileSize:
             bytes=200,
         )
         nzf.nzo.par2_file_size.return_value = None
-        decoder.decode_yenc(Article("foo@bar", 1234, nzf), self._response(payload, size, begin=100))
+        decoder.decode_yenc(Article("foo@bar", 52, nzf), self._response(payload, size, begin=100))
         assert nzf.file_size == expected
+
+    def test_size_of_another_post_is_not_kept(self):
+        nzf = mock.Mock(
+            file_size=None,
+            filename_checked=True,
+            file_lock=threading.RLock(),
+            article_count=400,
+            bytes=400 * 740100,
+        )
+        nzf.nzo.par2_file_size.return_value = None
+        other = self._response(b"\x01" * 398336, 191896576, begin=119048192)
+        decoder.decode_yenc(Article("foo@bar", 740100, nzf), other)
+        assert nzf.file_size is None
+        decoder.decode_yenc(Article("bar@foo", 740100, nzf), self._response(b"\x01" * 716800, 400 * 716800))
+        assert nzf.file_size == 400 * 716800
 
 
 class TestDecodeOnDisk:
