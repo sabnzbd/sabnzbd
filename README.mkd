@@ -1,4 +1,4 @@
-Release Notes - SABnzbd 5.2.1 Release Candidate 2
+Release Notes - SABnzbd 5.2.1
 =========================================================
 
 This release of SABnzbd contains several major improvements to the
@@ -12,6 +12,9 @@ restrictions and the removal of some functionality for security reasons.
 * 7zip archives that only differed in extension could be deleted without being unpacked.
 * Deleting a `.par2` file from the queue could prevent a job from finishing.
 * Deleting files from a job could block Direct Unpack.
+* Downloads could stall or fail to load if SABnzbd was not shut down properly.
+* Server connections could stall if they were established very quickly.
+* Sorting could change the letter case of unrelated words in titles.
 * Sort RSS feeds by enabled status.
 * Firefox could show outdated values after reloading a Config page.
 * Resolve DNS rebinding vulnerability (GHSA-xjqv-pjjv-q6xg).
