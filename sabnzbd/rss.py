@@ -1244,6 +1244,8 @@ class RSSReader:
                 self.next_run = time.time() + cfg.rss_rate() * 60
             feeds = config.get_rss()
             for feed in list(feeds):
+                if self.shutdown:
+                    return
                 try:
                     if not feeds[feed].enable():
                         continue
@@ -1254,14 +1256,6 @@ class RSSReader:
                     # Feed must have been deleted, continue with the other feeds
                     logging.info("RSS read-out crashed, feed must have been deleted or edited")
                     logging.debug("Traceback: ", exc_info=True)
-                    continue
-
-                # Wait 15 seconds, else sites may get irritated
-                for _ in range(15):
-                    if self.shutdown:
-                        return
-                    else:
-                        time.sleep(1.0)
             if active:
                 logging.info("Finished scheduled RSS read-outs")
 
