@@ -27,7 +27,7 @@ from typing import Optional
 
 import sabnzbd
 from sabnzbd.constants import SABCTOOLS_VERSION_REQUIRED
-from sabnzbd.nzb import Article
+from sabnzbd.nzb import Article, NzbFile
 from sabnzbd.misc import match_str
 
 # Check for correct SABCTools version
@@ -282,19 +282,22 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
         with nzf.file_lock:
             if nzf.file_size is None:
                 file_size = nzf.nzo.par2_file_size(nzf.filename)
-                # Some posters randomise the yEnc size, so it must at least hold this article and every article but the last,
-                # and be no more than the encoded bytes in the NZB
-                if (
-                    not file_size
-                    and nzf.article_count
-                    and (yenc_size := response.file_size)
-                    and (nzf.article_count - 1) * response.part_size < yenc_size <= nzf.bytes
-                    and yenc_size >= response.part_begin + response.part_size
-                ):
-                    file_size = yenc_size
+                if not file_size and size_fits_file(nzf, response):
+                    file_size = response.file_size
                 nzf.file_size = file_size
 
     return decoded_data
+
+
+def size_fits_file(nzf: NzbFile, response: sabctools.NNTPResponse) -> bool:
+    """Whether the yEnc size is that of a file with as many articles of this size as in the NZB.
+    Some posters randomise it, and the article can be of another post"""
+    if not nzf.article_count:
+        return False
+    return (
+        (nzf.article_count - 1) * response.part_size < response.file_size <= nzf.article_count * response.part_size
+        and response.part_begin + response.part_size <= response.file_size
+    )
 
 
 def decode_uu(article: Article, response: sabctools.NNTPResponse) -> bytearray:
