@@ -19,303 +19,431 @@
 tests.test_urlgrabber - Testing functions in urlgrabber.py
 """
 
-import base64
-
-import binascii
-import json
-import datetime
-import ipaddress
-import re
+import gzip
 import ssl
-import urllib.error
-import urllib.parse
-import urllib.request
+import threading
+import time
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+import requests
 from pytest_httpserver import HTTPServer
-from werkzeug import Request, Response
+from werkzeug import Response
 
 import sabnzbd
+import sabnzbd.cfg as cfg
 import sabnzbd.urlgrabber as urlgrabber
+from sabnzbd.constants import DEF_NETWORKING_TIMEOUT, FUTURE_Q_FOLDER, HIGH_PRIORITY, DuplicateStatus, Status
+from sabnzbd.misc import create_https_certificates
+from sabnzbd.nzb import NzbObject, NzbRejected, NzbRejectToHistory
+from sabnzbd.nzbparser import AddNzbFileResult
+from tests.testhelper import wait_for
+
+NZB_DATA = b"<nzb></nzb>"
 
 
-def _json_response(payload, status: int = 200) -> Response:
-    return Response(json.dumps(payload), status=status, content_type="application/json")
+def indexer_error(code: int, description: str) -> bytes:
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n<error code="%d" description="%s"/>' % (code, description.encode())
 
 
-def _basic_auth_credentials(request: Request):
-    """Return the (username, password) of the Basic auth header, or None"""
-    scheme, _, payload = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "basic":
-        return None
-    try:
-        # Credentials are sent as utf-8, so they may contain non-ascii characters
-        username, _, password = base64.b64decode(payload).decode("utf-8").partition(":")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return None
-    return username, password
+@pytest.fixture(scope="module")
+def http_server():
+    with HTTPServer(host="127.0.0.1") as server:
+        yield server
 
 
-def _request_handler(request: Request) -> Response:
-    """Handle the (subset of the) httpbin endpoints used by the tests below"""
-    if request.path.startswith("/status/"):
-        return Response(status=int(request.path[len("/status/") :]))
-
-    if request.path == "/user-agent":
-        return _json_response({"user-agent": request.headers.get("User-Agent")})
-
-    if request.path.startswith("/basic-auth/"):
-        username, _, password = request.path[len("/basic-auth/") :].partition("/")
-        if _basic_auth_credentials(request) != (username, password):
-            return Response(status=401, headers={"WWW-Authenticate": 'Basic realm="Test"'})
-        return _json_response({"authenticated": True, "user": username})
-
-    if request.path in ("/", "/headers") or request.path.startswith("/anything"):
-        return _json_response({"headers": dict(request.headers), "url": request.url})
-
-    return Response(status=404)
-
-
-@pytest.fixture(scope="class")
-def local_server(request):
-    """Local webserver serving a minimal, httpbin-like API on a random port"""
-    server = HTTPServer(host="127.0.0.1")
-    server.expect_request(re.compile(r".*")).respond_with_handler(_request_handler)
-    server.start()
-    request.cls.server = server
-    yield
-    server.stop()
-
-
-_NO_KEY_USAGE = dict.fromkeys(
-    (
-        "digital_signature",
-        "content_commitment",
-        "key_encipherment",
-        "data_encipherment",
-        "key_agreement",
-        "key_cert_sign",
-        "crl_sign",
-        "encipher_only",
-        "decipher_only",
-    ),
-    False,
-)
-
-
-@pytest.fixture(scope="class")
-def local_https_server(request, tmp_path_factory):
-    """Same as local_server, but with TLS using a self-signed certificate for 127.0.0.1"""
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.datetime.now(datetime.UTC)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .add_extension(
-            x509.KeyUsage(**{**_NO_KEY_USAGE, "key_cert_sign": True, "digital_signature": True}), critical=True
-        )
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
-        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
-        .sign(key, hashes.SHA256())
-    )
+@pytest.fixture(scope="module")
+def https_certificate(tmp_path_factory):
+    """Paths of a self-signed certificate for 127.0.0.1 and its key"""
     cert_dir = tmp_path_factory.mktemp("https")
-    cert_file = cert_dir / "cert.pem"
-    key_file = cert_dir / "key.pem"
-    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    key_file.write_bytes(
-        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    )
-
-    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_context.load_cert_chain(cert_file, key_file)
-    server = HTTPServer(host="127.0.0.1", ssl_context=server_context)
-    server.expect_request(re.compile(r".*")).respond_with_handler(_request_handler)
-    server.start()
-    request.cls.https_server = server
-
-    # urlopen() caches an opener with the default context, so replace both while the server runs
-    client_context = ssl.create_default_context(cafile=str(cert_file))
-    original_factory = ssl._create_default_https_context
-    ssl._create_default_https_context = lambda: client_context
-    urllib.request._opener = None
-    yield
-    ssl._create_default_https_context = original_factory
-    urllib.request._opener = None
-    server.stop()
+    cert_file, key_file = str(cert_dir / "cert.pem"), str(cert_dir / "key.pem")
+    assert create_https_certificates(cert_file, key_file)
+    return cert_file, key_file
 
 
-@pytest.mark.usefixtures("local_server", "local_https_server")
-class TestBuildRequest:
-    def test_empty(self):
-        with pytest.raises(ValueError):
-            urlgrabber._build_request(None)
-        with pytest.raises(ValueError):
-            urlgrabber._build_request("")
+@pytest.fixture(scope="module")
+def https_server(https_certificate):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*https_certificate)
+    with HTTPServer(host="127.0.0.1", ssl_context=context) as server:
+        yield server
 
-    @staticmethod
-    def _runner(test_url, exp_code=None, return_body=False):
-        """
-        Generic test runner for _build_request().
 
-        Arguments:
-            str test_url: complete URL, including scheme, user:pass, and query.
-            int exp_code: the HTTP status code expected from the web server.
-            bool return_body: whether to return the body of the server reply.
+class TestURLGrabber:
+    """Run the URLGrabber on jobs in the queue, using a local server as the indexer"""
 
-        Returns: (str) response body as utf-8 text or None
-        """
-        with urlgrabber._build_request(test_url) as r:
-            assert r is not None
-            if exp_code:
-                assert r.code == exp_code
-            t = urllib.parse.urlparse(test_url)
-            u = urllib.parse.urlparse(r.geturl())
+    @pytest.fixture(autouse=True)
+    def setup_grabber(self, http_server, tmp_path, mocker):
+        http_server.clear()
+        self.server = http_server
+        self.future_dir = tmp_path / FUTURE_Q_FOLDER
+        self.future_dir.mkdir()
 
-            # Verify user:pass was not included in the URL (should only be sent via HTTP Basic Auth)
-            if t.username is not None or t.password is not None:
-                if t.username:
-                    assert t.username not in u.netloc
-                if t.password:
-                    assert t.password not in u.netloc
+        # Record what would be added to the queue
+        self.added = []
+        self.add_result = AddNzbFileResult.OK
 
-            # Check path, params, query and fragment match for test_url and request
-            assert t.path.lstrip("/") == u.path.lstrip("/")  # Account for urllib's handling of that slash
-            assert t.params == u.params
-            assert t.query == u.query
-            assert t.fragment == u.fragment
+        def add_nzbfile(path, **kwargs):
+            with open(path, "rb") as nzb_file:
+                self.added.append((sabnzbd.filesystem.get_filename(path), nzb_file.read(), kwargs))
+            return self.add_result, []
 
-            if return_body:
-                return r.read().decode("utf-8")
+        mocker.patch("sabnzbd.nzbparser.add_nzbfile", side_effect=add_nzbfile)
+        mocker.patch("sabnzbd.notifier.send_notification")
+        mocker.patch.object(cfg.admin_dir, "get_path", return_value=str(tmp_path))
+        self.nzb_queue = mocker.patch("sabnzbd.NzbQueue", create=True)
+
+        # Record how long the URLGrabber would sleep before something is added, without really waiting
+        self.delay = 0
+        real_sleep = time.sleep
+
+        def short_sleep(seconds):
+            if isinstance(threading.current_thread(), urlgrabber.URLGrabber) and not self.added:
+                self.delay += seconds
+            real_sleep(min(seconds, 0.01))
+
+        mocker.patch("time.sleep", side_effect=short_sleep)
+
+    def respond(self, path="/get.nzb", data=NZB_DATA, status=200, headers=None, server=None):
+        """Set the response for the path and return its URL"""
+        server = server or self.server
+        response = Response(data, status=status)
+        # Set afterwards, so also the Content-Length can be changed
+        response.headers.update(headers or {})
+        server.expect_request(path).respond_with_response(response)
+        return server.url_for(path)
 
     @staticmethod
-    def _check_auth(headers):
-        # Ensure the Authorization header was *not* send with the HTTP request
-        json_headers = json.loads(headers.lower())
-        assert "authorization" not in json_headers["headers"].keys()
+    def create_job(url, **attributes):
+        nzo = NzbObject("Trying to fetch", futuretype=True, url=url, status=Status.GRABBING)
+        for name, value in attributes.items():
+            setattr(nzo, name, value)
+        return nzo
 
-    def test_http_basic(self):
-        # The local server runs on a random non-standard port
-        self._runner(self.server.url_for("/"), 200)
+    def grab(self, url, other_jobs=(), stop_at_retry=True, **attributes):
+        """Process a job for the URL, until it is added, failed or scheduled to be retried"""
+        nzo = self.create_job(url, **attributes)
+        tries = nzo.url_tries
+        self.added.clear()
+        self.nzb_queue.reset_mock()
+        self.nzb_queue.get_urls.return_value = [(job.url, job) for job in (*other_jobs, nzo)]
 
-    def test_https_basic(self):
-        self._runner(self.https_server.url_for("/"), 200)
+        def finished():
+            retried = stop_at_retry and nzo.url_tries > tries
+            return self.added or self.nzb_queue.fail_to_history.called or retried
 
-    def test_http_code(self):
-        # Make the server reply with a non-standard status code
-        self._runner(self.server.url_for("/status/242"), 242)
+        grabber = urlgrabber.URLGrabber()
+        grabber.start()
+        try:
+            wait_for(finished, timeout=10)
+        finally:
+            grabber.stop()
+            grabber.join(timeout=5)
+        assert not grabber.is_alive()
 
-    def test_user_agent(self):
-        # Verify the User-Agent string
-        assert ("SABnzbd/%s" % sabnzbd.__version__) in self._runner(self.server.url_for("/user-agent"), 200, True)
+        # Never leave anything behind
+        assert not list(self.future_dir.iterdir())
+        return nzo
 
-    def test_http_userpass(self):
-        usr = "abcdefghijklm01234"
-        pwd = "56789nopqrstuvwxyz"
-        common = "@" + self.server.host + ":" + str(self.server.port) + "/basic-auth/" + usr + "/" + pwd
-        self._runner("http://" + usr + ":" + pwd + common, 200)
-        with pytest.raises(urllib.error.HTTPError):
-            # Authorisation should fail
-            self._runner("http://totally:wrong" + common, 401)
+    def assert_retry(self, nzo, wait):
+        assert nzo.url_wait - time.time() == pytest.approx(wait, abs=10)
+        self.nzb_queue.fail_to_history.assert_not_called()
 
-    def test_http_userpass_email(self):
-        for usr, pwd in [("nobody@example.org", "secret!"), ("USER", "P@SS"), ("a@B.cd", "e@F.gh")]:
-            host = "http://" + usr + ":" + pwd + "@" + self.server.host + ":" + str(self.server.port)
-            self._runner(host + "/basic-auth/" + usr + "/" + pwd, 200)
+    def assert_failed(self, nzo, msg):
+        self.nzb_queue.fail_to_history.assert_called_once_with(nzo)
+        assert msg in nzo.fail_msg
 
-    def test_http_userpass_non_ascii(self):
-        usr = "유즈넷"
-        pwd = "َอักษรไทย"
-        host = "http://" + usr + ":" + pwd + "@" + self.server.host + ":" + str(self.server.port)
-        path = "/basic-auth/" + urllib.parse.quote(usr) + "/" + urllib.parse.quote(pwd)
-        self._runner(host + path, 200)
+    # The request
 
-    def test_http_user_only(self):
-        h = self._runner("http://root@" + self.server.host + ":" + str(self.server.port) + "/headers", 200, True)
-        self._check_auth(h)
+    def test_request(self):
+        self.respond("/get.nzb;param")
+        self.grab(self.server.url_for("/get.nzb;param?query=1&more=%20#fragment"))
+        request, _ = self.server.log[0]
+        assert request.path == "/get.nzb;param"
+        assert request.query_string == b"query=1&more=%20"
+        assert request.user_agent.string == "SABnzbd/%s" % sabnzbd.__version__
 
-    def test_http_pass_only(self):
-        h = self._runner("http://:pass@" + self.server.host + ":" + str(self.server.port) + "/headers", 200, True)
-        self._check_auth(h)
-
-    def test_http_userpass_empty(self):
-        # Add colon and at-sign but no username or password
-        host = "http://:@" + self.server.host + ":" + str(self.server.port)
-        h = self._runner(host + "/headers", 200, True)
-        self._check_auth(h)
-
-    def test_http_params_etc(self):
-        self._runner(self.server.url_for("/anything/test/this.html?urlgrabber=test#says_hi"), 200)
-        # Add all possible elements, even unnecessary authorisation parameters
-        host = "http://abcdefghijklm:nopqrstuvwxyz@" + self.server.host + ":" + str(self.server.port)
-        path = "/anything/goes/even/params.like;this?testing=urlgrabber&more=tests#longpath"
-        self._runner(host + path, 200)
-
-    def test_http_invalid_hostname(self):
-        with pytest.raises(urllib.error.URLError):
-            self._runner("http://sabnzbd.invalid")
-
-    def test_http_no_hostname(self):
-        with pytest.raises(urllib.error.URLError):
-            self._runner("http://foo:bar@/")
-
-    def test_http_invalid_scheme(self):
-        with pytest.raises(urllib.error.URLError):
-            self._runner("_://" + self.server.host + ":" + str(self.server.port) + "/")
-
-    def test_http_not_found(self):
-        with pytest.raises(urllib.error.HTTPError):
-            self._runner(self.server.url_for("/status/404"), 404)
-        with pytest.raises(urllib.error.HTTPError):
-            self._runner(self.server.url_for("/no/such/file"), 404)
-
-
-class TestFilenameFromDispositionHeader:
     @pytest.mark.parametrize(
-        "header, result",
+        "credentials, username, password",
         [
-            (
-                # In this case the first filename (not the UTF-8 encoded) is parsed.
-                "attachment; filename=jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz; filename*=UTF-8''jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-                "jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-            ),
-            (
-                "filename=jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz;",
-                "jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-            ),
-            (
-                "filename*=UTF-8''jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-                "jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-            ),
-            (
-                "attachment; filename=jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-                "jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-            ),
-            (
-                'attachment; filename="jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz"',
-                "jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz",
-            ),
-            (
-                "attachment; filename=/what/ever/filename.tar.gz",
-                "filename.tar.gz",
-            ),
-            (
-                "attachment; filename=",
-                None,
-            ),
+            ("user:pass@", "user", "pass"),
+            ("nobody@example.org:secret!@", "nobody@example.org", "secret!"),
+            ("a@B.cd:e@F.gh@", "a@B.cd", "e@F.gh"),
+            ("user%40host:p%40s%2Fs@", "user@host", "p@s/s"),
+            ("유즈넷:َอักษรไทย@", "유즈넷", "َอักษรไทย"),
         ],
     )
-    def test_filename_from_disposition_header(self, header, result):
-        """Test the parsing of different disposition-headers."""
-        assert urlgrabber.filename_from_content_disposition(header) == result
+    def test_credentials(self, credentials, username, password):
+        url = self.respond()
+        self.grab(url.replace("://", "://" + credentials))
+        request, _ = self.server.log[0]
+        assert (request.authorization.username, request.authorization.password) == (username, password)
+        # Should not be part of the requested URL
+        assert request.url == url
+
+    @pytest.mark.parametrize("credentials", ["", "user@", ":@"])
+    def test_incomplete_credentials(self, credentials):
+        self.grab(self.respond().replace("://", "://" + credentials))
+        request, _ = self.server.log[0]
+        assert "Authorization" not in request.headers
+
+    def test_credentials_after_redirect(self):
+        """Only pass on the credentials when redirected to the same server"""
+        with HTTPServer(host="127.0.0.1") as other_server:
+            for server in (self.server, other_server):
+                self.server.clear()
+                location = self.respond("/final.nzb", server=server)
+                url = self.respond("/get", status=302, headers={"Location": location})
+                self.grab(url.replace("://", "://user:pass@"))
+                request, _ = server.log[-1]
+                assert request.path == "/final.nzb"
+                assert ("Authorization" in request.headers) == (server is self.server)
+
+    def test_timeout(self, mocker):
+        """Without an explicit timeout, requests could block the URLGrabber forever"""
+        get = mocker.patch("requests.get", side_effect=requests.ConnectionError)
+        self.grab("http://host/get.nzb")
+        assert get.call_args.kwargs["timeout"] == DEF_NETWORKING_TIMEOUT
+
+    @pytest.mark.filterwarnings("ignore:Unverified HTTPS request")
+    def test_https_verification(self, https_server, https_certificate, monkeypatch):
+        url = self.respond(server=https_server)
+        untrusted_msg = "Server 127.0.0.1 uses an untrusted HTTPS certificate"
+        self.assert_failed(self.grab(url), untrusted_msg)
+
+        # Changes should be used directly
+        cfg.enable_https_verification.set(False)
+        self.grab(url)
+        assert self.added
+        cfg.enable_https_verification.set(True)
+        self.assert_failed(self.grab(url), untrusted_msg)
+
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", https_certificate[0])
+        self.grab(url)
+        assert self.added
+
+    # The response
+
+    @pytest.mark.parametrize(
+        "path, headers, filename",
+        [
+            # Based on the URL
+            ("/files/my%20job.nzb", {}, "my job.nzb"),
+            ("/files/job.zip", {}, "job.zip.nzb"),
+            ("/api", {}, "api.nzb"),
+            ("/", {}, "unknown.nzb"),
+            # Based on the headers
+            ("/api", {"X-DNZB-Name": "my job"}, "my job.nzb"),
+            ("/api", {"X-DNZB-Name": "my job.nzb", "Content-Disposition": "filename=other.nzb"}, "my job.nzb"),
+            ("/api", {"Content-Disposition": "attachment; filename=job.nzb"}, "job.nzb"),
+            ("/api", {"Content-Disposition": 'attachment; filename="my job.nzb"'}, "my job.nzb"),
+            ("/api", {"Content-Disposition": "attachment; filename=job.nzb; filename*=UTF-8''other.nzb"}, "job.nzb"),
+            ("/api", {"Content-Disposition": "filename=job.nzb;"}, "job.nzb"),
+            ("/api", {"Content-Disposition": "filename*=UTF-8''my%20job.nzb"}, "my job.nzb"),
+            ("/api", {"Content-Disposition": "attachment; filename=/what/ever/job.nzb"}, "job.nzb"),
+            ("/api", {"Content-Disposition": 'attachment; filename="api?t=get&nzbname=job.nzb"'}, "job.nzb"),
+            ("/api", {"Content-Disposition": "attachment; filename="}, "api.nzb"),
+        ],
+    )
+    def test_filename(self, path, headers, filename):
+        self.respond(path.replace("%20", " "), headers=headers)
+        self.grab(self.server.url_for(path))
+        assert self.added[0][:2] == (filename, NZB_DATA)
+
+    def test_filename_after_redirect(self):
+        location = self.respond("/final.nzb")
+        self.grab(self.respond("/get", status=302, headers={"Location": location}))
+        assert self.added[0][0] == "final.nzb"
+
+    @pytest.mark.parametrize("filename", ["job.zip", "job.rar", "job.7z", "job.nzb.gz", "job.nzb.bz2"])
+    def test_archive(self, filename):
+        self.grab(self.respond("/" + filename, data=b"archive"))
+        assert self.added[0][:2] == (filename, b"archive")
+
+    def test_compressed_response(self):
+        self.grab(self.respond(data=gzip.compress(NZB_DATA), headers={"Content-Encoding": "gzip"}))
+        assert self.added[0][:2] == ("get.nzb", NZB_DATA)
+
+    def test_indexer_info(self):
+        headers = {
+            "X-DNZB-MoreInfo": "info",
+            "X-DNZB-ProperName": "proper",
+            "X-DNZB-EpisodeName": "episode",
+            "X-DNZB-Year": "2026",
+            "X-DNZB-Failure": "http://failure",
+            "X-DNZB-Details": "http://details",
+            "X-DNZB-Password": "secret",
+        }
+        self.grab(self.respond(headers=headers))
+        assert self.added[0][2]["nzo_info"] == {
+            "more_info": "info",
+            "propername": "proper",
+            "episodename": "episode",
+            "year": "2026",
+            "failure": "http://failure",
+            "details": "http://details",
+            "password": "secret",
+        }
+
+    @pytest.mark.parametrize("header", ["X-DNZB-Category", "category_id"])
+    @pytest.mark.parametrize("cat, result", [(None, "movies"), ("*", "movies"), ("tv", "tv")])
+    def test_indexer_category(self, header, cat, result):
+        self.grab(self.respond(headers={header: "Movies"}), cat=cat)
+        assert self.added[0][2]["cat"] == result
+
+    # Adding the result to the queue
+
+    def test_job_settings(self):
+        settings = {"cat": "tv", "script": "script.py", "priority": HIGH_PRIORITY, "password": "secret", "nzo_id": "id"}
+        url = self.respond()
+        self.grab(url, custom_name="My job", **settings)
+        kwargs = self.added[0][2]
+        assert kwargs.items() >= {**settings, "nzbname": "My job", "url": url, "keep": False}.items()
+
+    @pytest.mark.parametrize("duplicate, dup_check", [(None, True), (DuplicateStatus.DUPLICATE_IGNORED, False)])
+    def test_duplicate_check(self, duplicate, dup_check):
+        self.grab(self.respond(), duplicate=duplicate)
+        assert self.added[0][2]["dup_check"] == dup_check
+
+    @pytest.mark.parametrize("result", [AddNzbFileResult.OK, AddNzbFileResult.PREQUEUE_REJECTED])
+    def test_finished(self, result):
+        self.add_result = result
+        assert not self.grab(self.respond()).url_tries
+        self.nzb_queue.fail_to_history.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "result, msg", [(AddNzbFileResult.ERROR, "failed"), (AddNzbFileResult.NO_FILES_FOUND, "Empty NZB file get.nzb")]
+    )
+    def test_rejected(self, result, msg):
+        self.add_result = result
+        self.assert_failed(self.grab(self.respond()), msg)
+
+    def test_retry_incomplete_nzb(self):
+        self.add_result = AddNzbFileResult.RETRY
+        self.assert_retry(self.grab(self.respond()), 300)
+
+    # Failures and retries
+
+    @pytest.mark.parametrize(
+        "status, data, msg",
+        [
+            (401, b"", "Unauthorized access"),
+            ("403 Unauthorized", b"", "Unauthorized access"),
+            (404, b"", "File not on server"),
+            (200, indexer_error(100, "Incorrect user credentials"), "Incorrect user credentials"),
+            (200, indexer_error(300, "No such item"), "No such item"),
+            (403, indexer_error(101, "Account suspended"), "Account suspended"),
+            (404, indexer_error(300, "No such item"), "No such item"),
+        ],
+    )
+    def test_permanent_failure(self, status, data, msg):
+        """Fails directly, no matter what the headers claim"""
+        headers = {"Retry-After": "120", "X-DNZB-Name": "job.nzb"}
+        self.assert_failed(self.grab(self.respond("/api", data=data, status=status, headers=headers)), msg)
+
+    @pytest.mark.parametrize("headers", [{"Content-Length": "1000"}, {"Content-Encoding": "gzip"}])
+    def test_unreadable_response(self, headers):
+        self.assert_failed(self.grab(self.respond(headers=headers)), "Server could not complete request")
+
+    @pytest.mark.parametrize(
+        "status, data, headers, tries, wait",
+        [
+            (500, b"", {}, 0, 60),
+            (500, b"", {}, 2, 180),
+            (500, b"", {"Content-Length": "1000"}, 0, 60),
+            (204, b"", {}, 0, 60),
+            # Rate limiting
+            (429, b"", {"Retry-After": "120"}, 0, 120),
+            (429, b"", {"Retry-After": "Fri, 31 Dec 1999 23:59:59 GMT"}, 0, 60),
+            (200, NZB_DATA, {"Retry-After": "120"}, 0, 120),
+            # Indexer errors, also if the filename suggests it is an NZB
+            (200, indexer_error(500, "Request limit reached"), {"X-DNZB-Name": "job.nzb"}, 0, 60),
+            (200, indexer_error(500, "Request limit reached"), {"Retry-After": "120"}, 0, 120),
+            (200, indexer_error(900, "Unknown error"), {}, 0, 60),
+            (200, b'<error code="100" description="Invalid XML', {}, 0, 60),
+            # Not something we can use
+            (200, b"<html></html>", {}, 0, 30),
+        ],
+    )
+    def test_retry(self, status, data, headers, tries, wait):
+        url = self.respond("/api", data=data, status=status, headers=headers)
+        self.assert_retry(self.grab(url, url_tries=tries), wait)
+        assert not self.added
+
+    @pytest.mark.parametrize("url", ["http://sabnzbd.invalid/", "http://user:pass@/", "_://127.0.0.1/"])
+    def test_retry_without_response(self, url):
+        self.assert_retry(self.grab(url), 60)
+
+    def test_next_try(self):
+        """The credentials in the URL should still be used"""
+        self.server.expect_oneshot_request("/get.nzb").respond_with_data(status=500, headers={"Retry-After": "1"})
+        url = self.respond().replace("://", "://user:pass@")
+        assert self.grab(url, stop_at_retry=False).url_tries == 1
+        assert self.added
+        assert [request.authorization.username for request, _ in self.server.log] == ["user", "user"]
+
+    def test_maximum_retries(self):
+        url = self.respond(status=500)
+        max_tries = cfg.max_url_retries()
+        self.assert_retry(self.grab(url, url_tries=max_tries - 1), 60 * max_tries)
+        self.assert_failed(self.grab(url, url_tries=max_tries), "Maximum retries")
+
+    def test_retry_after_crash(self, mocker):
+        """For example when the disk is full"""
+        mocker.patch("sabnzbd.urlgrabber.open", create=True, side_effect=OSError)
+        self.assert_retry(self.grab(self.respond()), 60)
+
+    def test_removed_during_fetch(self):
+        removed_job = self.create_job(self.server.url_for("/removed.nzb"))
+
+        def remove_job(_):
+            removed_job.removed_from_queue = True
+            return Response(NZB_DATA)
+
+        self.server.expect_request("/removed.nzb").respond_with_handler(remove_job)
+        self.grab(self.respond("/active.nzb"), other_jobs=[removed_job])
+        assert [name for name, _, _ in self.added] == ["active.nzb"]
+
+    def test_skip_inactive_jobs(self):
+        """Jobs that should not be fetched, should also not hold up the others"""
+        inactive_jobs = []
+        for _ in range(5):
+            inactive_jobs += [
+                self.create_job(self.respond("/paused.nzb"), status=Status.PAUSED),
+                self.create_job(self.respond("/waiting.nzb"), url_wait=time.time() + 3600),
+                self.create_job(self.respond("/removed.nzb"), removed_from_queue=True),
+            ]
+        self.grab(self.respond("/active.nzb"), other_jobs=inactive_jobs)
+        assert [request.path for request, _ in self.server.log] == ["/active.nzb"]
+        assert self.delay < 2
+
+
+class TestAddUrl:
+    URL = "http://host/get.nzb"
+
+    @pytest.fixture(autouse=True)
+    def setup_queues(self, mocker):
+        self.nzb_queue = mocker.patch("sabnzbd.NzbQueue", create=True)
+        self.nzb_queue.add.return_value = "nzo_id"
+        self.url_grabber = mocker.patch("sabnzbd.URLGrabber", create=True)
+
+    def test_add(self):
+        assert urlgrabber.add_url(self.URL) == (AddNzbFileResult.OK, ["nzo_id"])
+        future_nzo = self.nzb_queue.add.call_args.args[0]
+        assert future_nzo.futuretype
+        self.url_grabber.add.assert_called_once_with(self.URL, future_nzo)
+
+    def test_not_a_url(self):
+        assert urlgrabber.add_url("ftp://host/get.nzb") == (AddNzbFileResult.NO_FILES_FOUND, [])
+        self.url_grabber.add.assert_not_called()
+
+    def test_duplicate(self, mocker):
+        mocker.patch("sabnzbd.urlgrabber.NzbObject", side_effect=NzbRejected)
+        assert urlgrabber.add_url(self.URL) == (AddNzbFileResult.ERROR, [])
+        self.url_grabber.add.assert_not_called()
+
+    def test_duplicate_to_history(self, mocker):
+        nzo = mocker.Mock(nzo_id="failed_id")
+        mocker.patch("sabnzbd.urlgrabber.NzbObject", side_effect=NzbRejectToHistory(nzo, "Duplicate"))
+        assert urlgrabber.add_url(self.URL) == (AddNzbFileResult.OK, ["failed_id"])
+        self.nzb_queue.fail_to_history.assert_called_once_with(nzo)
+        self.url_grabber.add.assert_not_called()

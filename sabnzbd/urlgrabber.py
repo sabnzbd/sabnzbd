@@ -20,19 +20,15 @@ sabnzbd.urlgrabber - Queue for grabbing NZB files from websites
 """
 
 import os
-import sys
 import time
 import logging
 import queue
-import urllib.request
 import urllib.parse
-import urllib.error
-import gzip
-from http.client import IncompleteRead, HTTPResponse
-from mailbox import Message
+from email import message_from_string
 from threading import Thread
-import base64
 from typing import Optional
+
+import requests
 
 import sabnzbd
 from sabnzbd.constants import (
@@ -49,9 +45,21 @@ import sabnzbd.cfg as cfg
 import sabnzbd.emailer as emailer
 import sabnzbd.notifier as notifier
 from sabnzbd.decorators import NZBQUEUE_LOCK
-from sabnzbd.encoding import ubtou, utob
+from sabnzbd.encoding import utob
 from sabnzbd.nzbparser import AddNzbFileResult
 from sabnzbd.nzb import NzbObject, NzbRejected, NzbRejectToHistory, NzoInfo
+from sabnzbd.nzbsearch import IndexerError, parse_xml_response
+
+# Response headers of the indexer that are stored in the nzo_info
+NZO_INFO_HEADERS = {
+    "x-dnzb-moreinfo": "more_info",
+    "x-dnzb-propername": "propername",
+    "x-dnzb-episodename": "episodename",
+    "x-dnzb-year": "year",
+    "x-dnzb-failure": "failure",
+    "x-dnzb-details": "details",
+    "x-dnzb-password": "password",
+}
 
 
 class URLGrabber(Thread):
@@ -62,7 +70,7 @@ class URLGrabber(Thread):
 
     def add(self, url: str, future_nzo: NzbObject, when: Optional[int] = None):
         """Add an URL to the URLGrabber queue, 'when' is seconds from now"""
-        if future_nzo and when:
+        if when:
             # Always increase counter
             future_nzo.url_tries += 1
 
@@ -79,10 +87,16 @@ class URLGrabber(Thread):
         self.shutdown = True
         self.queue.put((None, None))
 
+    def retry(self, url: str, future_nzo: NzbObject, wait: int = 0):
+        """Retry after the requested number of seconds, by default increasing with every try"""
+        wait = wait or DEF_NETWORKING_TIMEOUT * (future_nzo.url_tries + 1)
+        logging.info("Retry URL %s after %s sec", url, wait)
+        self.add(url, future_nzo, wait)
+
     def run(self):
         # Read all URL's to grab from the queue
-        for url_nzo_tup in sabnzbd.NzbQueue.get_urls():
-            self.queue.put(url_nzo_tup)
+        for url, future_nzo in sabnzbd.NzbQueue.get_urls():
+            self.add(url, future_nzo)
 
         # Start fetching
         while not self.shutdown:
@@ -95,223 +109,172 @@ class URLGrabber(Thread):
                 # stop signal, go test self.shutdown
                 continue
 
-            if future_nzo:
-                # Re-queue when too early and still active
-                if future_nzo.url_wait and future_nzo.url_wait > time.time():
-                    self.add(url, future_nzo)
-                    time.sleep(1.0)
-                    continue
-                # Paused
-                if future_nzo.status == Status.PAUSED:
-                    self.add(url, future_nzo)
-                    time.sleep(1.0)
-                    continue
+            if future_nzo.removed_from_queue:
+                logging.debug("Dropping URL %s, job entry missing", url)
+                continue
+
+            # Re-queue when paused or too early
+            if future_nzo.status == Status.PAUSED or (future_nzo.url_wait and future_nzo.url_wait > time.time()):
+                self.add(url, future_nzo)
+                # Go through all waiting URLs once per second, so they do not hold up new ones
+                time.sleep(1.0 / self.queue.qsize())
+                continue
 
             url = url.replace(" ", "")
-
             try:
-                if future_nzo:
-                    # If nzo entry deleted, give up
-                    try:
-                        deleted = future_nzo.removed_from_queue
-                    except AttributeError:
-                        deleted = True
-                    if deleted:
-                        logging.debug("Dropping URL %s, job entry missing", url)
-                        continue
-
-                filename = None
-                gzipped = False
-                nzo_info = future_nzo.nzo_info
-                wait = 0
-                retry = True
-                fetch_request = None
-
-                logging.info("Grabbing URL %s", url)
-                try:
-                    fetch_request = _build_request(url)
-                except (urllib.error.HTTPError, Exception) as e:
-                    # Cannot list exceptions here, because of unpredictability over platforms
-                    error0 = str(sys.exc_info()[0]).lower()
-                    error1 = str(sys.exc_info()[1]).lower()
-                    logging.debug('Error "%s" trying to get the url %s', error1, url)
-                    if "certificate_verify_failed" in error1 or "certificateerror" in error0:
-                        msg = T("Server %s uses an untrusted HTTPS certificate") % ""
-                        msg += " - https://sabnzbd.org/certificate-errors"
-                        retry = False
-                    elif "nodename nor servname provided" in error1:
-                        msg = T("Server name does not resolve")
-                        retry = False
-                    elif "401" in error1 or "unauthorized" in error1:
-                        msg = T("Unauthorized access")
-                        retry = False
-                    elif "404" in error1:
-                        msg = T("File not on server")
-                        retry = False
-                    elif hasattr(e, "headers") and "retry-after" in e.headers:
-                        # Catch if the server send retry (e.headers is case-INsensitive)
-                        wait = misc.int_conv(e.headers["retry-after"])
-
-                if fetch_request:
-                    for hdr in fetch_request.headers:
-                        try:
-                            item = hdr.lower()
-                            value = fetch_request.headers[hdr]
-                        except Exception:
-                            continue
-
-                        # Skip empty values
-                        if not value:
-                            continue
-
-                        if item == "content-encoding" and "gzip" in value:
-                            gzipped = True
-                        elif item in ("category_id", "x-dnzb-category"):
-                            # Use indexer category in case no specific one was set
-                            if value and future_nzo.cat in (None, "*"):
-                                if indexer_cat := misc.cat_convert(value):
-                                    future_nzo.cat = indexer_cat
-                        elif item == "x-dnzb-moreinfo":
-                            nzo_info["more_info"] = value
-                        elif item == "x-dnzb-name":
-                            filename = value
-                            if not filename.endswith(".nzb"):
-                                filename += ".nzb"
-                        elif item == "x-dnzb-propername":
-                            nzo_info["propername"] = value
-                        elif item == "x-dnzb-episodename":
-                            nzo_info["episodename"] = value
-                        elif item == "x-dnzb-year":
-                            nzo_info["year"] = value
-                        elif item == "x-dnzb-failure":
-                            nzo_info["failure"] = value
-                        elif item == "x-dnzb-details":
-                            nzo_info["details"] = value
-                        elif item == "x-dnzb-password":
-                            nzo_info["password"] = value
-                        elif item == "retry-after":
-                            wait = misc.int_conv(value)
-                        elif item == "content-disposition":
-                            # Get filename from Content-Disposition header
-                            if not filename and "filename" in value:
-                                filename = filename_from_content_disposition(value)
-
-                if wait:
-                    # For sites that have a rate-limiting attribute
-                    msg = ""
-                    retry = True
-                    fetch_request = None
-                elif retry:
-                    fetch_request, msg, retry, wait, data = _analyse(fetch_request, future_nzo)
-
-                if not fetch_request:
-                    if retry:
-                        logging.info("Retry URL %s", url)
-                        self.add(url, future_nzo, wait)
-                    else:
-                        self.fail_to_history(future_nzo, url, msg)
-                    continue
-
-                if not filename:
-                    filename = sabnzbd.filesystem.get_filename(urllib.parse.unquote(url))
-
-                    # URL was redirected, maybe the redirect has better filename?
-                    # Check if the original URL has extension
-                    if (
-                        url != fetch_request.geturl()
-                        and sabnzbd.filesystem.get_ext(filename) not in VALID_NZB_FILES + VALID_ARCHIVES
-                    ):
-                        filename = sabnzbd.filesystem.get_filename(urllib.parse.unquote(fetch_request.geturl()))
-                elif "&nzbname=" in filename:
-                    # Sometimes the filename contains the full URL, duh!
-                    filename = filename[filename.find("&nzbname=") + 9 :]
-
-                # process data
-                if not data:
-                    try:
-                        data = fetch_request.read()
-                    except (IncompleteRead, IOError):
-                        self.fail_to_history(future_nzo, url, T("Server could not complete request"))
-                        fetch_request.close()
-                        continue
-                fetch_request.close()
-
-                if gzipped:
-                    try:
-                        data = gzip.decompress(data)
-                    except Exception as e:
-                        logging.info("Unable to decompress response: %s", e)
-
-                if b"<nzb" in data and sabnzbd.filesystem.get_ext(filename) != ".nzb":
-                    filename += ".nzb"
-
-                # Sanitize filename first (also removing forbidden Windows-names)
-                filename = sabnzbd.filesystem.sanitize_filename(filename)
-
-                # If no filename, make one
-                if not filename:
-                    filename = sabnzbd.filesystem.get_new_id(
-                        "url", os.path.join(cfg.admin_dir.get_path(), FUTURE_Q_FOLDER)
-                    )
-
-                # Write data to temp file
-                path = os.path.join(cfg.admin_dir.get_path(), FUTURE_Q_FOLDER, filename)
-                with open(path, "wb") as temp_nzb:
-                    temp_nzb.write(data)
-
-                # Check if nzb file
-                if sabnzbd.filesystem.get_ext(filename) in VALID_ARCHIVES + VALID_NZB_FILES:
-                    # If the user resumed a duplicate detected URL, skip the check
-                    dup_check = future_nzo.duplicate != DuplicateStatus.DUPLICATE_IGNORED
-
-                    # Locked, so that changes to the future_nzo are picked up by the new nzo
-                    with NZBQUEUE_LOCK:
-                        # Add the new job to the queue
-                        res, _ = sabnzbd.nzbparser.add_nzbfile(
-                            path,
-                            pp=future_nzo.pp,
-                            script=future_nzo.script,
-                            cat=future_nzo.cat,
-                            priority=future_nzo.priority,
-                            nzbname=future_nzo.custom_name,
-                            nzo_info=nzo_info,
-                            url=future_nzo.url,
-                            keep=False,
-                            password=future_nzo.password,
-                            nzo_id=future_nzo.nzo_id,
-                            dup_check=dup_check,
-                        )
-
-                    if res is AddNzbFileResult.RETRY:
-                        logging.info("Incomplete NZB, retry after 5 min %s", url)
-                        self.add(url, future_nzo, when=300)
-                    elif res is AddNzbFileResult.ERROR:
-                        # Error already thrown
-                        self.fail_to_history(future_nzo, url)
-                    elif res is AddNzbFileResult.PREQUEUE_REJECTED:
-                        # Pre-queue script rejected the NZB - silently discard (normal behavior)
-                        logging.info("Pre-queue script rejected NZB from %s", url)
-                    elif res is AddNzbFileResult.NO_FILES_FOUND:
-                        # No NZB-files inside archive
-                        self.fail_to_history(future_nzo, url, T("Empty NZB file %s") % filename)
-                else:
-                    logging.info("Unknown filetype when fetching NZB, retry after 30s %s", url)
-                    self.add(url, future_nzo, 30)
-
-                # Always clean up what we wrote to disk
-                try:
-                    sabnzbd.filesystem.remove_file(path)
-                except Exception:
-                    pass
+                if path := self.fetch(url, future_nzo):
+                    self.add_nzb(path, url, future_nzo)
             except Exception:
                 logging.error(T("URLGRABBER CRASHED"), exc_info=True)
-                logging.debug("URLGRABBER Traceback: ", exc_info=True)
+                self.retry(url, future_nzo)
+
+    def fetch(self, url: str, future_nzo: NzbObject) -> Optional[str]:
+        """Download the URL and return the path of the resulting file,
+        or None if it failed or needs to be retried"""
+        logging.info("Grabbing URL %s", url)
+        try:
+            # Credentials inside the URL can only be latin-1 in requests, so supply them separately
+            auth = None
+            parsed_url = urllib.parse.urlparse(url)
+            if parsed_url.username and parsed_url.password:
+                username = urllib.parse.unquote(parsed_url.username)
+                password = urllib.parse.unquote(parsed_url.password)
+                auth = (utob(username), utob(password))
+            response = requests.get(
+                url,
+                auth=auth,
+                headers={"User-Agent": "SABnzbd/%s" % sabnzbd.__version__},
+                timeout=DEF_NETWORKING_TIMEOUT,
+                verify=bool(cfg.enable_https_verification()),
+                stream=True,
+            )
+        except Exception as e:
+            # Cannot list exceptions here, because of unpredictability over platforms
+            logging.debug('Error "%s" trying to get the url %s', e, url)
+            if "CERTIFICATE_VERIFY_FAILED" in str(e):
+                # After a redirect this can be another server than the one in the URL
+                host = urllib.parse.urlparse(e.request.url).hostname
+                msg = T("Server %s uses an untrusted HTTPS certificate") % host
+                msg += " - https://sabnzbd.org/certificate-errors"
+                self.fail_to_history(future_nzo, url, msg)
+            else:
+                self.retry(url, future_nzo)
+            return None
+
+        with response:
+            logging.debug("Received status %s (%s) for %s", response.status_code, response.reason, url)
+            try:
+                data = response.content
+            except requests.RequestException:
+                data = None
+
+        # Newznab indexers report errors as XML, usually with a regular HTTP 200 status.
+        # Only look at the start, so we never parse a whole NZB.
+        temporary_error = False
+        if data and b"<error" in data[:500]:
+            try:
+                parse_xml_response(data)
+            except IndexerError as e:
+                logging.info("Indexer reported error %s: %s", e.code, e)
+                if e.permanent:
+                    self.fail_to_history(future_nzo, url, str(e))
+                    return None
+                temporary_error = True
+
+        wait = misc.int_conv(response.headers.get("retry-after"))
+        if response.status_code == 401 or "unauthorized" in str(response.reason).lower():
+            # Some indexers use another status code, for example "403 Unauthorized"
+            self.fail_to_history(future_nzo, url, T("Unauthorized access"))
+        elif response.status_code == 404:
+            self.fail_to_history(future_nzo, url, T("File not on server"))
+        elif temporary_error or wait or response.status_code != 200:
+            # Some sites use retry-after for rate-limiting, even when the status is OK
+            self.retry(url, future_nzo, wait)
+        elif data is None:
+            self.fail_to_history(future_nzo, url, T("Server could not complete request"))
+        else:
+            return self.save_response(response, url, future_nzo)
+        return None
+
+    def save_response(self, response: requests.Response, url: str, future_nzo: NzbObject) -> Optional[str]:
+        """Process the headers and save the data, returns the path or None if it needs to be retried"""
+        headers = response.headers
+        for header, key in NZO_INFO_HEADERS.items():
+            if value := headers.get(header):
+                future_nzo.nzo_info[key] = value
+
+        # Use indexer category in case no specific one was set
+        if future_nzo.cat in (None, "*"):
+            future_nzo.cat = (
+                misc.cat_convert(headers.get("x-dnzb-category"))
+                or misc.cat_convert(headers.get("category_id"))
+                or future_nzo.cat
+            )
+
+        filename = get_filename_from_response(url, response)
+        if sabnzbd.filesystem.get_ext(filename) != ".nzb" and b"<nzb" in response.content:
+            filename = (filename or "unknown") + ".nzb"
+
+        # Sanitize filename (also removing forbidden Windows-names)
+        filename = sabnzbd.filesystem.sanitize_filename(filename)
+        if sabnzbd.filesystem.get_ext(filename) not in VALID_ARCHIVES + VALID_NZB_FILES:
+            logging.info("Unknown filetype when fetching NZB: %s", filename)
+            self.retry(url, future_nzo, 30)
+            return None
+
+        path = os.path.join(cfg.admin_dir.get_path(), FUTURE_Q_FOLDER, filename)
+        with open(path, "wb") as temp_nzb:
+            temp_nzb.write(response.content)
+        return path
+
+    def add_nzb(self, path: str, url: str, future_nzo: NzbObject):
+        """Replace the placeholder by the job(s) from the downloaded file"""
+        # Locked, so that changes to the future_nzo are picked up by the new nzo
+        with NZBQUEUE_LOCK:
+            if future_nzo.removed_from_queue:
+                logging.debug("Dropping URL %s, job was removed during the download", url)
+                res = None
+            else:
+                res, _ = sabnzbd.nzbparser.add_nzbfile(
+                    path,
+                    pp=future_nzo.pp,
+                    script=future_nzo.script,
+                    cat=future_nzo.cat,
+                    priority=future_nzo.priority,
+                    nzbname=future_nzo.custom_name,
+                    nzo_info=future_nzo.nzo_info,
+                    url=future_nzo.url,
+                    keep=False,
+                    password=future_nzo.password,
+                    nzo_id=future_nzo.nzo_id,
+                    # If the user resumed a duplicate detected URL, skip the check
+                    dup_check=future_nzo.duplicate != DuplicateStatus.DUPLICATE_IGNORED,
+                )
+
+        if res is AddNzbFileResult.RETRY:
+            logging.info("Incomplete NZB from %s", url)
+            self.retry(url, future_nzo, 300)
+        elif res is AddNzbFileResult.ERROR:
+            # Error already thrown
+            self.fail_to_history(future_nzo, url)
+        elif res is AddNzbFileResult.PREQUEUE_REJECTED:
+            # Pre-queue script rejected the NZB - silently discard (normal behavior)
+            logging.info("Pre-queue script rejected NZB from %s", url)
+        elif res is AddNzbFileResult.NO_FILES_FOUND:
+            # No NZB-files inside archive
+            msg = T("Empty NZB file %s") % sabnzbd.filesystem.get_filename(path)
+            self.fail_to_history(future_nzo, url, msg)
+
+        # Always clean up what we wrote to disk
+        try:
+            sabnzbd.filesystem.remove_file(path)
+        except Exception:
+            pass
 
     @staticmethod
-    def fail_to_history(nzo: NzbObject, url: str, msg="", content=False):
+    def fail_to_history(nzo: NzbObject, url: str, msg: str = ""):
         """Create History entry for failed URL Fetch
         msg: message to be logged
-        content: report in history that cause is a bad NZB file
         """
         # Overwrite the "Trying to fetch" temporary name
         url = url.strip()
@@ -321,12 +284,7 @@ class URLGrabber(Thread):
             # Try to set a nice name, if available
             nzo.final_name = "%s - %s" % (nzo.custom_name, url)
 
-        if content:
-            # Bad content
-            msg = T("Unusable NZB file")
-        else:
-            # Failed fetch
-            msg = T("URL Fetching failed; %s") % msg
+        msg = T("URL Fetching failed; %s") % msg
 
         # Add RSS source
         if rss_feed := nzo.nzo_info.get("RSS"):
@@ -348,65 +306,25 @@ class URLGrabber(Thread):
         sabnzbd.NzbQueue.fail_to_history(nzo)
 
 
-def _build_request(url: str) -> HTTPResponse:
-    # Detect basic auth
-    # Adapted from python-feedparser
-    user_passwd = None
-    u = urllib.parse.urlparse(url)
-    if u.username is not None or u.password is not None:
-        if u.username and u.password:
-            user_passwd = "%s:%s" % (u.username, u.password)
-        host_port = u.hostname
-        if u.port:
-            host_port += ":" + str(u.port)
-        url = urllib.parse.urlunparse(u._replace(netloc=host_port))
+def get_filename_from_response(url: str, response: requests.Response) -> str:
+    """Use the filename supplied by the indexer, or otherwise the one in the URL"""
+    if filename := response.headers.get("x-dnzb-name"):
+        if not filename.endswith(".nzb"):
+            filename += ".nzb"
+    elif disposition := response.headers.get("content-disposition"):
+        # Adapted from HTTPie, "attachment" is needed to parse headers that only consist of a filename*
+        message = message_from_string(f"Content-Disposition: attachment; {disposition}")
+        filename = sabnzbd.filesystem.get_filename(message.get_filename("")).lstrip(".").strip()
 
-    # Start request
-    req = urllib.request.Request(url)
+    if filename:
+        # Sometimes the filename contains the full URL, duh!
+        return filename.split("&nzbname=", 1)[-1]
 
-    # Add headers
-    req.add_header("User-Agent", "SABnzbd/%s" % sabnzbd.__version__)
-    req.add_header("Accept-encoding", "gzip")
-    if user_passwd:
-        req.add_header("Authorization", "Basic " + ubtou(base64.b64encode(utob(user_passwd))).strip())
-    return urllib.request.urlopen(req)
-
-
-def _analyse(fetch_request: HTTPResponse, future_nzo: NzbObject):
-    """Analyze response of indexer
-    returns fetch_request|None, error-message|None, retry, wait-seconds, data
-    """
-    data = None
-    if not fetch_request or fetch_request.getcode() != 200:
-        if fetch_request:
-            msg = fetch_request.msg
-        else:
-            msg = ""
-
-        # Increasing wait-time in steps for standard errors
-        when = DEF_NETWORKING_TIMEOUT * (future_nzo.url_tries + 1)
-        logging.debug("No usable response from indexer, retry after %s sec", when)
-        return None, msg, True, when, data
-
-    return fetch_request, fetch_request.msg, False, 0, data
-
-
-def filename_from_content_disposition(content_disposition: str) -> Optional[str]:
-    """
-    Extract and validate filename from a Content-Disposition header.
-
-    Origin: https://github.com/httpie/httpie/blob/4c8633c6e51f388523ab4fa649040934402a4fc9/httpie/downloads.py#L98
-    :param content_disposition: Content-Disposition value
-    :type content_disposition: str
-    :return: the filename if present and valid, otherwise `None`
-    :example:
-        filename_from_content_disposition('attachment; filename=jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz')
-        should return: 'jakubroztocil-httpie-0.4.1-20-g40bd8f6.tar.gz'
-    """
-    if filename := Message(f"Content-Disposition: attachment; {content_disposition}").get_filename():
-        # Basic sanitation
-        if filename := sabnzbd.filesystem.get_filename(filename).lstrip(".").strip():
-            return filename
+    filename = sabnzbd.filesystem.get_filename(urllib.parse.unquote(url))
+    # If the URL has no useful extension, maybe the URL we were redirected to has a better filename?
+    if sabnzbd.filesystem.get_ext(filename) not in VALID_NZB_FILES + VALID_ARCHIVES:
+        filename = sabnzbd.filesystem.get_filename(urllib.parse.unquote(response.url))
+    return filename
 
 
 def add_url(
@@ -430,9 +348,6 @@ def add_url(
     # Generate the placeholder
     logging.debug("Creating placeholder NZO for %s", url)
     msg = T("Trying to fetch NZB from %s") % url
-    result: AddNzbFileResult = AddNzbFileResult.OK
-    future_nzo = None
-    nzo_ids = []
     try:
         future_nzo = NzbObject(
             filename=msg,
@@ -450,15 +365,13 @@ def add_url(
         )
     except NzbRejected:
         # Rejected as duplicate
-        result = AddNzbFileResult.ERROR
+        return AddNzbFileResult.ERROR, []
     except NzbRejectToHistory as err:
         # Duplicate directed to history
         sabnzbd.NzbQueue.fail_to_history(err.nzo)
-        nzo_ids.append(err.nzo.nzo_id)
+        return AddNzbFileResult.OK, [err.nzo.nzo_id]
 
     # Success
-    if future_nzo:
-        nzo_ids.append(sabnzbd.NzbQueue.add(future_nzo))
-        sabnzbd.URLGrabber.add(url, future_nzo)
-
-    return result, nzo_ids
+    nzo_id = sabnzbd.NzbQueue.add(future_nzo)
+    sabnzbd.URLGrabber.add(url, future_nzo)
+    return AddNzbFileResult.OK, [nzo_id]

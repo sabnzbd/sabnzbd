@@ -52,6 +52,16 @@ UNKNOWN_AGE = datetime(1970, 1, 1, tzinfo=UTC)
 class IndexerError(Exception):
     """A single indexer request failed."""
 
+    def __init__(self, message: str, code: int = 0):
+        super().__init__(message)
+        self.code = code
+
+    @property
+    def permanent(self) -> bool:
+        """Newznab errors about the account (1xx), the request (2xx) or the item (3xx).
+        Others can be solved by trying again later, like reaching the request limit (500)."""
+        return 100 <= self.code < 400
+
 
 def text_from_element(element: ET.Element, tag: str) -> str:
     return (element.findtext(tag) or "").strip()
@@ -68,10 +78,10 @@ def parse_xml_response(data: bytes) -> ET.Element:
     """Parse an indexer XML response and raise its reported error, if any."""
     try:
         root = ET.fromstring(data)
-    except ET.ParseError as error:
+    except (ET.ParseError, LookupError, ValueError) as error:
         raise IndexerError(f"Invalid indexer response: {error}")
     if root.tag.lower().endswith("error"):
-        raise IndexerError(root.get("description") or "Unknown indexer error")
+        raise IndexerError(root.get("description") or "Unknown indexer error", int_conv(root.get("code")))
     return root
 
 
