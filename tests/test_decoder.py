@@ -478,9 +478,17 @@ class TestYencPartCheck:
 
     def test_first_article_decides_the_check(self):
         nzf = self._nzf()
-        decoder.decode_yenc(Article("foo@bar", 1234, nzf, partnum=3), self._response(part=7))
+        decoder.decode_yenc(Article("foo@bar", 103, nzf, partnum=3), self._response(part=7))
         assert nzf.part_check is False
-        assert decoder.decode_yenc(Article("foo@baz", 1234, nzf, partnum=4), self._response(part=8))
+        assert decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=4), self._response(part=8))
+
+    @pytest.mark.parametrize("part", [1, 7])
+    def test_article_much_smaller_than_in_the_nzb_does_not_decide(self, part):
+        nzf = self._nzf()
+        decoder.decode_yenc(Article("foo@bar", 206, nzf, partnum=1), self._response(part=part))
+        assert nzf.part_check is None
+        decoder.decode_yenc(Article("foo@baz", 103, nzf, partnum=2), self._response(part=2))
+        assert nzf.part_check is True
 
     @pytest.mark.parametrize("stream", [False, True])
     def test_article_of_another_post_is_rejected(self, tmp_path, stream):

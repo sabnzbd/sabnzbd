@@ -221,7 +221,8 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
 
     nzf = article.nzf
     if (partnum := article.partnum) and (part := response.part):
-        if nzf.part_check is None:
+        # An article much smaller than in the NZB does not decide
+        if nzf.part_check is None and response.part_size > 0.9 * article.bytes:
             with nzf.lock:
                 if nzf.part_check is None:
                     nzf.part_check = part == partnum
