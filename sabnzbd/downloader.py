@@ -567,12 +567,17 @@ class Downloader(Thread):
         # Article was requested and fetched, update article stats for the server
         sabnzbd.BPSMeter.register_server_article_tried(article.fetcher.id)
 
+        # An article of another yEnc part is empty, but it is the decoder that refuses it
+        other_part = (
+            response
+            and article.nzf.part_check
+            and article.partnum
+            and response.part
+            and response.part != article.partnum
+        )
+
         # Handle broken articles directly
-        if not response or (not response.bytes_decoded and not article.nzf.nzo.precheck):
-            if response and article.nzf.part_check and response.part and response.part != article.partnum:
-                logging.info(
-                    "Article %s is yEnc part %d, not NZB segment %s", article.article, response.part, article.partnum
-                )
+        if not response or not (response.bytes_decoded or other_part or article.nzf.nzo.precheck):
             if not article.search_new_server():
                 article.nzf.nzo.increase_bad_articles_counter("missing_articles")
                 sabnzbd.NzbQueue.register_article(article, success=False)
