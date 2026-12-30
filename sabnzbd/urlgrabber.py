@@ -24,7 +24,9 @@ import time
 import logging
 import queue
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from email import message_from_string
+from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Optional
 
@@ -33,7 +35,7 @@ import requests
 import sabnzbd
 from sabnzbd.constants import (
     DEF_NETWORKING_TIMEOUT,
-    FUTURE_Q_FOLDER,
+    MAX_URL_FETCHES,
     VALID_NZB_FILES,
     Status,
     VALID_ARCHIVES,
@@ -66,6 +68,7 @@ class URLGrabber(Thread):
     def __init__(self):
         super().__init__()
         self.queue: queue.Queue[tuple[Optional[str], Optional[NzbObject]]] = queue.Queue()
+        self.pool = ThreadPoolExecutor(MAX_URL_FETCHES)
         self.shutdown = False
 
     def add(self, url: str, future_nzo: NzbObject, when: Optional[int] = None):
@@ -120,15 +123,27 @@ class URLGrabber(Thread):
                 time.sleep(1.0 / self.queue.qsize())
                 continue
 
-            url = url.replace(" ", "")
-            try:
-                if path := self.fetch(url, future_nzo):
-                    self.add_nzb(path, url, future_nzo)
-            except Exception:
-                logging.error(T("URLGRABBER CRASHED"), exc_info=True)
-                self.retry(url, future_nzo)
+            self.pool.submit(self.process, url, future_nzo)
 
-    def fetch(self, url: str, future_nzo: NzbObject) -> Optional[str]:
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+    def process(self, url: str, future_nzo: NzbObject):
+        """Fetch the URL and add the result to the queue, runs inside the pool"""
+        # Let the URLGrabber decide again if something changed while waiting for a worker
+        if future_nzo.status == Status.PAUSED or future_nzo.removed_from_queue:
+            self.add(url, future_nzo)
+            return
+
+        try:
+            # Different NZB's can have the same filename, so they need their own folder
+            with TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                if path := self.fetch(url, future_nzo, folder):
+                    self.add_nzb(path, url, future_nzo)
+        except Exception:
+            logging.error(T("URLGRABBER CRASHED"), exc_info=True)
+            self.retry(url, future_nzo)
+
+    def fetch(self, url: str, future_nzo: NzbObject, folder: str) -> Optional[str]:
         """Download the URL and return the path of the resulting file,
         or None if it failed or needs to be retried"""
         logging.info("Grabbing URL %s", url)
@@ -168,6 +183,10 @@ class URLGrabber(Thread):
             except requests.RequestException:
                 data = None
 
+        # Keep the job in the queue to fetch it after the next start, because it could get lost during the shutdown
+        if self.shutdown:
+            return None
+
         # Newznab indexers report errors as XML, usually with a regular HTTP 200 status.
         # Only look at the start, so we never parse a whole NZB.
         temporary_error = False
@@ -193,10 +212,10 @@ class URLGrabber(Thread):
         elif data is None:
             self.fail_to_history(future_nzo, url, T("Server could not complete request"))
         else:
-            return self.save_response(response, url, future_nzo)
+            return self.save_response(response, url, future_nzo, folder)
         return None
 
-    def save_response(self, response: requests.Response, url: str, future_nzo: NzbObject) -> Optional[str]:
+    def save_response(self, response: requests.Response, url: str, future_nzo: NzbObject, folder: str) -> Optional[str]:
         """Process the headers and save the data, returns the path or None if it needs to be retried"""
         headers = response.headers
         for header, key in NZO_INFO_HEADERS.items():
@@ -222,7 +241,7 @@ class URLGrabber(Thread):
             self.retry(url, future_nzo, 30)
             return None
 
-        path = os.path.join(cfg.admin_dir.get_path(), FUTURE_Q_FOLDER, filename)
+        path = os.path.join(folder, filename)
         with open(path, "wb") as temp_nzb:
             temp_nzb.write(response.content)
         return path
@@ -231,8 +250,8 @@ class URLGrabber(Thread):
         """Replace the placeholder by the job(s) from the downloaded file"""
         # Locked, so that changes to the future_nzo are picked up by the new nzo
         with NZBQUEUE_LOCK:
-            if future_nzo.removed_from_queue:
-                logging.debug("Dropping URL %s, job was removed during the download", url)
+            if self.shutdown or future_nzo.removed_from_queue:
+                logging.debug("Dropping URL %s, job was removed or we are shutting down", url)
                 res = None
             else:
                 res, _ = sabnzbd.nzbparser.add_nzbfile(
@@ -265,19 +284,12 @@ class URLGrabber(Thread):
             msg = T("Empty NZB file %s") % sabnzbd.filesystem.get_filename(path)
             self.fail_to_history(future_nzo, url, msg)
 
-        # Always clean up what we wrote to disk
-        try:
-            sabnzbd.filesystem.remove_file(path)
-        except Exception:
-            pass
-
     @staticmethod
     def fail_to_history(nzo: NzbObject, url: str, msg: str = ""):
         """Create History entry for failed URL Fetch
         msg: message to be logged
         """
         # Overwrite the "Trying to fetch" temporary name
-        url = url.strip()
         nzo.filename = url
         nzo.final_name = url
         if nzo.custom_name:
@@ -339,6 +351,7 @@ def add_url(
     dup_check: bool = True,
 ) -> tuple[AddNzbFileResult, list[str]]:
     """Add NZB based on a URL, attributes optional"""
+    url = url.strip()
     if not url.lower().startswith("http"):
         return AddNzbFileResult.NO_FILES_FOUND, []
 
