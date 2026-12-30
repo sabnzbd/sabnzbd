@@ -34,6 +34,7 @@ from unittest import mock
 import sabctools
 import sabnzbd
 import sabnzbd.decoder as decoder
+from sabnzbd.downloader import Downloader
 from sabnzbd.nzb import Article
 
 
@@ -527,3 +528,16 @@ class TestYencPartCheck:
         assert error.value.data is None
         assert article.data_begin is None
         assert article.nzf.write_failed is written
+
+    @pytest.mark.parametrize("expected", [11, 0])
+    def test_article_of_another_post_counts_as_bad(self, monkeypatch, expected):
+        queue = mock.Mock()
+        monkeypatch.setattr(sabnzbd, "NzbQueue", queue, raising=False)
+        monkeypatch.setattr(sabnzbd, "BPSMeter", mock.Mock(), raising=False)
+        monkeypatch.setattr(Article, "search_new_server", mock.Mock(return_value=False))
+        article = Article("foo@bar", 1234, self._nzf(part_check=True), partnum=11)
+        article.fetcher = mock.Mock()
+        article.nzf.nzo = mock.Mock(precheck=False)
+        Downloader.decode(article, self._response(part=346, expected=expected))
+        article.nzf.nzo.increase_bad_articles_counter.assert_called_once_with("bad_articles")
+        queue.register_article.assert_called_once_with(article, False)
