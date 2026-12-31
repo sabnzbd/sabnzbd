@@ -27,6 +27,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from random import randint
 from warnings import warn
 
@@ -75,6 +76,13 @@ def pytest_sessionstart(session):
     root_dir = os.path.dirname(SAB_BASE_DIR)
     if not hasattr(session.config, "workerinput") and not os.path.isdir(os.path.join(root_dir, "locale")):
         subprocess.run([sys.executable, "tools/make_mo.py"], cwd=root_dir, check=True, timeout=30)
+
+
+def pytest_collection_modifyitems(items):
+    """Start with the slow functional tests and then the largest files, so all workers are done at the same time.
+    The workers get a file at a time, so SABnzbd is only started once for all tests in it."""
+    tests_per_file = Counter(item.path for item in items)
+    items.sort(key=lambda item: (not item.path.name.startswith("test_functional"), -tests_per_file[item.path]))
 
 
 @pytest.fixture(scope="session")

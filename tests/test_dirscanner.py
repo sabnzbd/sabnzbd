@@ -26,6 +26,7 @@ import pytest
 
 import sabnzbd
 from sabnzbd.constants import AddNzbFileResult
+from tests.testhelper import run_async
 
 # Set the global uid for fake filesystems to a non-root user;
 # by default this depends on the user running pytest.
@@ -54,7 +55,6 @@ def mock_sleep(create_mock_coroutine):
 
 
 class TestDirScanner:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "path, catdir",
         [
@@ -72,7 +72,7 @@ class TestDirScanner:
             ("file.bz2", "tv"),
         ],
     )
-    async def test_adds_valid_nzbs(self, mock_sleep, fs, mocker, path, catdir):
+    def test_adds_valid_nzbs(self, mock_sleep, fs, mocker, path, catdir):
         mocker.patch("sabnzbd.nzbparser.add_nzbfile", return_value=(AddNzbFileResult.ERROR, []))
         mocker.patch("sabnzbd.config.save_config", return_value=True)
 
@@ -80,13 +80,12 @@ class TestDirScanner:
 
         scanner = sabnzbd.dirscanner.DirScanner()
 
-        await scanner.scan_async("")
+        run_async(scanner.scan_async(""))
 
         sabnzbd.nzbparser.add_nzbfile.assert_any_call(
             os.path.join(sabnzbd.cfg.dirscan_dir.get_path(), catdir or "", path), catdir=catdir, keep=False
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "path",
         [
@@ -98,7 +97,7 @@ class TestDirScanner:
             "file.bz2",
         ],
     )
-    async def test_ignores_empty_files(self, mock_sleep, fs, mocker, path):
+    def test_ignores_empty_files(self, mock_sleep, fs, mocker, path):
         mocker.patch("sabnzbd.nzbparser.add_nzbfile", return_value=(AddNzbFileResult.ERROR, []))
         mocker.patch("sabnzbd.config.save_config", return_value=True)
 
@@ -106,11 +105,10 @@ class TestDirScanner:
 
         scanner = sabnzbd.dirscanner.DirScanner()
 
-        await scanner.scan_async("")
+        run_async(scanner.scan_async(""))
 
         sabnzbd.nzbparser.add_nzbfile.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "path",
         [
@@ -118,7 +116,7 @@ class TestDirScanner:
             "filenzb",
         ],
     )
-    async def test_ignores_non_nzbs(self, mock_sleep, fs, mocker, path):
+    def test_ignores_non_nzbs(self, mock_sleep, fs, mocker, path):
         mocker.patch("sabnzbd.nzbparser.add_nzbfile", return_value=(AddNzbFileResult.ERROR, []))
         mocker.patch("sabnzbd.config.save_config", return_value=True)
 
@@ -126,6 +124,6 @@ class TestDirScanner:
 
         scanner = sabnzbd.dirscanner.DirScanner()
 
-        await scanner.scan_async("")
+        run_async(scanner.scan_async(""))
 
         sabnzbd.nzbparser.add_nzbfile.assert_not_called()
