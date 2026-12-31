@@ -24,9 +24,11 @@ import os
 import re
 import shutil
 import sys
+from copy import copy
 from random import choice, choices, randint, sample
 from string import ascii_letters
 
+import guessit
 import pyfakefs
 import pytest
 
@@ -36,6 +38,29 @@ from sabnzbd.constants import GUESSIT_PART_INDICATORS, IGNORED_MOVIE_FOLDERS
 from sabnzbd.filesystem import get_ext, globber
 from sabnzbd.misc import sort_to_opts
 from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo
+
+# Random parts of the season pack filenames, the same in every test so the guesses can be reused.
+# Ensure the format never resembles a season or episode marker.
+PACK_RANDOM = "-".join(os.urandom(2).hex())
+NO_PACK_RANDOM = ["".join(choices(ascii_letters, k=randint(4, 12))) for _ in range(4)]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def cached_guessit():
+    """Most of the time is spent on guessing, while many tests use the same names"""
+    guessit_api = guessit.api.guessit
+    guesses = {}
+
+    def cached_guess(name, options=None):
+        key = (name, str(options))
+        if key not in guesses:
+            guesses[key] = guessit_api(name, options)
+        # The guess is modified afterwards
+        return copy(guesses[key])
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(guessit.api, "guessit", cached_guess)
+        yield
 
 
 class TestSortingFunctions:
@@ -682,7 +707,7 @@ class TestSortingSorter:
     )
     @pytest.mark.parametrize("generate_season_pack", [True, False])
     @pytest.mark.parametrize("pack_files_have_season", [True, False])
-    @pytest.mark.parametrize("number_of_files", [0, 1, 2, 4])
+    @pytest.mark.parametrize("number_of_files", [2, 4])  # Fewer files are never handled as a season pack
     @pytest.mark.parametrize("spacer", [".", "_", " "])
     @pytest.mark.parametrize("extension", [".mkv", ""])
     def test_sorter_rename_season_pack(
@@ -717,8 +742,6 @@ class TestSortingSorter:
         with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
             base_dir = os.path.abspath(os.path.join(os.urandom(4).hex(), os.urandom(2).hex()))
             all_files = []
-            # Ensure the format never resembles a season or episode marker
-            random_string = "-".join(os.urandom(2).hex())
 
             # Create a fake filesystem with a random base directory and test files as specified
             ffs.fs.create_dir(base_dir)
@@ -728,7 +751,7 @@ class TestSortingSorter:
                     test_file = (
                         "Yes-pack"
                         + spacer
-                        + random_string
+                        + PACK_RANDOM
                         + spacer
                         + ("S23" if pack_files_have_season else "")
                         + "E"
@@ -741,8 +764,8 @@ class TestSortingSorter:
                     test_file = (
                         "No-pack"
                         + spacer
-                        + random_string
-                        + "".join(choices(ascii_letters, k=randint(4, 12)))
+                        + PACK_RANDOM
+                        + NO_PACK_RANDOM[i - 1]
                         + spacer
                         + "2160p-SABnzbdTeam"
                         + extension
@@ -766,7 +789,7 @@ class TestSortingSorter:
                 # Check the result
                 try:
                     for f in all_files:
-                        if generate_season_pack and sorter.is_season_pack and should_rename and number_of_files >= 2:
+                        if generate_season_pack and sorter.is_season_pack and should_rename:
                             # Verify season pack files have been renamed
                             assert not os.path.exists(os.path.join(base_dir, f))
                             # Also do a basic filename check
@@ -798,7 +821,7 @@ class TestSortingSorter:
         ],
     )
     @pytest.mark.parametrize("size_limit, file_size", [(512, 1024), (1024, 512)])
-    @pytest.mark.parametrize("extension", [".mkv", ".data", ".mkv", ".vob"])
+    @pytest.mark.parametrize("extension", [".mkv", ".data", ".vob"])
     @pytest.mark.parametrize("number_of_files", [0, 1, 2, 4])
     @pytest.mark.parametrize("generate_sequential_filenames", [True, False])
     def test_sorter_rename(
