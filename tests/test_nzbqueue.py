@@ -98,7 +98,7 @@ def nzbqueue_env(monkeypatch, mocker, tmp_path):
     del sabnzbd.Scheduler
 
 
-def make_dummy_nzo(name: str, priority: int = NORMAL_PRIORITY, files: int = 50, articles: int = 200) -> NzbObject:
+def make_dummy_nzo(name: str, priority: int = NORMAL_PRIORITY, files: int = 2, articles: int = 3) -> NzbObject:
     work_name = f"job-{name}"
 
     article_size = 750_000
