@@ -1,6 +1,12 @@
 name: Build binaries and source distribution
 
-on: [push, pull_request]
+on:
+  # Other branches are only built through their pull request, to prevent double runs
+  push:
+    branches: [develop, master, "*.x"]
+    tags: ["*"]
+  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

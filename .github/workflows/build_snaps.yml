@@ -1,7 +1,10 @@
 name: Build and publish Snap packages
 
 on:
+  # Other branches are only built through their pull request, to prevent double runs
   push:
+    branches: [develop, master, "*.x"]
+    tags: ["*"]
     paths:
       - 'snap/**'
       - 'requirements.txt'

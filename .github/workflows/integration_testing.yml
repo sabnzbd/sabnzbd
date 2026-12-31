@@ -1,6 +1,11 @@
 name: CI Tests
 
-on: [push, pull_request]
+on:
+  # Other branches are only tested through their pull request, to prevent double runs
+  push:
+    branches: [develop, master, "*.x"]
+  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
