@@ -88,7 +88,10 @@ class TestRetryAbortedJob(DownloadFlowBasics):
     def _wait_for_history(nzo_id: str) -> dict:
         def finished_job():
             slots = get_api_result("history", extra_arguments={"nzo_ids": nzo_id})["history"]["slots"]
-            return next((slot for slot in slots if slot["status"] in (Status.COMPLETED, Status.FAILED)), None)
+            for slot in slots:
+                # The storage is only filled in once post-processing has finished
+                if slot["status"] == Status.FAILED or (slot["status"] == Status.COMPLETED and slot["storage"]):
+                    return slot
 
         return wait_for(finished_job, timeout=30, err_msg="Job did not finish")
 
