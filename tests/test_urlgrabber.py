@@ -92,12 +92,13 @@ class TestURLGrabber:
         mocker.patch("sabnzbd.notifier.send_notification")
         self.nzb_queue = mocker.patch("sabnzbd.NzbQueue", create=True)
 
-        # Record how long the URLGrabber would sleep before something is added, without really waiting
+        # Record how long the URLGrabber would sleep before the first job goes to the pool, without really waiting
         self.delay = 0
         real_sleep = time.sleep
+        submit = mocker.spy(urlgrabber.ThreadPoolExecutor, "submit")
 
         def short_sleep(seconds):
-            if isinstance(threading.current_thread(), urlgrabber.URLGrabber) and not self.added:
+            if isinstance(threading.current_thread(), urlgrabber.URLGrabber) and not submit.called:
                 self.delay += seconds
             real_sleep(min(seconds, 0.01))
 
