@@ -132,6 +132,8 @@ class ApiTestFunctions:
                 os.path.join(SAB_BASE_DIR, "cache*"),
                 "-p",
                 "no:playwright",
+                # Do not start another set of pytest-xdist workers for a single file
+                "-n0",
             ],
         )
         assert result is result.OK
