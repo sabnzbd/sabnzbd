@@ -172,45 +172,32 @@ class TestInterfaceFunctions:
             ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "DEAD:BEEF:2023:7::42", False),
         ],
     )
-    @pytest.mark.parametrize("access_type", [1, 2, 3, 4, 5, 6])
-    @pytest.mark.parametrize("inet_exposure", [0, 1, 2, 3, 4, 5])
     @pytest.mark.parametrize("verify_xff_header", [False, True])
     @pytest.mark.config(
         lambda params: {
             "local_ranges": params["local_ranges"],
-            "inet_exposure": params["inet_exposure"],
             "verify_xff_header": params["verify_xff_header"],
         }
     )
-    def test_check_access(
-        self,
-        access_type,
-        inet_exposure,
-        local_ranges,
-        remote_ip,
-        xff_header,
-        verify_xff_header,
-        result_with_xff,
-        monkeypatch,
-    ):
-        def _func():
-            request = proxied_request(remote_ip, xff_header=xff_header)
+    def test_check_access(self, local_ranges, remote_ip, xff_header, verify_xff_header, result_with_xff):
+        request = proxied_request(remote_ip, xff_header=xff_header)
 
-            if not verify_xff_header and xff_header:
-                # Nothing is trusted, so a header leaves us with no client to grant access to
-                result = False
-            elif verify_xff_header:
-                result = result_with_xff
-            else:
-                # Without XFF, only the remote IP and the local ranges setting matter
-                result = is_loopback_addr(remote_ip) or is_local_addr(remote_ip)
+        if not verify_xff_header and xff_header:
+            # Nothing is trusted, so a header leaves us with no client to grant access to
+            result = False
+        elif verify_xff_header:
+            result = result_with_xff
+        else:
+            # Without XFF, only the remote IP and the local ranges setting matter
+            result = is_loopback_addr(remote_ip) or is_local_addr(remote_ip)
 
-            if access_type <= inet_exposure:
-                assert security.check_access(request, access_type) is True
-            else:
-                assert security.check_access(request, access_type) is result
-
-        _func()
+        # Not as parameters, because thousands of separate tests are slow
+        for inet_exposure in range(6):
+            cfg.inet_exposure.set(inet_exposure)
+            for access_type in range(1, 7):
+                assert security.check_access(request, access_type) is (
+                    access_type <= inet_exposure or result
+                ), f"{access_type=} {inet_exposure=}"
 
     @pytest.mark.config({"api_key": "the_real_api_key", "nzb_key": "the_real_nzb_key", "api_warnings": True})
     @pytest.mark.parametrize(
