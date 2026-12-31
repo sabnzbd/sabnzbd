@@ -72,4 +72,4 @@ jobs:
     - name: Install Playwright browser
       run: python -m playwright install chromium --only-shell
     - name: Test SABnzbd
-      run: pytest
+      run: pytest --durations=0 --durations-min=0.1
