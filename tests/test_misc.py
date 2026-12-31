@@ -33,6 +33,7 @@ import urllib.parse
 import wave
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
+from itertools import product
 from random import randint, sample
 from typing import Optional
 from unittest import mock
@@ -1102,51 +1103,45 @@ class TestMisc:
     def test_sort_to_opts_edge_cases(self, sort_type, result):
         assert misc.sort_to_opts(sort_type) == result
 
-    @pytest.mark.parametrize("movie_limit", ["", "42M"])
-    @pytest.mark.parametrize("episode_limit", ["", "13M"])
-    @pytest.mark.parametrize("movie_sort_extra", ["", "disc%1"])
     @pytest.mark.parametrize("tv_enabled", [True, False])
-    @pytest.mark.parametrize("tv_str", ["", "foobar tv"])
     @pytest.mark.parametrize("tv_cats", [sample(["tv", "sports"], randint(0, 2))])
     @pytest.mark.parametrize("date_enabled", [True, False])
-    @pytest.mark.parametrize("date_str", ["", "foobar date"])
     @pytest.mark.parametrize("date_cats", [sample(["date"], randint(0, 1))])
     @pytest.mark.parametrize("movie_enabled", [True, False])
-    @pytest.mark.parametrize("movie_str", ["", "foobar movie"])
     @pytest.mark.parametrize("movie_cats", [[], ["movie"], ["movie", "horror", "docu"]])
     @pytest.mark.config(
         lambda params: {
-            "movie_rename_limit": params["movie_limit"],
-            "episode_rename_limit": params["episode_limit"],
-            "movie_sort_extra": params["movie_sort_extra"],
             "enable_tv_sorting": params["tv_enabled"],
-            "tv_sort_string": params["tv_str"],
             "tv_categories": params["tv_cats"],
             "enable_movie_sorting": params["movie_enabled"],
-            "movie_sort_string": params["movie_str"],
             "movie_categories": params["movie_cats"],
             "enable_date_sorting": params["date_enabled"],
-            "date_sort_string": params["date_str"],
             "date_categories": params["date_cats"],
             "language": "en",  # Avoid translated sorter names in the test
         }
     )
     def test_convert_sorter_settings(
         self,
-        movie_limit,
-        episode_limit,
-        movie_sort_extra,
         tv_enabled,
-        tv_str,
         tv_cats,
         date_enabled,
-        date_str,
         date_cats,
         movie_enabled,
-        movie_str,
         movie_cats,
     ):
-        def _func():
+        # Not as parameters, because thousands of separate tests are slow
+        for movie_limit, episode_limit, movie_sort_extra, tv_str, date_str, movie_str in product(
+            ["", "42M"], ["", "13M"], ["", "disc%1"], ["", "foobar tv"], ["", "foobar date"], ["", "foobar movie"]
+        ):
+            # Only shown if a check fails
+            print(f"{movie_limit=} {episode_limit=} {movie_sort_extra=} {tv_str=} {date_str=} {movie_str=}")
+            cfg.movie_rename_limit.set(movie_limit)
+            cfg.episode_rename_limit.set(episode_limit)
+            cfg.movie_sort_extra.set(movie_sort_extra)
+            cfg.tv_sort_string.set(tv_str)
+            cfg.date_sort_string.set(date_str)
+            cfg.movie_sort_string.set(movie_str)
+
             # Delete any leftover/pre-defined new-style sorters
             if existing_sorters := get_sorters():
                 for config in list(existing_sorters.keys()):
@@ -1202,8 +1197,6 @@ class TestMisc:
 
             # Verify no extra sorters appeared out of nowhere
             assert new_sorter_count == len(new_sorters)
-
-        _func()
 
     @pytest.mark.parametrize(
         "argument, name, password",

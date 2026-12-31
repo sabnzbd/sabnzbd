@@ -25,6 +25,7 @@ import re
 import shutil
 import sys
 from copy import copy
+from itertools import product
 from random import choice, choices, randint, sample
 from string import ascii_letters
 
@@ -294,10 +295,8 @@ class TestSortingFunctions:
         assert sorting.ends_in_file(path + "-foo.bar") is False  # Appending does, obviously
         assert sorting.ends_in_file(os.path.join("/tmp", path + "-foo.bar")) is False
 
-    @pytest.mark.parametrize("extra_file", [None, "Setup.exe", "cd1cd2cd3.cda"])
-    @pytest.mark.parametrize("indicator", ["", "cd", "cd ", " cd", " cd ", "CD", "part", "diskette", "floppy "])
     @pytest.mark.parametrize(
-        "files, result",
+        "filenames, expected",
         [
             ([], None),  # Empty input
             (["foo.bar"], None),  # Single file
@@ -344,24 +343,26 @@ class TestSortingFunctions:
             (["INDICATOR9-bar.foo", "INDICATOR1-bar.bar"], None),
         ],
     )
-    def test_check_for_multiple(self, extra_file, indicator, files, result):
-        # Replace indicators in both function input and expected result
-        if files:
-            files = [f.replace("INDICATOR", indicator) for f in files]
-        if result:
-            result = {k: v.replace("INDICATOR", indicator) for k, v in result.items()}
-        # Insert noise
-        if extra_file:
-            if len(files) > 0:
-                # Never insert at the start as that can have decisive influence on the test result
-                files.insert(randint(1, len(files)), extra_file)
-            else:
-                files.append(extra_file)
-        # Only expect a result for known indicators
-        if indicator.strip().lower() not in GUESSIT_PART_INDICATORS:
+    def test_check_for_multiple(self, filenames, expected):
+        for extra_file, indicator in product(
+            [None, "Setup.exe", "cd1cd2cd3.cda"],
+            ["", "cd", "cd ", " cd", " cd ", "CD", "part", "diskette", "floppy "],
+        ):
+            # Replace indicators in both function input and expected result
+            files = [f.replace("INDICATOR", indicator) for f in filenames]
             result = None
+            # Only expect a result for known indicators
+            if expected and indicator.strip().lower() in GUESSIT_PART_INDICATORS:
+                result = {k: v.replace("INDICATOR", indicator) for k, v in expected.items()}
+            # Insert noise
+            if extra_file:
+                if len(files) > 0:
+                    # Never insert at the start as that can have decisive influence on the test result
+                    files.insert(randint(1, len(files)), extra_file)
+                else:
+                    files.append(extra_file)
 
-        assert sorting.check_for_multiple(files) == result
+            assert sorting.check_for_multiple(files) == result, files
 
     @pytest.mark.parametrize(
         "sort_string, job_name, multipart_label, result",
