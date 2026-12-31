@@ -173,6 +173,17 @@ class TestNzbFile:
         assert nzf.__getstate__()["write_failed"] is True
 
     @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
+    def test_a_file_with_only_its_first_article_loaded_is_not_complete(self):
+        """A job can be aborted before the other articles of a file are loaded"""
+        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10)], 20, NzbObject("test"))
+        nzf.decodetable[0].on_disk = True
+        assert not nzf.import_finished
+        assert nzf.on_disk() == [False]
+        # Found complete by a Retry, which does not load the articles
+        nzf.assembled = True
+        assert nzf.on_disk() is None
+
+    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     def test_a_packed_file_is_retried_in_full(self):
         """Without offsets the missing articles left no gap that can be filled"""
         nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10)], 20, NzbObject("test"))

@@ -470,7 +470,8 @@ def process_job(nzo: NzbObject) -> bool:
             if re_add:
                 # Try to get more par files
                 return False
-        elif all_ok:
+        else:
+            # Also when the download was aborted
             save_on_disk_articles(nzo)
 
         # If we don't need extra par2, we can disconnect

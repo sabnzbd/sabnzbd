@@ -139,6 +139,29 @@ class TestNZO:
 
         assert nzf.filename == os.path.join("sub", "testfile.rar"), "sub-directory was not matched, re-downloading"
         assert nzf.filepath == existing_path
+        # Otherwise repair can prefer a partly downloaded par2 file over a complete one
+        assert nzf.completed
+
+    def test_on_disk_includes_files_still_downloading(self):
+        """An aborted job has incomplete files that a Retry should not take for complete ones"""
+        nzo = NzbObject("test_on_disk")
+        names = ["finished.bin", "complete.bin", "downloading.bin", "set.vol0+1.par2"]
+        finished, complete, downloading, postponed = nzfs = [
+            NzbFile(nzo.avg_date, name, [(name, 10), (name + "2", 10)], 20, nzo) for name in names
+        ]
+        for nzf in nzfs:
+            nzf.finish_import()
+            nzf.decodetable[0].on_disk = True
+        complete.decodetable[1].on_disk = True
+        nzo.finished_files = [finished, complete]
+        nzo.files = [downloading]
+        # A volume is postponed when its first article arrived before the par2 file that describes the set
+        nzo.extrapars = {"set": [postponed]}
+        assert nzo.on_disk() == {
+            "finished.bin": [True, False],
+            "downloading.bin": [True, False],
+            "set.vol0+1.par2": [True, False],
+        }
 
     @pytest.mark.parametrize(
         "hostile_name",

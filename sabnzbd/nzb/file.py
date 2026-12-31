@@ -188,8 +188,8 @@ class NzbFile(TryList):
     @synchronized()
     def on_disk(self) -> Optional[list[bool]]:
         """List of each articles on_disk state, if any are not on_disk"""
-        if self.write_failed:
-            # Unknown which articles are lost, so a retry fetches the whole file
+        if self.write_failed or not (self.import_finished or self.assembled):
+            # Unknown which articles are lost or not loaded yet, so a retry fetches the whole file
             return [False] * len(self.decodetable)
         if self.import_finished and any(not article.on_disk for article in self.decodetable):
             # Without offsets the missing articles left no gaps to fill
