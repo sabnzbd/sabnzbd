@@ -519,6 +519,9 @@ class TestYencPartCheck:
             # Neither, but about its size in the NZB, also when that counts the headers
             (7, OTHER_SIZE, 5000, 5160, None, False),
             (7, OTHER_SIZE, 2000, 2800, None, False),
+            # Neither, and larger than in the NZB
+            (7, OTHER_SIZE, 5000, 4999, None, True),
+            (7, OTHER_SIZE, 5000, 5000, None, False),
         ],
     )
     def test_undecided(self, part, file_size, size, article_bytes, part_check, refused):

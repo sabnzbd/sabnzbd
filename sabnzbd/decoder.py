@@ -236,9 +236,9 @@ def decode_yenc(article: Article, response: sabctools.NNTPResponse) -> Optional[
                             article.article,
                             article.partnum,
                         )
-        # Much smaller than in the NZB, which can count the article's headers too
-        undersized = response.part_size < 0.9 * article.bytes - 1000
-        refused = nzf.part_check is None and undersized and response.part != article.partnum
+        # Much smaller than in the NZB, which can count the article's headers too, or larger
+        wrong_size = not 0.9 * article.bytes - 1000 <= response.part_size <= article.bytes
+        refused = nzf.part_check is None and wrong_size and response.part != article.partnum
         if refused or article.is_of_another_post(response):
             logging.info(
                 "Article %s is yEnc part %d of %d bytes, not NZB segment %d",
