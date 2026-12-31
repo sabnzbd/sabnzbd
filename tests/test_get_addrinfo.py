@@ -53,7 +53,7 @@ class TestConcurrentAddressTesting:
 
     def test_google_http_want_ipv6(self):
         # TODO: timeout needed for IPv4-only CI environment?
-        if addrinfo := get_fastest_addrinfo("www.google.com", port=80, timeout=2, family=socket.AF_INET6):
+        if addrinfo := get_fastest_addrinfo("www.google.com", port=80, timeout=1, family=socket.AF_INET6):
             assert not is_ipv4_addr(addrinfo.ipaddress) and is_ipv6_addr(addrinfo.ipaddress)
             assert "google" in addrinfo.canonname
 
@@ -61,7 +61,7 @@ class TestConcurrentAddressTesting:
         assert get_fastest_addrinfo("not.resolvable.invalid", port=80) is None
 
     def test_ipv6_only(self):
-        if addrinfo := get_fastest_addrinfo("ipv6.google.com", port=443, timeout=2):
+        if addrinfo := get_fastest_addrinfo("ipv6.google.com", port=443, timeout=1):
             assert is_ipv6_addr(addrinfo.ipaddress)
             assert "google" in addrinfo.canonname
 

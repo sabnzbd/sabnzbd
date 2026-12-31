@@ -38,6 +38,7 @@ import sabnzbd
 import sabnzbd.sessionstore as sessionstore
 from sabnzbd.constants import DB_HISTORY_NAME, DEF_ADMIN_DIR, DEF_INI_FILE
 from sabnzbd.filesystem import load_data, save_data
+from sabnzbd.misc import port_is_free
 from tests.testhelper import (
     FakeHistoryDB,
     SAB_BASE_DIR,
@@ -108,13 +109,6 @@ def httpserver_listen_address():
     return "127.0.0.1", 0
 
 
-def _port_is_open(host, port):
-    """Return True if something is accepting connections on host:port"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.25)
-        return sock.connect_ex((host, port)) == 0
-
-
 @pytest.fixture(scope="module")
 def clean_cache_dir(request):
     # Remove cache if already there. PermissionError is retried (not swallowed):
@@ -172,7 +166,7 @@ def run_sabnzbd(clean_cache_dir, request):
         # config over the shared cache dir. That is what intermittently wipes the
         # freshly-copied module ini (e.g. dropping the converted [sorters] section).
         # Block until the port is actually free so the next module starts clean.
-        if not wait_for(lambda: not _port_is_open(SAB_HOST, SAB_PORT), timeout=15):
+        if not wait_for(lambda: port_is_free(SAB_HOST, SAB_PORT), timeout=15):
             sabnzbd_process.kill()
             warn("Port %s:%s still in use after SABnzbd shutdown" % (SAB_HOST, SAB_PORT))
 

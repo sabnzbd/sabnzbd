@@ -310,7 +310,8 @@ def fake_fs(request):
 def get_url_result(url="", host=SAB_HOST, port=SAB_PORT):
     """Do basic request to web page"""
     arguments = {"apikey": SAB_APIKEY}
-    return requests.get("http://%s:%s/%s/" % (host, port, url), params=arguments).text
+    # Without a timeout, Windows takes 2 seconds to report that nothing listens yet
+    return requests.get("http://%s:%s/%s/" % (host, port, url), params=arguments, timeout=(0.1, None)).text
 
 
 def get_page_session(host=SAB_HOST, port=SAB_PORT) -> tuple[requests.Session, str]:

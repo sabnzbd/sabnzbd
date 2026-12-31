@@ -53,7 +53,8 @@ class FakeNNTPServer:
         self.server_socket.bind((self.host, self.port))
         self.port = self.server_socket.getsockname()[1]  # Get assigned port
         self.server_socket.listen(5)
-        self.server_socket.settimeout(0.5)
+        # Closing the socket does not interrupt accept() on Linux and macOS
+        self.server_socket.settimeout(0.05)
         self._thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._thread.start()
 

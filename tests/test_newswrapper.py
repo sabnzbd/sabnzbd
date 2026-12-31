@@ -22,18 +22,13 @@ tests.test_newswrapper - Tests of various functions in newswrapper
 import errno
 import ipaddress
 import logging
-import os
-import os.path
 import select
 import socket
 import ssl
 import sys
-import tempfile
 import threading
-import time
 import warnings
 from enum import Enum
-from functools import cached_property
 from io import BytesIO
 from typing import Optional
 from unittest import mock
@@ -260,14 +255,9 @@ class IPProtocolVersion(Enum):
     IPV6 = 6
 
 
-def socket_test_server(ssl_context: ssl.SSLContext):
-    """Support function that starts a mini-server"""
-    # Allow reuse of the address, because our CI is too fast for the socket closing
-    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+def socket_test_server(server_socket: socket.socket, ssl_context: ssl.SSLContext):
+    """Support function that runs a mini-server on a listening socket"""
     try:
-        server_socket.bind((TEST_HOST, TEST_PORT))
-        server_socket.listen(1)
         server_socket.settimeout(1.0)
         conn, _ = server_socket.accept()
         with ssl_context.wrap_socket(sock=conn, server_side=True) as wrapped_socket:
@@ -317,16 +307,17 @@ def get_local_ip(protocol_version: IPProtocolVersion) -> Optional[str]:
     return local_ip
 
 
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory) -> tuple[str, str]:
+    """We need at least some certificates for the server to work"""
+    cert_dir = tmp_path_factory.mktemp("certificate")
+    cert_file, key_file = str(cert_dir / "test.cert"), str(cert_dir / "test.key")
+    assert misc.create_https_certificates(cert_file, key_file)
+    return cert_file, key_file
+
+
 @flaky
 class TestNewsWrapper:
-    @cached_property
-    def cert_file(self):
-        return os.path.join(tempfile.mkdtemp(), "test.cert")
-
-    @cached_property
-    def key_file(self):
-        return os.path.join(tempfile.mkdtemp(), "test.key")
-
     @pytest.mark.parametrize(
         "server_tls, expected_client_tls, client_cipher, can_connect",
         [
@@ -367,18 +358,15 @@ class TestNewsWrapper:
     )
     def test_newswrapper(
         self,
+        certificate: tuple[str, str],
         server_tls: Optional[ssl.TLSVersion],
         expected_client_tls: Optional[str],
         client_cipher: Optional[str],
         can_connect: bool,
     ):
-        # We need at least some certificates for the server to work
-        if not os.path.exists(self.cert_file) or not os.path.exists(self.key_file):
-            misc.create_https_certificates(self.cert_file, self.key_file)
-
         # Create the server context
         server_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        server_context.load_cert_chain(self.cert_file, self.key_file)
+        server_context.load_cert_chain(*certificate)
         server_context.set_ciphers("HIGH")
 
         # Set the options
@@ -388,7 +376,10 @@ class TestNewsWrapper:
                 warnings.simplefilter("ignore")
                 server_context.maximum_version = server_tls
 
-        server_thread = threading.Thread(target=socket_test_server, args=(server_context,), daemon=True)
+        # Already listen here, so the client can always connect
+        server_socket = socket.create_server((TEST_HOST, 0))
+        server_port = server_socket.getsockname()[1]
+        server_thread = threading.Thread(target=socket_test_server, args=(server_socket, server_context), daemon=True)
         server_thread.start()
 
         # Create the NNTP, mocking the required values
@@ -398,8 +389,8 @@ class TestNewsWrapper:
         nw.thrdnum = 1
         nw.server = mock.Mock()
         nw.server.host = TEST_HOST
-        nw.server.port = TEST_PORT
-        nw.server.info = AddrInfo(*socket.getaddrinfo(TEST_HOST, TEST_PORT, 0, socket.SOCK_STREAM)[0])
+        nw.server.port = server_port
+        nw.server.info = AddrInfo(*socket.getaddrinfo(TEST_HOST, server_port, 0, socket.SOCK_STREAM)[0])
         nw.server.timeout = 10
         nw.server.ssl = True
         nw.server.ssl_context = None
@@ -425,7 +416,6 @@ class TestNewsWrapper:
         server_thread.join(timeout=1.5)
         if server_thread.is_alive():
             raise RuntimeError("Test server was not stopped")
-        time.sleep(1.0)
 
     @pytest.mark.parametrize(
         "test_host, local_ip, ip_protocol",
