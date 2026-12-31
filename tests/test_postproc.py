@@ -1033,6 +1033,18 @@ class TestProcessJobMissingArticles:
         assert nzo.status == Status.FAILED
         assert load_data(ONDISK_FILE, str(tmp_path)) == (ONDISK_VERSION, {"file.bin": [True, False]})
 
+    @pytest.mark.parametrize("repair", [True, False])
+    def test_an_aborted_download_saves_the_articles_on_disk_for_a_retry(self, tmp_path, repair):
+        nzo = self._make_nzo(bytes_missing=1000, extrapars={})
+        nzo.repair = repair
+        nzo.fail_msg = "Aborted, cannot be completed"
+        nzo.admin_path = str(tmp_path)
+        nzo.on_disk.return_value = {"file.bin": [True, False]}
+        mocks = self._process_job(nzo)
+        mocks["parring"].assert_not_called()
+        assert nzo.status == Status.FAILED
+        assert load_data(ONDISK_FILE, str(tmp_path)) == (ONDISK_VERSION, {"file.bin": [True, False]})
+
     def test_missing_articles_without_par2_with_rars_is_left_to_unpack(self):
         nzo = self._make_nzo(bytes_missing=1000, extrapars={}, unpack=True)
         mocks = self._process_job(nzo, rars=["test_job.rar"])

@@ -1025,6 +1025,8 @@ class NzbObject(TryList):
                             article.on_disk = True
                         # Mark as assembled so when it is imported the articles are marked on_disk
                         nzf.assembled = True
+                        # Nothing left to download, so it counts as completed
+                        nzf.articles.clear()
                         self.remove_nzf(nzf)
                         nzfs.remove(nzf)
 
@@ -1986,7 +1988,9 @@ class NzbObject(TryList):
     @synchronized()
     def on_disk(self) -> dict[str, list[bool]]:
         """Mapping of filename to list of on_disk articles per file"""
-        return {nzf.filename: bm for nzf in self.finished_files if (bm := nzf.on_disk()) is not None}
+        # An aborted job can have parts of files still downloading, and of postponed par2 files
+        nzfs = itertools.chain(self.finished_files, self.files, *self.extrapars.values())
+        return {nzf.filename: bm for nzf in nzfs if (bm := nzf.on_disk()) is not None}
 
     def __getstate__(self):
         """Save to pickle file, selecting attributes"""
