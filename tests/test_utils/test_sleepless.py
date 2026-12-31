@@ -51,7 +51,7 @@ class TestSleepless:
         for _ in range(2):
             # Keep it awake
             sleepless.keep_awake(self.sleep_msg)
-            time.sleep(2)
+            time.sleep(0.2)
 
             # Check if it's still in the assertions list
             assert self.check_msg_in_assertions()
@@ -75,7 +75,7 @@ class TestSleepless:
         assert sleepless.assertion_id is None
 
         sleepless.keep_awake(self.sleep_msg)
-        time.sleep(2)
+        time.sleep(0.2)
         sleepless.keep_awake(self.sleep_msg)
         assert self.check_msg_in_assertions()
 

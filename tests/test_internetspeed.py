@@ -26,7 +26,8 @@ from sabnzbd.internetspeed import internetspeed
 
 @pytest.mark.usefixtures("clean_cache_dir")
 class TestInternetSpeed:
-    def test_internet_speed(self):
+    def test_internet_speed(self, monkeypatch):
+        monkeypatch.setattr("sabnzbd.internetspeed.TIME_LIMIT", 1)
         curr_speed_mbps = internetspeed()
 
         assert isinstance(curr_speed_mbps, float)
