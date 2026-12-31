@@ -98,15 +98,15 @@ class TestUrlBuilder:
 
 class TestParsing:
 
-    def test_parse_results_fields(self, httpserver: HTTPServer):
-        indexer = _make_indexer("a", httpserver)
+    def test_parse_results_fields(self):
+        indexer = nzbsearch.Indexer("a", "https://api.example.com", "/api", "KEY")
         indexer.fetch = lambda **_: nzbsearch.parse_xml_response(_data("nzbsearch_results_a.xml"))
         results, total = indexer.search("Ubuntu")
         assert total == 2
         first = results[0]
         assert first.title == "Ubuntu.22.04.Desktop.amd64-ISO"
         assert first.url.endswith("aaa1.nzb&apikey=AKEY")
-        assert first.baselink == "localhost"
+        assert first.baselink == "example.com"
         assert first.size_str
         assert isinstance(first.age, datetime)
         assert results[1].password is True

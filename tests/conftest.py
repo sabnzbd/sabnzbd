@@ -85,6 +85,21 @@ def warm_up_guessit():
     guessit.api.guessit("Warm.Up.S01E01.1080p.mkv")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def skip_hostname_lookup():
+    """Every HTTPServer looks up its hostname when it starts, which can take 35 seconds on macOS.
+    See https://github.com/actions/runner-images/issues/14409"""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(socket, "getfqdn", lambda name="": name or socket.gethostname())
+        yield
+
+
+@pytest.fixture(scope="session")
+def httpserver_listen_address():
+    """Avoid localhost, it tries IPv6 first and that takes 2 seconds per connection on Windows"""
+    return "127.0.0.1", 0
+
+
 def _port_is_open(host, port):
     """Return True if something is accepting connections on host:port"""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
