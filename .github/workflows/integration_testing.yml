@@ -63,9 +63,6 @@ jobs:
         python-version: ${{ matrix.python-version }}
         cache: pip
         cache-dependency-path: "**/requirements.txt"
-    - name: Install system dependencies
-      if: runner.os == 'Linux'
-      run: sudo apt-get install 7zip
     - name: Install Python dependencies
       run: |
         python --version
