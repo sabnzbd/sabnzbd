@@ -147,6 +147,18 @@ class TestValidators:
         assert cfg.validate_safedir("", "", "def") == (None, "def")
         assert cfg.validate_safedir("", "C:\\", "") == (None, "C:\\")
 
+        # Jobs in the queue or post-processing would lose their files
+        for queue_empty, postproc_empty, allowed in ((True, True, True), (False, True, False), (True, False, False)):
+            with (
+                mock.patch.object(sabnzbd, "__INITIALIZED__", True),
+                mock.patch.object(sabnzbd, "NzbQueue", create=True) as queue,
+                mock.patch.object(sabnzbd, "PostProcessor", create=True) as postproc,
+            ):
+                queue.is_empty.return_value = queue_empty
+                postproc.empty.return_value = postproc_empty
+                value = cfg.validate_safedir("", "new", "")[1]
+            assert value == ("new" if allowed else None), f"{queue_empty=} {postproc_empty=}"
+
     @pytest.fixture
     def prog_dir(self, tmp_path, monkeypatch):
         prog_dir = str(tmp_path)
@@ -162,6 +174,15 @@ class TestValidators:
         )
         assert cfg.validate_download_vs_complete_dir(prog_dir, "interfaces", DEF_DOWNLOAD_DIR)[1] is None
         assert cfg.validate_download_vs_complete_dir(prog_dir, prog_dir, DEF_DOWNLOAD_DIR)[1] is None
+
+    def test_validate_download_vs_complete_dir_overlap(self, prog_dir):
+        for value, default in (
+            (DEF_COMPLETE_DIR, DEF_DOWNLOAD_DIR),
+            (DEF_DOWNLOAD_DIR, DEF_COMPLETE_DIR),
+            (os.path.join(DEF_DOWNLOAD_DIR, "done"), DEF_COMPLETE_DIR),
+        ):
+            error, _ = cfg.validate_download_vs_complete_dir(prog_dir, value, default)
+            assert error and "cannot be the same" in error, value
 
     def test_validate_category_dir(self, prog_dir):
         assert cfg.validate_category_dir("", "", "") == (None, "")

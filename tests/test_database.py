@@ -16,17 +16,21 @@
 # Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 """
-tests.test_database - Testing the HistoryDB connection pool
+tests.test_database - Testing the history database and its connection pool
 """
 
 import sqlite3
 import threading
+import time
 from unittest import mock
 
 import pytest
 
 import sabnzbd
+import sabnzbd.cfg
 import sabnzbd.database as db
+from sabnzbd.constants import Status
+from tests.testhelper import FakeHistoryDB
 
 
 @pytest.fixture
@@ -40,44 +44,50 @@ def pool(tmp_path, monkeypatch):
 
 
 class TestHistoryDBPool:
-    def test_lifo_reuse(self, pool):
-        with pool.connection() as first:
-            assert first.execute("SELECT COUNT(*) FROM history")
-        with pool.connection() as second:
-            # The returned connection is reused, not a new one
-            assert second is first
-        assert pool._created == 1
-
-    def test_exclusive_checkout_and_bounded(self, pool):
-        with pool.connection() as first, pool.connection() as second:
-            assert first is not second
-            assert pool._created == 2
-            # Third concurrent checkout exceeds max_connections: served by a
-            # temporary overflow connection instead of blocking forever
-            with pool.connection() as third:
-                assert third is not first
-                assert third is not second
-                assert pool._created == 2
-            # Overflow connection was closed on check-in, not pooled
-            assert pool._idle.qsize() == 0
-
-    def test_returned_connections_reused_when_full(self, pool):
+    def test_last_returned_connection_is_reused(self, pool):
         with pool.connection() as first:
             with pool.connection() as second:
-                pass
+                assert first is not second
         with pool.connection() as reused:
-            assert reused in (first, second)
+            assert reused is first
+            assert reused.execute("SELECT COUNT(*) FROM history")
         assert pool._created == 2
 
+    def test_temporary_connection_when_exhausted(self, pool):
+        with pool.connection() as first, pool.connection() as second:
+            # Instead of waiting forever
+            with pool.connection() as third:
+                assert third not in (first, second)
+            assert self._is_closed(third)
+        assert pool._created == 2
+
+    @staticmethod
+    def _is_closed(history_db: db.HistoryDB) -> bool:
+        try:
+            history_db.connection.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            return True
+        return False
+
     def test_invalidate_discards_pooled_connections(self, pool):
+        with pool.connection() as in_use:
+            with pool.connection() as idle:
+                pass
+            pool.invalidate()
+            assert self._is_closed(idle)
+            assert not self._is_closed(in_use)
+        assert self._is_closed(in_use)
+        with pool.connection() as history_db:
+            assert history_db.execute("SELECT COUNT(*) FROM history")
+        assert pool._created == 1
+
+    def test_other_database_path(self, pool, tmp_path, monkeypatch):
         with pool.connection() as first:
             pass
-        pool.invalidate()
+        monkeypatch.setattr(db.HistoryDB, "db_path", str(tmp_path / "other.db"))
         with pool.connection() as second:
             assert second is not first
-            # Still works after replacement
-            assert second.execute("SELECT COUNT(*) FROM history")
-        assert pool._created == 1
+        assert self._is_closed(first)
 
     def test_invalidate_spares_reconnected_instance(self, pool):
         with pool.connection() as first:
@@ -86,16 +96,17 @@ class TestHistoryDBPool:
         with pool.connection() as second:
             assert second is first
 
-    def test_close_discards_and_serves_overflow(self, pool):
-        with pool.connection() as first:
-            pass
-        pool.close()
-        assert pool._idle.qsize() == 0
+    def test_close(self, pool):
+        with pool.connection() as in_use:
+            with pool.connection() as idle:
+                pass
+            pool.close()
+            assert self._is_closed(idle)
+        assert self._is_closed(in_use)
         # Late checkout after shutdown still works, via a temporary connection
         with pool.connection() as late:
-            assert late is not first
             assert late.execute("SELECT COUNT(*) FROM history")
-        assert pool._idle.qsize() == 0
+        assert self._is_closed(late)
 
     def test_connection_usable_across_threads(self, pool):
         """Pooled connections move between (e.g. AnyIO worker) threads"""
@@ -168,7 +179,34 @@ class TestHistoryDBSnapshot:
         assert db.history_db_snapshot() is None
 
 
-class TestHistoryDBAdd:
+class TestHistoryDB:
+    def test_auto_history_purge(self, tmp_path):
+        """Only completed jobs are purged, and the newest ones are kept"""
+        now = time.time()
+        with FakeHistoryDB(str(tmp_path / "history1.db")) as history_db:
+            for option, kept, archived in (
+                ("all", ["failed", "new", "old"], []),
+                ("number-archive", ["failed", "new"], ["old"]),
+                ("number-delete", ["failed", "new"], []),
+                ("days-archive", ["failed", "new"], ["old"]),
+                ("days-delete", ["failed", "new"], []),
+                ("all-archive", ["failed"], ["new", "old"]),
+                ("all-delete", ["failed"], []),
+            ):
+                history_db.execute("DELETE FROM history")
+                history_db.add_fake_history_job("new", completed=now - 3600)
+                history_db.add_fake_history_job("old", completed=now - 5 * 86400)
+                history_db.add_fake_history_job("failed", completed=now - 9 * 86400, status=Status.FAILED)
+                # Keeps 1 job or 1 day, depending on the option
+                sabnzbd.cfg.history_retention_number.set(1)
+                sabnzbd.cfg.history_retention_option.set(option)
+
+                history_db.auto_history_purge()
+
+                for archive, expected in ((False, kept), (True, archived)):
+                    jobs, _total_items = history_db.fetch_history(archive=archive)
+                    assert sorted(job["name"] for job in jobs) == expected, f"{option=} {archive=}"
+
     def test_failure_not_logged_as_added(self, pool, monkeypatch, caplog):
         monkeypatch.setattr(db, "build_history_info", mock.Mock(return_value=()))
         with pool.connection() as history_db:

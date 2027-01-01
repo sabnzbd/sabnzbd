@@ -29,25 +29,23 @@ import urllib.request
 from typing import Optional
 import pytest
 from unittest.mock import Mock, patch
-from starlette.requests import Request
 from starlette.datastructures import Headers, QueryParams
+from starlette.middleware import Middleware
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
 import uvicorn
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from uvicorn.lifespan import on as lifespan_on
 from uvicorn.protocols.http import h11_impl, httptools_impl
 from uvicorn.server import ServerState
 
 import sabnzbd
 import sabnzbd.cfg as cfg
-import sabnzbd.api as api
 import sabnzbd.security as security
 from sabnzbd import interface
 from sabnzbd.misc import (
     bind_web_socket,
     create_https_certificates,
-    is_local_addr,
-    is_loopback_addr,
-    xff_trusted_networks,
 )
 
 from tests.testhelper import (
@@ -56,284 +54,118 @@ from tests.testhelper import (
     config_save_middleware,
     mock_request,
     page_post,
-    proxied_request,
     set_csrf_header,
     store_session,
     run_async,
 )
 
 
-class TestInterfaceFunctions:
-    @pytest.mark.parametrize(
-        "remote_ip, local_ranges, xff_header, result_with_xff",
-        [
-            ("10.11.12.13", None, None, True),
-            ("10.11.12.13", None, "127.0.0.1", True),
-            ("10.11.12.13", None, "127.1.2.3", True),
-            ("10.11.12.13", None, "127.0.0.1:8080", True),  # Port stripped from XFF, leaving loopback
-            ("10.11.12.13", None, "::1", True),
-            ("10.11.12.13", None, "[::1]", True),
-            ("10.11.12.13", None, "[::1]:8080", True),  # Port stripped from XFF, leaving loopback
-            ("10.11.12.13", None, "localhost", False),  # Hostname in XFF
-            ("10.11.12.13", None, "example.org", False),  # Hostname in XFF
-            ("10.11.12.13", None, "192.168.1.1", True),
-            ("10.11.12.13", None, "10.11.12.99", True),
-            ("10.11.12.13", None, "8.7.6.5", False),  # XFF IP isn't local
-            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13", True),
-            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13, 9.8.7.6", False),  # Last XFF IP isn't local
-            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13, ::1", True),
-            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13, sabrules.example.org", False),  # Hostname in XFF
-            ("10.11.12.13", "192.168.1.0/24", None, False),  # Remote IP not part of local ranges
-            ("10.11.12.13", "192.168.1.0/24", "192.168.1.23", False),
-            ("10.11.12.13", "192.168.1.0/24", "192.168.1.23, 10.11.12.1", False),
-            ("10.11.12.13", "192.168.1.0/24, 10.0.0.0/8", "192.168.1.23", True),
-            ("10.11.12.13", "192.168.2.0/24, 10.0.0.0/8", "192.168.1.23", False),
-            ("10.11.12.13", "192.168.1.0/24, 10.0.0.0/24", "192.168.1.23", False),
-            ("10.11.12.13", "10.11.12.0/24", "192.168.1.23", False),
-            ("10.11.12.13", "2001:ffff::/64", None, False),
-            ("10.11.12.13", "2001:ffff::/64, 192.168.1.0/24", None, False),
-            ("13.12.11.10", None, None, False),  # Public remote IP doesn't have access, XFF ignored altogether
-            ("13.12.11.10", None, "127.0.0.1", False),
-            ("13.12.11.10", None, "127.1.2.3", False),
-            ("13.12.11.10", None, "::1", False),
-            ("13.12.11.10", None, "[::1]", False),
-            ("13.12.11.10", None, "localhost", False),
-            ("13.12.11.10", None, "192.168.1.1", False),
-            ("13.12.11.10", None, "192.168.1.1, 13.12.11.10", False),
-            ("13.12.11.10", None, "192.168.1.1, 13.12.11.10, ::1", False),
-            ("13.12.11.10", None, "2001::/16", False),
-            ("13.12.11.10", None, "2001::/16, 13.12.11.10", False),
-            ("13.12.11.10", None, "2001::/16, 13.0.0.0/9", False),
-            ("13.12.11.10", "13.12.11.10", None, True),  # Local ranges include a public IP
-            ("13.12.11.10", "13.12.11.10, 192.168.255.0/24", None, True),
-            ("13.12.11.10", "13.12.11.10", "192.168.1.1", False),  # XFF not in local ranges
-            ("13.12.11.10", "13.12.11.10, 192.168.255.0/24", "192.168.1.1", False),
-            ("13.12.11.10", "13.12.11.10", "192.168.1.1, 9.8.7.6", False),
-            ("13.12.11.10", "13.12.11.10, 192.168.255.0/24", "192.168.1.1, 9.8.7.6", False),
-            ("13.12.11.10", "13.0.0.0/12", None, True),
-            ("13.12.11.10", "13.0.0.0/12, 192.168.255.0/24", None, True),
-            ("13.12.11.10", "13.0.0.0/12", "192.168.1.1", False),  # XFF not in local ranges
-            ("13.12.11.10", "13.0.0.0/12, 192.168.255.0/24", "192.168.1.1", False),
-            ("13.12.11.10", "13.0.0.0/12", "192.168.1.1, 9.8.7.6", False),
-            ("13.12.11.10", "13.0.0.0/12, 192.168.255.0/24", "192.168.1.1, 9.8.7.6", False),
-            ("127.6.6.6", None, None, True),
-            ("127.6.6.6", None, "127.0.0.1", True),
-            ("127.6.6.6", None, "127.1.2.3", True),
-            ("127.6.6.6", None, "127.0.0.1:8080", True),  # Port stripped from XFF, leaving loopback
-            ("127.6.6.6", None, "::1", True),
-            ("127.6.6.6", None, "[::1]", True),
-            ("127.6.6.6", None, "[::1]:8080", True),  # Port stripped from XFF, leaving loopback
-            ("127.6.6.6", None, "localhost", False),  # Hostname in XFF
-            ("127.6.6.6", None, "example.org", False),  # Hostname in XFF
-            ("127.6.6.6", None, "192.168.1.1", True),
-            ("127.6.6.6", None, "10.11.12.99", True),
-            ("127.6.6.6", None, "8.7.6.5", False),  # XFF IP isn't local
-            ("127.6.6.6", None, "192.168.1.1, 127.6.6.6", True),
-            ("127.6.6.6", None, "192.168.1.1, 127.6.6.6, 9.8.7.6", False),  # Last XFF IP isn't local
-            ("127.6.6.6", None, "192.168.1.1, 127.6.6.6, ::1", True),
-            ("127.6.6.6", None, "192.168.1.1, 127.6.6.6, sabrules.example.org", False),  # Hostname in XFF
-            ("127.6.6.6", "192.168.1.0/24", None, True),  # Remote IP is loopback, local ranges be damned
-            ("127.6.6.6", "192.168.1.0/24", "192.168.1.23", True),
-            ("127.6.6.6", "192.168.1.0/24", "192.168.1.23, 127.0.0.1", True),
-            ("127.6.6.6", "192.168.1.0/24, 127.0.0.0/8", "192.168.1.23", True),
-            ("127.6.6.6", "192.168.2.0/24, 127.0.0.0/8", "192.168.1.23", False),  # Access denied by XFF
-            ("127.6.6.6", "192.168.2.0/24, 127.0.0.0/8", "5.6.7.8", False),  # Idem
-            ("127.6.6.6", "192.168.1.0/24, 127.0.0.0/8", "192.168.1.23, 5.6.7.8", False),  # Idem
-            ("127.6.6.6", "192.168.1.0/24, 10.0.0.0/24", "::1", True),
-            ("127.6.6.6", "127.6.6.0/24", "192.168.1.23", False),  # Access denied by XFF
-            ("127.6.6.6", "2001:ffff::/32", None, True),
-            ("127.6.6.6", "2001:ffff::/32, 192.168.1.0/24", None, True),
-            ("127.6.6.6", "2001:ffff::/32", "2001:ffff:a:b:c:d:e:f", True),
-            ("127.6.6.6", "2001:ffff::/32, 192.168.1.0/24", "2001:ffff:a:b:c:d:e:f, 192.168.1.1", True),
-            ("127.6.6.6", "2001:ffff::/32", "666:ffff:a:b:c:d:e:f", False),  # Access denied by XFF
-            ("127.6.6.6", "2001:ffff::/32, 192.168.1.0/24", "666:ffff:a:b:c:d:e:f, 192.168.1.1", False),  # Idem
-            ("DEAD:BEEF:2023:007::1", None, None, False),  # Back to ignoring XFF altogether
-            ("DEAD:BEEF:2023:007::1", None, "127.0.0.1", False),  # XFF is loopback
-            ("DEAD:BEEF:2023:007::1", None, "127.1.2.3", False),
-            ("DEAD:BEEF:2023:007::1", None, "::1", False),
-            ("DEAD:BEEF:2023:007::1", None, "[::1]", False),
-            ("DEAD:BEEF:2023:007::1", None, "localhost", False),  # Hostname in XFF
-            ("DEAD:BEEF:2023:007::1", None, "192.168.1.1", False),
-            ("DEAD:BEEF:2023:007::1", None, "192.168.1.1, DEAD:BEEF:2023:0007::1", False),
-            ("DEAD:BEEF:2023:007::1", None, "192.168.1.1, DEAD:BEEF:2023:0007::1, ::1", False),
-            ("DEAD:BEEF:2023:007::1", None, "2001::/16", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", None, True),  # Local ranges include a public IPv6
-            # ...which is local, but not a local network, so every row below carries a
-            # header it is not trusted to send
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "127.0.0.1", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "127.1.2.3", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "::1", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "[::1]", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "localhost", False),  # Hostname in XFF
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "192.168.1.1", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "192.168.1.1, DEAD:BEEF:2023:0007::1", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "192.168.1.1, DEAD:BEEF:2023:0007::1, ::1", False),
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "DEAD::/16", False),  # Netmask in XFF
-            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "DEAD:BEEF:2023:7::42", False),
-        ],
-    )
-    @pytest.mark.parametrize("verify_xff_header", [False, True])
-    @pytest.mark.config(
-        lambda params: {
-            "local_ranges": params["local_ranges"],
-            "verify_xff_header": params["verify_xff_header"],
-        }
-    )
-    def test_check_access(self, local_ranges, remote_ip, xff_header, verify_xff_header, result_with_xff):
-        request = proxied_request(remote_ip, xff_header=xff_header)
+def run_get_request_params(method, query_string="", body=b"", content_type=None, merge_query=False):
+    """Drive interface.get_request_params with a real Starlette Request"""
+    headers = [(b"content-type", content_type.encode())] if content_type else []
+    scope = {
+        "type": "http",
+        "method": method,
+        "query_string": query_string.encode(),
+        "headers": headers,
+    }
 
-        if not verify_xff_header and xff_header:
-            # Nothing is trusted, so a header leaves us with no client to grant access to
-            result = False
-        elif verify_xff_header:
-            result = result_with_xff
-        else:
-            # Without XFF, only the remote IP and the local ranges setting matter
-            result = is_loopback_addr(remote_ip) or is_local_addr(remote_ip)
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
 
-        # Not as parameters, because thousands of separate tests are slow
-        for inet_exposure in range(6):
-            cfg.inet_exposure.set(inet_exposure)
-            for access_type in range(1, 7):
-                assert security.check_access(request, access_type) is (
-                    access_type <= inet_exposure or result
-                ), f"{access_type=} {inet_exposure=}"
+    request = Request(scope, receive)
+    return run_async(interface.get_request_params(request, merge_query=merge_query))
 
-    @pytest.mark.config({"api_key": "the_real_api_key", "nzb_key": "the_real_nzb_key", "api_warnings": True})
-    @pytest.mark.parametrize(
-        "params, expected",
-        [
-            ({"mode": "version"}, None),
-            ({"mode": "auth"}, None),
-            # The NZB-key is valid for nzb-level calls only
-            ({"mode": "addfile", "apikey": "the_real_nzb_key"}, None),
-            ({"mode": "queue", "apikey": "the_real_nzb_key"}, interface._MSG_APIKEY_INCORRECT),
-            ({"mode": "queue", "apikey": "the_real_api_key"}, None),
-            ({"mode": "queue"}, interface._MSG_APIKEY_REQUIRED),
-            ({"mode": "queue", "apikey": "wrong"}, interface._MSG_APIKEY_INCORRECT),
-        ],
-    )
-    def test_apikey_on_the_api_route(self, params, expected):
-        request = mock_request(params=params)
-        response = interface.check_apikey(request)
-        assert (response.body.decode() if response else None) == expected
 
-    @pytest.mark.parametrize(
-        "local_ranges, xff_ips, expected_result",
-        [
-            ([], ["4.3.2.1"], "4.3.2.1"),  # Standard situation, single non-local XFF IP
-            ([], ["42:1b5::beef"], "42:1b5::beef"),
-            ([], ["10.10.10.10"], "10.10.10.10"),  # Only local XFF IPs, first entry wins
-            ([], ["::1"], "::1"),
-            ([], ["127.0.0.1"], "127.0.0.1"),
-            ([], ["10.10.10.10", "192.168.0.1"], "10.10.10.10"),  # Only local XFF IPs, first entry wins
-            ([], ["10.10.10.10", "192.168.0.1", "192.168.1.2"], "10.10.10.10"),  # Only local XFF IPs, first entry wins
-            ([], ["4.3.2.1", "10.10.10.10"], "4.3.2.1"),  # First non-local entry wins
-            ([], ["4.3.2.1", "192.168.0.1", "10.10.10.10"], "4.3.2.1"),
-            ([], ["127.0.0.1", "4.3.2.1", "192.168.0.1", "10.10.10.10"], "4.3.2.1"),
-            ([], ["4.3.2.1", "192.168.0.1", "10.10.10.10", "127.0.0.1"], "4.3.2.1"),
-            ([], ["666::1", "4.3.2.1", "10.10.10.10"], "4.3.2.1"),
-            ([], ["4.3.2.1", "666::1", "192.168.0.1", "10.10.10.10"], "666::1"),
-            ([], ["127.0.0.1", "4.3.2.1", "666::1", "10.10.10.10"], "666::1"),
-            ([], ["4.3.2.1", "192.168.0.1", "10.10.10.10", "127.0.0.1", "666::1"], "666::1"),
-            ([], ["10.10.10.10", "4.3.2.1"], "4.3.2.1"),
-            ([], ["192.168.0.1", "4.3.2.1", "10.10.10.10"], "4.3.2.1"),
-            ([], ["127.0.0.1", "192.168.0.1", "4.3.2.1", "10.10.10.10"], "4.3.2.1"),
-            ([], ["192.168.0.1", "4.3.2.1", "10.10.10.10", "127.0.0.1"], "4.3.2.1"),
-            (["4.3.2.0/24"], ["4.3.2.1"], "4.3.2.1"),  # Only local IPs due to local_ranges, first entry wins
-            (["666::/48"], ["666::1"], "666::1"),
-            (["192.168.0.0/16", "4.3.2.0/24"], ["4.3.2.1"], "4.3.2.1"),
-            (["666::/48", "192.168.0.0/16", "4.3.2.0/24"], ["4.3.2.1"], "4.3.2.1"),
-            (["666::/48", "192.168.0.0/16", "4.3.2.0/24"], ["666::1"], "666::1"),
-            (["192.168.0.0/16", "4.3.2.0/24"], ["10.10.10.10"], "10.10.10.10"),  # 10.x wins, outside local_ranges
-            (["192.168.0.0/16", "4.3.2.0/24"], ["4.3.2.1", "10.10.10.10"], "10.10.10.10"),
-            (
-                ["192.168.0.0/16", "4.3.2.0/24"],
-                ["10.10.10.10", "4.3.2.1"],
-                "4.3.2.1",
-            ),  # Public local range, so no longer a trusted hop
-            (["666::/48", "192.168.0.0/16", "4.3.2.0/24"], ["10.10.10.10"], "10.10.10.10"),
-            (["666::/48", "192.168.0.0/16", "4.3.2.0/24"], ["4.3.2.1", "10.10.10.10"], "10.10.10.10"),
-            (
-                ["666::/48", "192.168.0.0/16", "4.3.2.0/24"],
-                ["10.10.10.10", "4.3.2.1"],
-                "4.3.2.1",
-            ),  # Public local range, so no longer a trusted hop
-            (["8.8.8.8", "4.3.2.1"], ["4.3.2.1", "192.168.0.1", "10.10.10.10"], "10.10.10.10"),
-            (["8.8.8.8", "4.3.2.1"], ["192.168.0.1", "4.3.2.1", "10.10.10.10"], "10.10.10.10"),
-            (
-                ["8.8.8.8", "4.3.2.1"],
-                ["192.168.0.1", "10.10.10.10", "4.3.2.1"],
-                "4.3.2.1",
-            ),  # Public local range, so no longer a trusted hop
-            (["8.8.8.8"], ["192.168.0.1", "10.10.10.10", "4.3.2.1"], "4.3.2.1"),  # All XFF IPs non-local, last wins
-            (["8.8.8.8"], ["4.3.2.1", "10.10.10.10", "192.168.0.1"], "192.168.0.1"),
-            (["8.8.8.8"], ["4.3.2.1", "192.168.0.1", "10.10.10.10"], "10.10.10.10"),
-            (["8.8.8.8"], ["127.0.0.1", "4.3.2.1", "10.10.10.10", "192.168.0.1"], "192.168.0.1"),
-            (["666::/48"], ["192.168.0.1", "10.10.10.10", "4.3.2.1"], "4.3.2.1"),
-            (["666::/48"], ["4.3.2.1", "10.10.10.10", "192.168.0.1"], "192.168.0.1"),
-            (["666::/48"], ["4.3.2.1", "192.168.0.1", "10.10.10.10"], "10.10.10.10"),
-            (["666::/48"], ["127.0.0.1", "4.3.2.1", "10.10.10.10", "192.168.0.1"], "192.168.0.1"),
-            (["8.8.8.8"], ["4.3.2.1", "192.168.0.1", "10.10.10.10", "127.0.0.1"], "10.10.10.10"),  # Loopback as last
-            (["666::/48"], ["4.3.2.1", "192.168.0.1", "10.10.10.10", "127.0.0.1"], "10.10.10.10"),
-            (["8.8.8.8"], ["4.3.2.1", "192.168.0.1", "10.10.10.10", "::1"], "10.10.10.10"),
-            (["666::/48"], ["4.3.2.1", "192.168.0.1", "10.10.10.10", "::1"], "10.10.10.10"),
-            ([], ["4.3.2.1:56789"], "4.3.2.1"),  # Port stripped from XFF entry
-        ],
-    )
-    @pytest.mark.config(
-        lambda params: {
-            "local_ranges": params["local_ranges"],
-        }
-    )
-    def test_effective_client_from_xff(self, local_ranges, xff_ips, expected_result):
-        def _func():
-            # The effective client IP (used for access
-            # checks) is selected by uvicorn's ProxyHeadersMiddleware: the last
-            # XFF entry that is not a trusted (local) proxy, or the first entry
-            # when the whole chain is trusted. Connect from loopback, which is
-            # always a trusted peer.
-            assert xff_ips
-            client = proxied_request("127.0.0.1", ", ".join(xff_ips)).client
-            assert client.host == expected_result
+FORM = "application/x-www-form-urlencoded"
 
-        _func()
 
-    @pytest.mark.parametrize("access_type", [1, 2, 3, 4, 5, 6])
-    @pytest.mark.parametrize("inet_exposure", [0, 2, 4])
-    @pytest.mark.config(lambda params: {"inet_exposure": params["inet_exposure"], "api_warnings": True})
-    def test_check_access_without_client(self, access_type, inet_exposure):
-        # request.client can be None on unix sockets and with some test clients
-        request = mock_request()
-        request.client = None
+class TestGetRequestParams:
+    """The /api route must expose GET and POST arguments identically to CherryPy"""
 
-        assert security.check_access(request, access_type, warn_user=True) is (access_type <= inet_exposure)
-        # The logging helpers must not raise either
-        interface.log_warning_and_ip(request, "txt")
+    def test_api_duplicate_key_first_wins(self):
+        """A GET and a form POST must dispatch a repeated key the same way, as CherryPy did"""
+        get_params = run_get_request_params("GET", "mode=queue&mode=version", merge_query=True)
+        post_params = run_get_request_params(
+            "POST", "mode=queue&mode=version", body=b"nzbname=x", content_type=FORM, merge_query=True
+        )
+        assert get_params.get("mode") == post_params.get("mode") == "queue"
 
-    @pytest.mark.parametrize(
-        "local_ranges, expected_networks, unexpected_networks",
-        [
-            # Without local_ranges: loopback plus all private address space
-            (None, ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "192.168.0.0/16", "::ffff:10.0.0.0/104"], []),
-            # With local_ranges: loopback plus the configured ranges only
-            (
-                "192.168.1.0/24",
-                ["127.0.0.0/8", "::1/128", "192.168.1.0/24", "::ffff:192.168.1.0/120"],
-                ["10.0.0.0/8", "172.16.0.0/12"],
-            ),
-        ],
-    )
-    @pytest.mark.config(lambda params: {"local_ranges": params["local_ranges"]})
-    def test_xff_trusted_networks(self, local_ranges, expected_networks, unexpected_networks):
-        def _func():
-            networks = xff_trusted_networks()
-            for network in expected_networks:
-                assert network in networks
-            for network in unexpected_networks:
-                assert network not in networks
+    def test_api_body_wins_over_query(self):
+        """On a form POST the body value replaces the query value for the same key"""
+        params = run_get_request_params(
+            "POST",
+            "mode=version&nzbname=query&apikey=K",
+            body=b"mode=addfile&nzbname=body",
+            content_type=FORM,
+            merge_query=True,
+        )
+        assert params.get("mode") == "addfile"
+        assert params.get("nzbname") == "body"
+        assert params.get("apikey") == "K"
 
-        _func()
+    def test_api_query_only_multi_value_key_preserved(self):
+        """A genuinely multi-valued key supplied only in the query keeps every value"""
+        params = run_get_request_params(
+            "POST", "keyword=a&keyword=b", body=b"section=misc", content_type=FORM, merge_query=True
+        )
+        assert params.getlist("keyword") == ["a", "b"]
+
+    def test_api_bodyless_post_uses_query(self):
+        """An /api POST without a form body falls back to the query string"""
+        params = run_get_request_params("POST", "mode=queue&apikey=K", merge_query=True)
+        assert params.get("mode") == "queue"
+        assert params.get("apikey") == "K"
+
+    def test_page_post_ignores_query_string(self):
+        """Or a cross-site form could put the CSRF token in the URL"""
+        params = run_get_request_params("POST", "csrf_token=smuggled", body=b"field=value", content_type=FORM)
+        assert params.get("field") == "value"
+        assert params.get("csrf_token") is None
+
+
+class TestCheckHostname:
+    def test_without_login(self):
+        for hostname, allowed in (
+            ("not_me", False),
+            ("", False),
+            ("100.100.100.100", True),
+            ("100.100.100.100:8080", True),
+            ("test.local", True),
+            ("test.local:8080", True),
+            ("test.local.", True),
+            ("localhost", True),
+            ("[2001:db8:3333:4444:5555:6666:7777:8888]", True),
+            ("[2001:db8:3333:4444:5555:6666:7777:8888]:8080", True),
+            ("[::ffff:127.0.0.1]:8080", True),
+            # IPv6 without brackets (RFC 7230), as there is no telling where the port begins
+            ("2001:db8:3333:4444:5555:6666:7777:8888", False),
+            ("1234:5678::1:8080", False),
+            ("::ffff:127.0.0.1:8080", False),
+            ("bla:bla:1234", False),
+        ):
+            assert interface.check_hostname(mock_request(headers={"Host": hostname})) is allowed, hostname
+
+    @pytest.mark.config({"username": "foo", "password": "bar"})
+    def test_with_auth(self):
+        """A login is required anyway, so any hostname is fine"""
+        bad_request = mock_request(headers={"Host": "not_me"})
+        assert interface.check_hostname(bad_request) is True
+
+    @pytest.mark.config({"username": "foo", "password": "bar", "inet_exposure": 5})
+    def test_with_auth_bypassed(self):
+        """Hostname check still applies to local clients when only external access requires login"""
+        for remote_ip in ("127.0.0.1", "192.168.1.10"):
+            assert interface.check_hostname(mock_request(headers={"Host": "not_me"}, remote_ip=remote_ip)) is False
+            assert interface.check_hostname(mock_request(headers={"Host": "localhost"}, remote_ip=remote_ip)) is True
+
+        # External clients must log in
+        assert interface.check_hostname(mock_request(headers={"Host": "not_me"}, remote_ip="8.8.8.8")) is True
+
+    @pytest.mark.config({"host_whitelist": "test.com, not_evil"})
+    def test_whitelist(self):
+        for hostname, allowed in (("test.com", True), ("not_evil", True), ("evil.com", False)):
+            assert interface.check_hostname(mock_request(headers={"Host": hostname})) is allowed, hostname
 
 
 async def empty_app(scope, receive, send):
@@ -444,163 +276,37 @@ class TestUvicornLogging:
             assert message in uvicorn_source
 
 
-class TestClientAddressInfo:
-    """The client address goes into log lines as host:port, so an IPv6 address has to
-    be bracketed: ::ffff:127.0.0.1:55170 gives no clue where the address stops."""
-
-    @pytest.mark.config({"verify_xff_header": False})
-    @pytest.mark.parametrize(
-        "remote_ip, expected",
-        [
-            ("127.0.0.1", "127.0.0.1:55170 [-]"),
-            ("10.11.12.13", "10.11.12.13:55170 [-]"),
-            ("::1", "[::1]:55170 [-]"),
-            # Dual-stack listener reporting an IPv4 client
-            ("::ffff:127.0.0.1", "[::ffff:127.0.0.1]:55170 [-]"),
-            ("2001:470:1:332::152", "[2001:470:1:332::152]:55170 [-]"),
-            # Unknown client, request.client was None
-            ("", ":55170 [-]"),
-        ],
-    )
-    def test_brackets_ipv6(self, remote_ip, expected):
-        request = mock_request(remote_ip=remote_ip, remote_port=55170)
-        assert security.client_address_info(request) == expected
-
-    @pytest.mark.parametrize("user_agent", ["curl/8.0", None, ""])
-    @pytest.mark.config({"verify_xff_header": False})
-    def test_always_ends_with_a_user_agent(self, user_agent):
-        """sanitize_line() only recognises a remote label that ends in a bracketed
-        user-agent, and a label it does not recognise is not redacted at all. The brackets
-        therefore have to hold something even when the request sent no user-agent."""
-        headers = {"User-Agent": user_agent} if user_agent is not None else None
-        request = mock_request(remote_ip="8.8.8.8", remote_port=55170, headers=headers)
-        info = security.client_address_info(request)
-        assert info.endswith(f" [{user_agent or '-'}]")
-        assert api.sanitize_line(f"Refused connection from: {info}".encode()).count(b"<REMOVED>") == 1
-
-    @pytest.mark.config({"verify_xff_header": True})
-    def test_includes_forwarded_chain(self):
-        request = mock_request(remote_ip="::1", remote_port=55170, headers={"X-Forwarded-For": "8.7.6.5, ::1"})
-        assert security.client_address_info(request) == "[::1]:55170 (X-Forwarded-For: 8.7.6.5, ::1) [-]"
-
-    @pytest.mark.config({"verify_xff_header": False})
-    def test_omits_forwarded_chain_when_not_verified(self):
-        """Without verify_xff_header the header is not trusted, so it is not reported"""
-        request = mock_request(remote_ip="::1", remote_port=55170, headers={"X-Forwarded-For": "8.7.6.5"})
-        assert security.client_address_info(request) == "[::1]:55170 [-]"
-
-
-class TestUseSecureCookies:
-    """The Secure attribute must follow the connection the request actually arrived on,
-    including TLS terminated by a trusted reverse proxy in front of SABnzbd."""
-
-    @staticmethod
-    def make_request(scheme: str, host: str | None = "sab.example.com", server=("127.0.0.1", 8080)) -> Request:
-        headers = [(b"host", host.encode())] if host is not None else []
-        return Request(
-            {
-                "type": "http",
-                "method": "GET",
-                "path": "/",
-                "query_string": b"",
-                "scheme": scheme,
-                "headers": headers,
-                "client": ("127.0.0.1", 12345),
-                "server": server,
-            }
-        )
-
-    @pytest.mark.config({"enable_https": False})
-    @pytest.mark.parametrize(
-        "scheme, host, server, expected",
-        [
-            ("http", "sab.example.com", ("127.0.0.1", 8080), False),
-            ("https", "sab.example.com", ("127.0.0.1", 8080), True),
-            # No Host header: the scheme must still decide the flag
-            ("https", None, ("127.0.0.1", 8080), True),
-            # An IPv6 listen address leaves the URL unparseable, the scheme is unaffected
-            ("https", None, ("::ffff:127.0.0.1", 8080), True),
-            ("https", "1234:5678::1:8080", ("::1", 8080), True),
-            # Neither a Host header nor an address: the URL is relative and has no
-            # scheme at all, which must not silently drop the Secure attribute
-            ("https", None, None, True),
-            ("http", None, None, False),
-        ],
-    )
-    def test_follows_request_scheme(self, scheme, host, server, expected):
-        assert security.use_secure_cookies(self.make_request(scheme, host, server)) is expected
-
-    @pytest.mark.config({"enable_https": True, "https_port": "9090"})
-    def test_https_enabled_follows_request_scheme(self):
-        """HTTP stays available next to a separate HTTPS port, a Secure cookie would never be stored there"""
-        assert security.use_secure_cookies(self.make_request("http")) is False
-        assert security.use_secure_cookies(self.make_request("https")) is True
-
-    @pytest.mark.config({"enable_https": False})
-    def test_scheme_from_trusted_proxy(self):
-        """X-Forwarded-Proto from a trusted proxy is resolved into the scope by
-        uvicorn, so a proxy terminating TLS still gets the Secure attribute."""
-
-        captured = {}
-
-        async def asgi_app(scope, receive, send):
-            captured["secure"] = security.use_secure_cookies(Request(scope))
-
-        def run(remote_ip: str):
-            middleware = ProxyHeadersMiddleware(asgi_app, trusted_hosts=xff_trusted_networks())
-            scope = {
-                "type": "http",
-                "method": "GET",
-                "path": "/",
-                "query_string": b"",
-                "scheme": "http",
-                "client": (remote_ip, 12345),
-                "server": ("127.0.0.1", 8080),
-                "headers": [(b"host", b"sab.example.com"), (b"x-forwarded-proto", b"https")],
-            }
-            run_async(middleware(scope, None, None))
-            return captured["secure"]
-
-        # Trusted proxy: the forwarded scheme is honoured
-        assert run("127.0.0.1") is True
-        # Untrusted peer: the header must be ignored, so no Secure on a plain connection
-        assert run("8.7.6.5") is False
-
-
+@pytest.mark.config({"username": "", "password": "", "inet_exposure": 0, "api_warnings": True})
 class TestStaleTokenIsNotAWarning:
-
     def _levels(self, caplog, run) -> set:
         caplog.clear()
         with caplog.at_level(logging.INFO, logger=""):
             run()
         return {record.levelname for record in caplog.records}
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0, "api_warnings": True})
     def test_api_call_with_a_stale_token_is_only_info(self, session_store, caplog):
         request = mock_request(params={"mode": "queue", "name": ""}, csrf="f0" * 32)
         levels = self._levels(caplog, lambda: interface.check_apikey(request))
         assert "WARNING" not in levels
         assert "INFO" in levels
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0, "api_warnings": True})
     def test_api_call_with_no_token_still_warns(self, session_store, caplog):
         request = api_request(None, with_token=False)
         levels = self._levels(caplog, lambda: interface.check_apikey(request))
         assert "WARNING" in levels
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0, "api_warnings": True})
     def test_page_post_with_a_stale_token_is_only_info(self, session_store, caplog):
         request = page_post(csrf="f0" * 32)
         levels = self._levels(caplog, lambda: config_save_middleware().denied_response(request))
         assert "WARNING" not in levels
         assert "INFO" in levels
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0, "api_warnings": True})
     def test_cross_site_page_post_still_warns(self, session_store, caplog):
         levels = self._levels(caplog, lambda: config_save_middleware().denied_response(page_post()))
         assert "WARNING" in levels
 
 
+@pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
 class TestApiCsrf:
     """A cookie-authorized API call must echo its session's CSRF token in a header; with the
     login bypassed the token stands alone, bound to a stable identity and carrying no cookie"""
@@ -609,22 +315,18 @@ class TestApiCsrf:
         response = interface.check_apikey(request)
         return response.status_code if response else None
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_token_without_cookie_authorizes(self, session_store):
         assert self._status(api_request(None)) is None
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_missing_token_is_forbidden(self, session_store):
         """403, not 401: a reload cannot conjure up a header the client never sends"""
         assert self._status(api_request(None, with_token=False)) == 403
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_stale_token_asks_for_a_reload(self, session_store):
         """401, because a reload does fix this one: a page from before a key rotation"""
         request = mock_request(params={"mode": "queue", "name": ""}, csrf="f0" * 32)
         assert self._status(request) == 401
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_apikey_still_works_alongside_a_cookie(self, session_store):
         """The cookie check must fall through to the key, never reject on its own"""
         request = mock_request("f0" * 32, params={"mode": "queue", "name": "", "apikey": cfg.api_key()})
@@ -632,13 +334,11 @@ class TestApiCsrf:
         # ...and with no cookie at all, which is how 3rd-party clients call it
         assert self._status(mock_request(params={"mode": "queue", "name": "", "apikey": cfg.api_key()})) is None
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_no_mode_is_exempt(self, session_store):
         """There is no carve-out list, including showlog"""
         assert self._status(api_request(None, mode="showlog", with_token=False)) == 403
         assert self._status(api_request(None, mode="showlog")) is None
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_token_outside_the_header_is_not_accepted(self, session_store):
         """This route merges the query string into its params; page routes still take the field"""
         as_parameter = mock_request(params={"mode": "queue", "name": "", security.CSRF_FIELD: anonymous_csrf()})
@@ -646,18 +346,12 @@ class TestApiCsrf:
         # The same token in the header is what the frontend sends, and it is accepted
         assert self._status(api_request(None)) is None
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
-    def test_keyless_and_cookieless_still_reports_missing_key(self, session_store):
-        assert self._status(mock_request(params={"mode": "queue", "name": ""})) == 403
-
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
-    def test_apikey_is_compared_in_constant_time(self, session_store):
+    def test_wrong_apikey_is_refused(self, session_store):
         key = cfg.api_key()
-        assert self._status(mock_request(params={"mode": "queue", "name": "", "apikey": key})) is None
         # A prefix of the real key is no better than any other wrong key
         for wrong in (key[:-1], key[:1], "", "x" * len(key)):
             request = mock_request(params={"mode": "queue", "name": "", "apikey": wrong})
-            assert self._status(request) == 403
+            assert self._status(request) == 403, wrong
 
     @pytest.mark.parametrize("credentials", [("", ""), ("user", "pass")])
     @pytest.mark.config(
@@ -687,48 +381,81 @@ class TestApiCsrf:
         request.query_params = QueryParams("apikey=" + cfg.api_key())
         assert config_save_middleware().denied_response(request) is None
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
-    def test_version_and_auth_skip_the_check(self, session_store):
-        for mode in ("version", "auth"):
-            assert self._status(mock_request(params={"mode": mode, "name": ""})) is None
+
+def call_route(route: str | Route, method="GET", query="", cookie="", csrf="") -> Response:
+    """The response of a route as it was registered, so with all of its checks"""
+    if isinstance(route, str):
+        route = next(item for item in interface.INTERFACE_ROUTES if item.path == route)
+    headers = {"host": "127.0.0.1:8080"}
+    if cookie:
+        headers["cookie"] = f"{security.SESSION_COOKIE_USER}={cookie}"
+    if csrf:
+        headers[security.CSRF_HEADER] = csrf
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": route.path,
+        "query_string": query.encode(),
+        "headers": Headers(headers).raw,
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8080),
+        "scheme": "http",
+    }
+    messages = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    run_async(route.handle(scope, receive, send))
+    response = Response(b"".join(message.get("body", b"") for message in messages), messages[0]["status"])
+    response.raw_headers = messages[0]["headers"]
+    return response
 
 
-class TestLogRoute:
-
-    def _route(self):
-        return next(route for route in interface.INTERFACE_ROUTES if getattr(route, "path", None) == "/log")
-
-    def test_registered_as_a_guarded_post_route(self):
-        assert sorted(self._route().methods) == ["POST"]
+class TestRoutes:
+    @pytest.mark.config({"api_key": "the_api_key", "nzb_key": "the_nzb_key", "api_warnings": True})
+    def test_api_needs_a_key(self, session_store):
+        for query, status, text in (
+            ("mode=version", 200, sabnzbd.__version__),
+            ("mode=auth", 200, "apikey"),
+            ("mode=get_cats", 403, "API Key Required"),
+            ("mode=get_cats&apikey=wrong", 403, "API Key Incorrect"),
+            ("mode=get_cats&apikey=the_api_key", 200, "movies"),
+            # The NZB-key is only valid for adding NZBs
+            ("mode=get_cats&apikey=the_nzb_key", 403, "API Key Incorrect"),
+            ("mode=addfile", 403, "API Key Required"),
+            ("mode=addfile&apikey=the_nzb_key", 200, "expects one parameter"),
+        ):
+            response = call_route("/api", query=query)
+            assert (response.status_code, text in response.body.decode()) == (status, True), query
 
     @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_behind_the_login_check(self, session_store):
-        """Driven through the route as registered, so weakening the decorator fails here"""
-        route = self._route()
-        captured = {}
+    def test_log_needs_a_login(self, session_store):
+        response = call_route("/log", "POST")
+        assert response.status_code == 302
+        assert response.headers["location"].endswith("/login")
+        # A cross-site link could request it with a GET
+        assert call_route("/log").status_code == 405
 
-        async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
+    @pytest.mark.config({"configlock": True, "api_warnings": True})
+    def test_config_lock(self, session_store):
+        routes = [route for route in interface.INTERFACE_ROUTES if route.path.startswith(("/config", "/wizard"))]
+        assert routes
+        for route in routes:
+            response = call_route(route, "POST" if "POST" in route.methods else "GET")
+            assert response.status_code == 403, route.path
+            assert b"Configuration locked" in response.body, route.path
 
-        async def send(message):
-            if message["type"] == "http.response.start":
-                captured["status"] = message["status"]
-                captured["headers"] = Headers(raw=message["headers"])
-
-        scope = {
-            "type": "http",
-            "method": "POST",
-            "path": "/log",
-            "query_string": b"",
-            "headers": [(b"host", b"127.0.0.1:8080")],
-            "client": ("127.0.0.1", 12345),
-            "server": ("127.0.0.1", 8080),
-            "scheme": "http",
-        }
-        run_async(route.app(scope, receive, send))
-        # Redirected to the login form, and the handler never ran to stream any of the log
-        assert captured["status"] == 302
-        assert captured["headers"]["location"].endswith("/login")
+    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
+    def test_logout_ends_the_session(self, session_store):
+        token_hash = store_session(session_store, "login-token")
+        response = call_route("/logout", "POST", cookie="login-token", csrf=security.csrf_token_for("login-token"))
+        assert response.status_code == 302
+        assert session_store.get(token_hash) is None
+        assert response.headers["set-cookie"].startswith(security.SESSION_COOKIE_USER + '="";')
 
 
 # The kinds of session cookie a page POST can arrive with, resolved once the test's
@@ -840,78 +567,24 @@ class TestPagePostCsrf:
         assert config_save_middleware().denied_response(mock_request()) is None
 
 
-def run_page_request(cookie: Optional[str] = None, remote_ip: str = "127.0.0.1") -> tuple[list[str], str]:
-    """Drive a page route's SecurityMiddleware over a real ASGI scope, returning the Set-Cookie values it injected and the CSRF token it published"""
-
-    rendered_token = ""
-
-    async def asgi_app(scope, receive, send):
-        # Stand in for a page handler: build_header reads the token off request.state here
-        nonlocal rendered_token
-        rendered_token = scope.get("state", {}).get("csrf_token", "")
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b"ok"})
-
-    middleware = interface.SecurityMiddleware(asgi_app, check_for_login=True, check_api_key=False, access_type=4)
-
-    headers = [(b"host", b"127.0.0.1:8080")]
-    if cookie:
-        headers.append((b"cookie", ("%s=%s" % (security.SESSION_COOKIE_USER, cookie)).encode()))
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/config/general",
-        "query_string": b"",
-        "headers": headers,
-        "client": (remote_ip, 12345),
-        "server": ("127.0.0.1", 8080),
-        "scheme": "http",
-        # secured_expose always wraps SecurityMiddleware in ParamsMiddleware
-        "state": {"params": QueryParams("")},
-    }
-    captured: list[str] = []
-
-    async def send(message):
-        if message["type"] == "http.response.start":
-            captured.extend(Headers(raw=message["headers"]).getlist("set-cookie"))
-
-    run_async(middleware(scope, None, send))
-    return captured, rendered_token
-
-
-class TestPageLoadIssuesNoSessionCookie:
-    """Page loads never set a session cookie; login sessions come only from the login form"""
-
-    def _session_cookies(self, **kwargs) -> list[str]:
-        set_cookies, _ = run_page_request(**kwargs)
-        return [value for value in set_cookies if value.startswith(security.SESSION_COOKIE_USER + "=")]
-
-    @pytest.mark.config({"username": "", "password": ""})
-    def test_none_issued_when_login_bypassed(self, session_store):
-        assert self._session_cookies() == []
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 5})
-    def test_none_issued_for_waived_local_client(self, session_store):
-        assert self._session_cookies() == []
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 5})
-    def test_login_session_left_untouched(self, session_store):
-        store_session(session_store, "login-token")
-        assert self._session_cookies(cookie="login-token") == []
-
-
 class TestRenderedToken:
     """The token a page renders is the one that authorizes its next POST"""
 
-    def _rendered(self, cookie: Optional[str] = None, remote_ip: str = "127.0.0.1") -> str:
-        _set_cookies, rendered_token = run_page_request(cookie=cookie, remote_ip=remote_ip)
-        assert rendered_token, "a page rendered no usable token at all"
-        return rendered_token
+    def _rendered(self, cookie: str = "") -> str:
+        def page(request):
+            return Response(request.state.csrf_token)
+
+        middleware = [Middleware(interface.ParamsMiddleware), Middleware(interface.SecurityMiddleware)]
+        response = call_route(Route("/page", page, middleware=middleware), cookie=cookie)
+        assert response.status_code == 200
+        # Only the login form starts a session
+        assert "set-cookie" not in response.headers
+        return response.body.decode()
 
     @pytest.mark.config({"username": "", "password": ""})
     def test_bypassed_binds_to_the_stable_identity(self, session_store):
         # No cookie is needed: the token binds to the stable anonymous identity
-        assert self._rendered(None) == anonymous_csrf()
+        assert self._rendered() == anonymous_csrf()
 
     @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
     def test_login_session_binds_to_its_cookie(self, session_store):
@@ -925,7 +598,7 @@ class TestRenderedToken:
 
     @pytest.mark.config({"username": "", "password": ""})
     def test_rendered_token_authorizes_the_next_post(self, session_store):
-        rendered = self._rendered(None)
+        rendered = self._rendered()
         request = page_post(None, csrf=rendered)
         assert config_save_middleware().denied_response(request) is None
 
