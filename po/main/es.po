@@ -907,15 +907,6 @@ msgstr "desactivado"
 msgid "Undefined server!"
 msgstr "¡Servidor no definido!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-"El ancho de banda de internet de IPv4 difiere significativamente del de "
-"IPv6: %f MB/s frente a %f MB/s"
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1145,10 +1136,6 @@ msgstr ""
 "El anidamiento de descompresiones ha resultado demasiado profundo [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Uniendo"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Secuencia incompleta de archivos a unir"
 
@@ -1164,6 +1151,10 @@ msgstr "[%s] Error \"%s\" al unir archivos"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Error \"%s\" al ejecutar file_join en %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Uniendo"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

@@ -864,14 +864,6 @@ msgstr "כבוי"
 msgid "Undefined server!"
 msgstr "שרת בלתי מוגדר!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-"רוחב פס האינטרנט של IPv4 שונה משמעותית מזה של IPv6: %f MB/s לעומת %f MB/s"
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1096,10 +1088,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "פריקת קינון ארוכה מדי [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "מאחד"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "רצף בלתי שלם של קבצים ברי־איחוד"
 
@@ -1115,6 +1103,10 @@ msgstr "[%s] שגיאה \"%s\" בזמן איחוד קבצים"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "שגיאה \"%s\" בזמן הרצת file_join על %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "מאחד"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

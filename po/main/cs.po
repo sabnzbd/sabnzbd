@@ -892,14 +892,6 @@ msgstr "vypnuto"
 msgid "Undefined server!"
 msgstr "Nedefinovaný server!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-"Šířka pásma internetu u IPv4 se výrazně liší od IPv6: %fMB/s versus %fMB/s"
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1129,10 +1121,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Rozbalit příliš hluboké vnoření [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Připojení"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Nekompletní sekvence spojovaných souborů"
 
@@ -1148,6 +1136,10 @@ msgstr "[%s] Chyba \"%s\" během spojování souborů"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Chyba \"%s\" v průběhu file_join pro %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Připojení"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

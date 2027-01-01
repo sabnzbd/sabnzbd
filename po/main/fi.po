@@ -847,13 +847,6 @@ msgstr "ei käytössä"
 msgid "Undefined server!"
 msgstr "Määrittämätön palvelin!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1071,10 +1064,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Purkaessa havaittiin liikaa pakkauskerroksia [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Yhdistetään"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Puutteellinen joukko yhdistettäviä tiedostoja"
 
@@ -1090,6 +1079,10 @@ msgstr "[%s] Virhe \"%s\" yhdistettäessä tiedostoja"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Virhe \"%s\" ajettaessa file_join kohteelle %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Yhdistetään"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

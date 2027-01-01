@@ -867,13 +867,6 @@ msgstr "dezactivat"
 msgid "Undefined server!"
 msgstr "Server nedefinit!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1097,10 +1090,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Numărul de arhive încorporate este prea mare [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Unim"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Secvenţă incompletă de unire fişiere"
 
@@ -1116,6 +1105,10 @@ msgstr "[%s] Eroare \"%s\" în timpul unirii fişierelor"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Eroare \"%s\" în timpul file_join a %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Unim"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

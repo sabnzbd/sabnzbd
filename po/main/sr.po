@@ -841,13 +841,6 @@ msgstr "искљ."
 msgid "Undefined server!"
 msgstr "Server nije definisan!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1069,10 +1062,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Previše ugnježdenih nivoa pri raspakivanju [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Спајање"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Непотпуна секвенца датотеке за спајање"
 
@@ -1088,6 +1077,10 @@ msgstr "[%s] Грешка \"%s\" при споја датотеке"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Грешка \"%s\" док сам покренуо 'file_join' на %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Спајање"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

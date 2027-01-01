@@ -904,15 +904,6 @@ msgstr "kapalı"
 msgid "Undefined server!"
 msgstr "Tanımlanmamış sunucu!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-"IPv4 İnternet bant genişliği, IPv6'ya nazaran hatırı sayılır biçimde "
-"farklıdır: %f MB/s ile %f MB/s"
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1137,10 +1128,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Paket açma yuvalaması çok derin [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Birleştiriliyor"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Eksik birleştirilebilecek dosyalar dizisi"
 
@@ -1156,6 +1143,10 @@ msgstr "[%s] dosyaların birleştirilmeleri esnasında \"%s\" hatası"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "\"%s\" hatası, %s üzerinde file_join çalıştırılırken"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Birleştiriliyor"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

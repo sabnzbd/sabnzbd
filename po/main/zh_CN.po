@@ -843,13 +843,6 @@ msgstr "关"
 msgid "Undefined server!"
 msgstr "未定义服务器!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr "IPv4 的互联网带宽与 IPv6 明显不同：%f MB/s 对比 %f MB/s"
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1063,10 +1056,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "解压嵌套层级过深 [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "正在合并"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "可合并的文件队列不完整"
 
@@ -1082,6 +1071,10 @@ msgstr "[%s] \"%s\" 合并文件时出错"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "\"%s\" 对 %s 运行 file_join 时出错"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "正在合并"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

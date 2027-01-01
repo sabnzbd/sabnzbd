@@ -849,13 +849,6 @@ msgstr "wyłączone"
 msgid "Undefined server!"
 msgstr "Niezdefiniowany serwer!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1081,10 +1074,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Zbyt głęboki poziom zagnieżdżenia podczas rozpakowywania [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Łączenie"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Niekompletna sekwencja plików do połączenia"
 
@@ -1100,6 +1089,10 @@ msgstr "[%s] Błąd \"%s\" podczas łączenia plików"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Błąd \"%s\" podczas uruchamiania file_join na %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Łączenie"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"

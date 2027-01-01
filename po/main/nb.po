@@ -846,13 +846,6 @@ msgstr "av"
 msgid "Undefined server!"
 msgstr "Udefinert server!"
 
-#. Warning message
-#: sabnzbd/internetspeed.py
-msgid ""
-"Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus"
-" %f MB/s"
-msgstr ""
-
 #. Footer: indicator of warnings
 #: sabnzbd/macosmenu.py, sabnzbd/skintext.py
 msgid "Warnings"
@@ -1070,10 +1063,6 @@ msgid "Unpack nesting too deep [%s]"
 msgstr "Utpakking nestet for dypt [%s]"
 
 #: sabnzbd/newsunpack.py
-msgid "Joining"
-msgstr "Slår sammen filer"
-
-#: sabnzbd/newsunpack.py
 msgid "Incomplete sequence of joinable files"
 msgstr "Ufullstendig sekvens av oppdelte filer"
 
@@ -1089,6 +1078,10 @@ msgstr "[%s] Feil \"%s\" under filsammenslåing"
 #: sabnzbd/newsunpack.py
 msgid "Error \"%s\" while running file_join on %s"
 msgstr "Feil \"%s\" under kjøring av file_join på %s"
+
+#: sabnzbd/newsunpack.py
+msgid "Joining"
+msgstr "Slår sammen filer"
 
 #: sabnzbd/newsunpack.py
 msgid "[%s] Joined %s files"
