@@ -20,7 +20,6 @@ tests.testhelper - Basic helper functions
 """
 
 import asyncio
-import copy
 import io
 import os
 import shutil
@@ -41,16 +40,11 @@ from unittest import mock
 import xmltodict
 from werkzeug import Request
 from werkzeug.utils import send_from_directory
-from pyfakefs.fake_filesystem_unittest import Patcher
-from pyfakefs.fake_filesystem import OSType
 from starlette.requests import Request as StarletteRequest
 from starlette.datastructures import Headers, Address, QueryParams, State
 
-import sabnzbd
-import sabnzbd.cfg as cfg
 import sabnzbd.security as security
 from sabnzbd import interface
-from sabnzbd.config import Option
 from sabnzbd.constants import (
     DEF_INI_FILE,
     JOB_ADMIN,
@@ -87,164 +81,26 @@ SAB_NEWSSERVER_HOST = "127.0.0.1"
 # Each pytest-xdist worker runs in its own process and imports its own copy of
 # these module-level constants. Many test modules capture them with
 # `from tests.testhelper import SAB_PORT, SAB_CACHE_DIR, ...`, so the values must
-# be settled here at import time and never mutated afterwards. To let workers run
-# in parallel (-n auto) without colliding on the shared cache dir or on fixed TCP
-# ports, derive a per-worker suffix and bind free ports once, right here.
-#
-# For a normal single-process run PYTEST_XDIST_WORKER is unset, so the suffix is
-# empty and the cache dir keeps its historical "tests/cache" path.
-_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-_WORKER_SUFFIX = ("_" + _XDIST_WORKER) if _XDIST_WORKER else ""
+# be settled here at import time and never mutated afterwards. The cache dir and
+# ports are different for every process, so neither the workers nor other pytest
+# runs on the same system (such as in another git worktree) collide on them.
 
 
-def _find_free_port(host: str = SAB_HOST) -> int:
+def find_free_port(host: str = SAB_HOST) -> int:
     """Ask the OS for a currently-unused TCP port and return it."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((host, 0))
         return sock.getsockname()[1]
 
 
-SAB_PORT = _find_free_port()
+SAB_PORT = find_free_port()
 SAB_APIKEY = "apikey"
 SAB_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SAB_CACHE_DIR = os.path.join(tempfile.gettempdir(), "sabnzbd_test_cache" + _WORKER_SUFFIX)
+SAB_CACHE_DIR = os.path.join(tempfile.gettempdir(), "sabnzbd_test_cache_%s" % os.getpid())
 SAB_DATA_DIR = os.path.join(SAB_BASE_DIR, "data")
 SAB_INCOMPLETE_DIR = os.path.join(SAB_CACHE_DIR, "Downloads", "incomplete")
 SAB_COMPLETE_DIR = os.path.join(SAB_CACHE_DIR, "Downloads", "complete")
-SAB_NEWSSERVER_PORT = _find_free_port(SAB_NEWSSERVER_HOST)
-
-
-@pytest.fixture(autouse=True)
-def config_env(monkeypatch, request):
-    """Change config-values on the fly, per test"""
-    monkeypatch.setattr(sabnzbd.config, "CONFIG", sabnzbd.config.SABnzbdConfig())
-
-    # Add default categories
-    sabnzbd.config.ConfigCat("*", {"order": 0, "pp": "3", "script": "None", "priority": NORMAL_PRIORITY})
-    sabnzbd.config.ConfigCat("movies", {"order": 1})
-    sabnzbd.config.ConfigCat("tv", {"order": 2})
-    sabnzbd.config.ConfigCat("audio", {"order": 3})
-    sabnzbd.config.ConfigCat("software", {"order": 4})
-
-    for attr in dir(cfg):
-        if isinstance(getattr(cfg, attr), Option):
-            option = copy.copy(getattr(cfg, attr))
-            monkeypatch.setattr(cfg, attr, option)
-            sabnzbd.config.add_to_database(option.section, option.keyword, option)
-
-    marker = request.node.get_closest_marker("config")
-    if marker is None:
-        # No config changes for this test
-        yield
-        return
-
-    if marker.args:
-        config = marker.args[0]
-
-        if callable(config):
-            if not hasattr(request.node, "callspec"):
-                raise RuntimeError("Dynamic config requires parameterized test")
-            config = config(request.node.callspec.params)
-    else:
-        if not hasattr(request.node, "callspec"):
-            raise RuntimeError("@pytest.mark.config requires parameterized 'config'")
-        config = request.node.callspec.params.get("config")
-        if config is None:
-            raise RuntimeError("Missing 'config' param for @pytest.mark.config")
-
-    # Setting up as requested
-    for item, val in config.items():
-        getattr(cfg, item).set(val)
-
-    yield
-
-
-@pytest.mark.parametrize("config", [{"web_host": "0.0.0.0"}, {"web_host": "::1"}])
-@pytest.mark.config()
-def test_config_parametrize(config):
-    for item, val in config.items():
-        assert getattr(cfg, item)() == val
-
-
-@pytest.mark.parametrize("web_host", ["0.0.0.0", "::1"])
-@pytest.mark.config(lambda params: {"web_host": params["web_host"]})
-def test_config_parametrize_dynamic(web_host):
-    assert cfg.web_host() == web_host
-
-
-@pytest.mark.config({"web_host": "0.0.0.0"})
-def test_config_marker():
-    assert cfg.web_host() == "0.0.0.0"
-
-
-@pytest.fixture(autouse=True)
-def platform_env(monkeypatch, request):
-    """Change platform-values on the fly, per test"""
-    marker = request.node.get_closest_marker("platform")
-    if marker is None:
-        # No platform changes for this test
-        yield
-        return
-
-    if marker.args:
-        platform_name = marker.args[0]
-
-        if callable(platform_name):
-            if not hasattr(request.node, "callspec"):
-                raise RuntimeError("Dynamic platform requires parameterized test")
-            platform_name = platform_name(request.node.callspec.params)
-    else:
-        if not hasattr(request.node, "callspec"):
-            raise RuntimeError("@pytest.mark.platform requires parameterized 'platform'")
-        platform_name = request.node.callspec.params.get("platform")
-        if platform_name is None:
-            raise RuntimeError("Missing 'platform' param for @pytest.mark.platform")
-
-    if platform_name == "win32":
-        monkeypatch.setattr(sabnzbd, "WINDOWS", True)
-        monkeypatch.setattr(sabnzbd, "MACOS", False)
-    elif platform_name == "macos":
-        monkeypatch.setattr(sabnzbd, "WINDOWS", False)
-        monkeypatch.setattr(sabnzbd, "MACOS", True)
-    elif platform_name == "linux":
-        monkeypatch.setattr(sabnzbd, "WINDOWS", False)
-        monkeypatch.setattr(sabnzbd, "MACOS", False)
-    else:
-        raise ValueError(f"Unknown platform: {platform_name}")
-
-    yield platform_name
-
-
-@pytest.mark.parametrize("platform", ["win32", "macos", "linux"])
-@pytest.mark.platform()
-def test_platform_parametrize(platform):
-    if platform == "win32":
-        assert sabnzbd.WINDOWS
-        assert not sabnzbd.MACOS
-    elif platform == "macos":
-        assert sabnzbd.MACOS
-        assert not sabnzbd.WINDOWS
-    elif platform == "linux":
-        assert not sabnzbd.WINDOWS
-        assert not sabnzbd.MACOS
-
-
-@pytest.mark.platform("win32")
-def test_platform_marker_win32():
-    assert sabnzbd.WINDOWS
-    assert not sabnzbd.MACOS
-
-
-@pytest.mark.platform("macos")
-def test_platform_marker_macos():
-    assert sabnzbd.MACOS
-    assert not sabnzbd.WINDOWS
-
-
-@pytest.mark.platform("linux")
-def test_platform_marker_linux():
-    assert not sabnzbd.WINDOWS
-    assert not sabnzbd.MACOS
+SAB_NEWSSERVER_PORT = find_free_port(SAB_NEWSSERVER_HOST)
 
 
 def _symlinks_available() -> bool:
@@ -276,35 +132,6 @@ needs_long_filenames = pytest.mark.skipif(
     "CI" not in os.environ and not _long_filenames_available(),
     reason="Long filenames need long path support",
 )
-
-
-@pytest.fixture()
-def fake_fs(request):
-    """Create fake filesystem"""
-    fake_fs_marker = request.node.get_closest_marker("fake_fs")
-    platform_marker = request.node.get_closest_marker("platform")
-
-    with Patcher() as patcher:
-        if platform_marker:
-            os_map = {"win32": OSType.WINDOWS, "macos": OSType.MACOS, "linux": OSType.LINUX}
-            patcher.fs.os = os_map.get(platform_marker.args[0], patcher.fs.os)
-
-        if fake_fs_marker:
-            options = fake_fs_marker.args[0] if fake_fs_marker.args else {}
-
-            for key, val in options.items():
-                if key == "create_dirs":
-                    # Special case: create directories
-                    for dir_path in val:
-                        patcher.fs.makedirs(dir_path, mode=755, exist_ok=True)
-                        # Verify the fake filesystem does its thing
-                        assert os.path.exists(dir_path) is True
-                elif hasattr(patcher.fs, key):
-                    setattr(patcher.fs, key, val)
-                else:
-                    raise AttributeError(f"fake_fs has no attribute '{key}'")
-
-        yield patcher.fs
 
 
 def get_url_result(url="", host=SAB_HOST, port=SAB_PORT):
@@ -403,12 +230,6 @@ def wait_for(
         if time.time() > deadline:
             pytest.fail(err_msg)
         time.sleep(interval)
-
-
-@pytest.fixture
-def sleepless(monkeypatch):
-    monkeypatch.setattr(time, "sleep", lambda _: None)
-    yield
 
 
 def make_mock_nzo(**overrides) -> mock.Mock:

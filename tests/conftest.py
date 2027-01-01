@@ -20,6 +20,7 @@ tests.conftest - Setup pytest fixtures
 These have to be separate otherwise SABnzbd is started multiple times!
 """
 
+import copy
 import os
 import random
 import shutil
@@ -33,10 +34,14 @@ from warnings import warn
 
 import pytest
 import requests
+from pyfakefs.fake_filesystem import OSType
+from pyfakefs.fake_filesystem_unittest import Patcher
 
 import sabnzbd
+import sabnzbd.cfg as cfg
 import sabnzbd.sessionstore as sessionstore
-from sabnzbd.constants import DB_HISTORY_NAME, DEF_ADMIN_DIR, DEF_INI_FILE
+from sabnzbd.config import Option
+from sabnzbd.constants import DB_HISTORY_NAME, DEF_ADMIN_DIR, DEF_INI_FILE, NORMAL_PRIORITY
 from sabnzbd.filesystem import load_data, save_data
 from sabnzbd.misc import port_is_free
 from tests.testhelper import (
@@ -53,23 +58,23 @@ from tests.testhelper import (
     wait_for,
 )
 
-# Re-export the shared fixtures so they are registered suite-wide. These are
-# defined in testhelper.py; importing them here (in conftest) makes them
-# available to every test without needing a wildcard import. The autouse
-# fixtures (config_env, platform_env) are what apply the @pytest.mark.config
-# and @pytest.mark.platform markers, so they must be globally visible.
-from tests.testhelper import config_env, platform_env, fake_fs, sleepless  # noqa: F401
+# Random values are the same in every run with the same seed. The pytest-xdist workers inherit it.
+TEST_SEED = os.environ.setdefault("TEST_SEED", str(random.randrange(10**6)))
 
 
-def pytest_configure(config):
-    """Make randomized test parameters identical across pytest-xdist workers"""
-    testrunuid = None
-    workerinput = getattr(config, "workerinput", None)
-    if workerinput:
-        testrunuid = workerinput.get("testrunuid")
-    testrunuid = testrunuid or os.environ.get("PYTEST_XDIST_TESTRUNUID")
-    if testrunuid:
-        random.seed(testrunuid)
+def pytest_report_header():
+    return f"random values: repeat this run with the environment variable TEST_SEED={TEST_SEED}"
+
+
+def pytest_collectstart(collector):
+    """Random parameters do not depend on which other files are collected"""
+    random.seed(TEST_SEED + collector.nodeid)
+
+
+@pytest.fixture(autouse=True)
+def seed_random(request):
+    """Random values do not depend on which other tests ran before"""
+    random.seed(TEST_SEED + request.node.nodeid)
 
 
 def pytest_sessionstart(session):
@@ -84,6 +89,124 @@ def pytest_collection_modifyitems(items):
     The workers get a file at a time, so SABnzbd is only started once for all tests in it."""
     tests_per_file = Counter(item.path for item in items)
     items.sort(key=lambda item: (not item.path.name.startswith("test_functional"), -tests_per_file[item.path]))
+
+
+@pytest.fixture(autouse=True)
+def config_env(monkeypatch, request):
+    """Change config-values on the fly, per test"""
+    monkeypatch.setattr(sabnzbd.config, "CONFIG", sabnzbd.config.SABnzbdConfig())
+
+    # Add default categories
+    sabnzbd.config.ConfigCat("*", {"order": 0, "pp": "3", "script": "None", "priority": NORMAL_PRIORITY})
+    sabnzbd.config.ConfigCat("movies", {"order": 1})
+    sabnzbd.config.ConfigCat("tv", {"order": 2})
+    sabnzbd.config.ConfigCat("audio", {"order": 3})
+    sabnzbd.config.ConfigCat("software", {"order": 4})
+
+    for attr in dir(cfg):
+        if isinstance(getattr(cfg, attr), Option):
+            option = copy.copy(getattr(cfg, attr))
+            monkeypatch.setattr(cfg, attr, option)
+            sabnzbd.config.add_to_database(option.section, option.keyword, option)
+
+    marker = request.node.get_closest_marker("config")
+    if marker is None:
+        # No config changes for this test
+        yield
+        return
+
+    if marker.args:
+        config = marker.args[0]
+
+        if callable(config):
+            if not hasattr(request.node, "callspec"):
+                raise RuntimeError("Dynamic config requires parameterized test")
+            config = config(request.node.callspec.params)
+    else:
+        if not hasattr(request.node, "callspec"):
+            raise RuntimeError("@pytest.mark.config requires parameterized 'config'")
+        config = request.node.callspec.params.get("config")
+        if config is None:
+            raise RuntimeError("Missing 'config' param for @pytest.mark.config")
+
+    # Setting up as requested
+    for item, val in config.items():
+        getattr(cfg, item).set(val)
+
+    yield
+
+
+@pytest.fixture(autouse=True)
+def platform_env(monkeypatch, request):
+    """Change platform-values on the fly, per test"""
+    marker = request.node.get_closest_marker("platform")
+    if marker is None:
+        # No platform changes for this test
+        yield
+        return
+
+    if marker.args:
+        platform_name = marker.args[0]
+
+        if callable(platform_name):
+            if not hasattr(request.node, "callspec"):
+                raise RuntimeError("Dynamic platform requires parameterized test")
+            platform_name = platform_name(request.node.callspec.params)
+    else:
+        if not hasattr(request.node, "callspec"):
+            raise RuntimeError("@pytest.mark.platform requires parameterized 'platform'")
+        platform_name = request.node.callspec.params.get("platform")
+        if platform_name is None:
+            raise RuntimeError("Missing 'platform' param for @pytest.mark.platform")
+
+    if platform_name == "win32":
+        monkeypatch.setattr(sabnzbd, "WINDOWS", True)
+        monkeypatch.setattr(sabnzbd, "MACOS", False)
+    elif platform_name == "macos":
+        monkeypatch.setattr(sabnzbd, "WINDOWS", False)
+        monkeypatch.setattr(sabnzbd, "MACOS", True)
+    elif platform_name == "linux":
+        monkeypatch.setattr(sabnzbd, "WINDOWS", False)
+        monkeypatch.setattr(sabnzbd, "MACOS", False)
+    else:
+        raise ValueError(f"Unknown platform: {platform_name}")
+
+    yield platform_name
+
+
+@pytest.fixture()
+def fake_fs(request):
+    """Create fake filesystem"""
+    fake_fs_marker = request.node.get_closest_marker("fake_fs")
+    platform_marker = request.node.get_closest_marker("platform")
+
+    with Patcher() as patcher:
+        if platform_marker:
+            os_map = {"win32": OSType.WINDOWS, "macos": OSType.MACOS, "linux": OSType.LINUX}
+            patcher.fs.os = os_map.get(platform_marker.args[0], patcher.fs.os)
+
+        if fake_fs_marker:
+            options = fake_fs_marker.args[0] if fake_fs_marker.args else {}
+
+            for key, val in options.items():
+                if key == "create_dirs":
+                    # Special case: create directories
+                    for dir_path in val:
+                        patcher.fs.makedirs(dir_path, mode=755, exist_ok=True)
+                        # Verify the fake filesystem does its thing
+                        assert os.path.exists(dir_path) is True
+                elif hasattr(patcher.fs, key):
+                    setattr(patcher.fs, key, val)
+                else:
+                    raise AttributeError(f"fake_fs has no attribute '{key}'")
+
+        yield patcher.fs
+
+
+@pytest.fixture
+def sleepless(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    yield
 
 
 @pytest.fixture(scope="session")
