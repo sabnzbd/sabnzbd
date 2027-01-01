@@ -1198,7 +1198,10 @@ def handle_server(params, new_svr=False):
 
     if params.get("enable") == "1":
         if not get_fastest_addrinfo(
-            host, int_conv(port), int_conv(params.get("timeout"), default=DEF_NETWORKING_TEST_TIMEOUT)
+            host,
+            int_conv(port),
+            int_conv(params.get("timeout"), default=DEF_NETWORKING_TEST_TIMEOUT),
+            outgoing_ip=cfg.outgoing_nntp_ip(),
         ):
             return report(params, error=T('Server address "%s:%s" is not valid.') % (host, port))
 

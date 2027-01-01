@@ -235,7 +235,7 @@ class Server:
         if not cfg.ipv6_servers():
             family = socket.AF_INET
 
-        self.addrinfo = get_fastest_addrinfo(self.host, self.port, self.timeout, family)
+        self.addrinfo = get_fastest_addrinfo(self.host, self.port, self.timeout, family, cfg.outgoing_nntp_ip())
         if not self.addrinfo:
             self.bad_cons += self.threads
             # Notify next call to maybe_block_server

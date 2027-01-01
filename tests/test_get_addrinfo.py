@@ -110,7 +110,7 @@ class TestGetFastestAddrinfo:
             port = server.getsockname()[1]
             assert get_fastest_addrinfo("127.0.0.1", port, timeout=0.05, force=True) is None
             server.listen()
-            addrinfo = get_fastest_addrinfo("127.0.0.1", port, timeout=2, force=True)
+            addrinfo = get_fastest_addrinfo("127.0.0.1", port, timeout=2, outgoing_ip="127.0.0.1", force=True)
             assert (addrinfo.ipaddress, addrinfo.port) == ("127.0.0.1", port)
             assert 0 < addrinfo.connection_time < 2
 
