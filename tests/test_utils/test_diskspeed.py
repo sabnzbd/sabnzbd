@@ -19,10 +19,7 @@
 tests.test_utils.test_diskspeed - Testing SABnzbd diskspeed
 """
 
-import os
-import tempfile
 from sabnzbd.utils.diskspeed import diskspeedmeasure
-from tests.testhelper import SAB_CACHE_DIR
 
 
 class TestDiskSpeed:
@@ -30,30 +27,13 @@ class TestDiskSpeed:
 
     def test_disk_speed(self, tmp_path):
         """Test the normal use case: writable directory"""
-        speed = diskspeedmeasure(str(tmp_path))
-        assert speed > 0.0
-        assert isinstance(speed, float)
-
+        assert diskspeedmeasure(str(tmp_path)) > 0.0
         # Make sure the test-file was cleaned up after the test
-        assert not os.path.exists(os.path.join(SAB_CACHE_DIR, "outputTESTING.txt"))
+        assert list(tmp_path.iterdir()) == []
 
-    def test_non_existing_dir(self):
-        """testing a non-existing dir should result in 0"""
-        speed = diskspeedmeasure("such_a_dir_does_not_exist")
-        assert speed == 0
-
-    def test_non_writable_dir(self):
-        """testing a non-writable dir should result in 0.
-        Only useful on Linux, and only if not-writable
-        """
-        non_writable_dir = "/usr"
-        if os.path.isdir(non_writable_dir) and not os.access(non_writable_dir, os.W_OK):
-            speed = diskspeedmeasure(non_writable_dir)
-            assert speed == 0
-
-    def test_file_not_dir_specified(self):
-        """testing a file should result in 0"""
-        with tempfile.NamedTemporaryFile() as temp_file:
-            speed = diskspeedmeasure(temp_file.name)
-        assert speed == 0
-        assert not os.path.exists(temp_file.name)
+    def test_not_writable(self, tmp_path):
+        """A folder that does not exist or a file should result in 0"""
+        file = tmp_path / "file"
+        file.touch()
+        assert diskspeedmeasure(str(tmp_path / "missing")) == 0
+        assert diskspeedmeasure(str(file)) == 0

@@ -20,8 +20,11 @@ Testing SABnzbd correct extension functionality module
 """
 
 import os
+
 import pytest
+
 import sabnzbd.utils.file_extension as file_extension
+from tests.testhelper import SAB_DATA_DIR
 
 
 class Test_File_Extension:
@@ -43,22 +46,18 @@ class Test_File_Extension:
 
     def test_what_is_most_likely_extension(self):
         # These are real-content files, where the contents determine the extension
-        filename = "tests/data/test_file_extension/apeeengeee"  # A PNG
-        assert os.path.isfile(filename)
-        assert file_extension.what_is_most_likely_extension(filename) == ".png"
+        for filename, extension in (
+            ("apeeengeee", ".png"),
+            ("somepeedeef", ".pdf"),
+            ("my_matroska", ".mkv"),
+            ("sometxtfile", ".txt"),
+            ("some_nzb_file", ".nzb"),
+        ):
+            path = os.path.join(SAB_DATA_DIR, "test_file_extension", filename)
+            assert file_extension.what_is_most_likely_extension(path) == extension, filename
 
-        filename = "tests/data/test_file_extension/somepeedeef"  # Some PDF
-        assert os.path.isfile(filename)
-        assert file_extension.what_is_most_likely_extension(filename) == ".pdf"
-
-        filename = "tests/data/test_file_extension/my_matroska"  # my Matroska MKV
-        assert os.path.isfile(filename)
-        assert file_extension.what_is_most_likely_extension(filename) == ".mkv"
-
-        filename = "tests/data/test_file_extension/sometxtfile"  # a txt file
-        assert os.path.isfile(filename)
-        assert file_extension.what_is_most_likely_extension(filename) == ".txt"
-
-        filename = "tests/data/test_file_extension/some_nzb_file"  # a NZB file
-        assert os.path.isfile(filename)
-        assert file_extension.what_is_most_likely_extension(filename) == ".nzb"
+    def test_what_is_most_likely_extension_prefers_popular(self, monkeypatch):
+        binary_file = os.path.join(SAB_DATA_DIR, "test_file_extension", "apeeengeee")
+        for possible, expected in (([".weird", ".mkv"], ".mkv"), ([".weird", ".odd"], ".weird"), ([], "")):
+            monkeypatch.setattr(file_extension, "all_possible_extensions", lambda _: possible)
+            assert file_extension.what_is_most_likely_extension(binary_file) == expected, possible

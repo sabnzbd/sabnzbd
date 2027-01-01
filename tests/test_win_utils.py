@@ -20,6 +20,7 @@ tests.test_win_utils - Testing Windows utils
 """
 
 import sys
+from unittest import mock
 
 import pytest
 
@@ -62,5 +63,8 @@ class TestAPIReg:
         assert not ar.get_connection_info(second_ini, True)
 
     def test_get_install_lng(self):
-        """Not much to test yet.."""
-        assert ar.get_install_lng() == "en"
+        for value, expected in (("1043", "nl"), ("2052", "zh_CN"), ("9999", "en")):
+            with mock.patch("winreg.OpenKey"), mock.patch("winreg.QueryValueEx", return_value=(value, 1)):
+                assert ar.get_install_lng() == expected, value
+        with mock.patch("winreg.OpenKey", side_effect=OSError):
+            assert ar.get_install_lng() == "en"

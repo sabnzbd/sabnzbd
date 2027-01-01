@@ -263,7 +263,7 @@ def make_mock_nzo(**overrides) -> mock.Mock:
     nzo.direct_unpacker = None
     nzo.unpack_dir_info = None
     nzo.bytes = nzo.bytes_downloaded = nzo.bytes_tried = nzo.bytes_par2 = nzo.bytes_missing = 0
-    nzo.bad_articles = 0
+    nzo.bad_articles = nzo.encrypted = 0
     nzo.download_path = SAB_CACHE_DIR
     for key, value in overrides.items():
         setattr(nzo, key, value)

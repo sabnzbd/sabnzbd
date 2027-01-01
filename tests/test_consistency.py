@@ -30,6 +30,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 import sabnzbd
+from sabnzbd.interface import SPECIAL_BOOL_LIST, SPECIAL_LIST_LIST, SPECIAL_VALUE_LIST
 from sabnzbd.skintext import SKIN_TEXT
 from tests.testhelper import SAB_HOST, SAB_PORT
 
@@ -85,9 +86,7 @@ class TestSkintext:
 @pytest.mark.usefixtures("run_sabnzbd")
 class TestWiki:
     def test_added_wiki_entries(self):
-        """Test that every option has a Wiki entry, and removed options are removed from the wiki"""
-        wiki_diff = {}
-        config_diff = {}
+        """Test that every option has a Wiki entry"""
         for url in ("general", "switches", "special"):
             config_tree = lxml.html.fromstring(
                 requests.get(
@@ -99,7 +98,9 @@ class TestWiki:
             config_labels = [
                 label.lower().strip().strip(" ()") for label in config_tree.xpath("//fieldset//label/text()")
             ]
-            config_labels = [label for label in config_labels if label]
+            config_labels = {label for label in config_labels if label}
+            if url == "special":
+                assert config_labels == {*SPECIAL_BOOL_LIST, *SPECIAL_VALUE_LIST, *SPECIAL_LIST_LIST}
 
             # Parse the version info to get the right Wiki version
             version = re.search(r"(\d+\.\d+)\.(\d+)([a-zA-Z]*)(\d*)", sabnzbd.__version__).group(1)
@@ -112,11 +113,5 @@ class TestWiki:
 
             # Special-page needs different label locator
             label_element = "code" if "special" in url else "strong"
-            wiki_labels = [label.lower() for label in wiki_tree.xpath("//tbody/tr/td[1]/%s/text()" % label_element)]
-
-            wiki_diff[url] = set(config_labels) - set(wiki_labels)
-            assert not wiki_diff[url]
-
-            # There can be a difference, for example Windows-only options are not shown on macOS
-            config_diff[url] = set(wiki_labels) - set(config_labels)
-            # Add print() to see this difference
+            wiki_labels = {label.lower() for label in wiki_tree.xpath("//tbody/tr/td[1]/%s/text()" % label_element)}
+            assert not config_labels - wiki_labels, url
