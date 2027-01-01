@@ -229,6 +229,9 @@ class TestRSS:
             ({}, ("custom", "", "", *accept, ""), "", ("custom", None, None, DEFAULT_PRIORITY)),
             (feed_options, ("", "", "", *accept, ""), "TV", ("movies", 1, "feed.py", LOW_PRIORITY)),
             (without_cat, ("", "", "", *accept, ""), "TV", ("tv", 1, "feed.py", LOW_PRIORITY)),
+            (without_cat, ("", "", "", *accept, ""), "", (None, 1, "feed.py", LOW_PRIORITY)),
+            (without_cat, ("", "", "", "A", "other", ""), "", (None, 1, "feed.py", LOW_PRIORITY)),
+            ({**feed_options, "cat": "custom"}, ("", "", "", *accept, ""), "", ("custom", 1, "feed.py", LOW_PRIORITY)),
             (feed_options, ("custom", "0", "rule.py", *accept, 1), "TV", ("custom", 0, "rule.py", HIGH_PRIORITY)),
             (feed_options, ("custom", "", "", *accept, ""), "TV", ("custom", 1, "feed.py", LOW_PRIORITY)),
             # The category is only used for the priority if no rule matched
@@ -394,6 +397,17 @@ class TestRSS:
             "other-a",
             "other-b",
             "release-a",
+            "shared",
+        ]
+
+        # Jobs of other feeds are also duplicates
+        add_feed("Second", *urls)
+        repo.clear_feed("Feed")
+        repo.upsert(make_entry("Feed", "http://example.test/elsewhere", title="Release"))
+        reader.process_feed("Second")
+        assert sorted(job.link.rpartition("/")[2] for job in repo.get_feed_jobs("Second")) == [
+            "other-a",
+            "other-b",
             "shared",
         ]
 
