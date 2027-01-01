@@ -19,14 +19,13 @@
 tests.test_utils.test_pystone - Testing SABnzbd pystone
 """
 
+from unittest import mock
+
 from sabnzbd.utils.pystone import pystones
 
 
 class TestPystone:
     def test_pystone(self):
-        """Tests for performance with various loop sizes"""
-        loops = [10, 1000, 50000, 100000]
-        for loop in loops:
-            benchtime, stones = pystones(loop)
-            assert benchtime > 0
-            assert stones > 0
+        with mock.patch("sabnzbd.utils.pystone.perf_counter", side_effect=[0, 1, 1, 3]):
+            # Each loop of the benchmark is a stone, without the time of the empty loop
+            assert pystones(1000) == (1, 1000)

@@ -19,6 +19,11 @@
 tests.test_utils.test_checkdir - Testing SABnzbd checkdir
 """
 
+import sys
+from unittest import mock
+
+import pytest
+
 from sabnzbd.utils.checkdir import isFAT
 
 
@@ -28,10 +33,19 @@ class TestIsFAT:
     def test_not_fat(self, tmp_path, capsys):
         """The test system is not expected to run on FAT"""
         assert isFAT(str(tmp_path)) is False
+        assert isFAT("such_a_dir_does_not_exist") is False
         # isFAT prints in its exception handler, so no output means no exception was raised
         assert capsys.readouterr().out == ""
 
-    def test_non_existing_dir(self, capsys):
-        """A non-existing dir is not FAT"""
-        assert isFAT("such_a_dir_does_not_exist") is False
-        assert capsys.readouterr().out == ""
+    @pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows only")
+    def test_fat_windows(self, tmp_path):
+        for filesystem, expected in (("FAT32", True), ("FAT", True), ("exFAT", False), ("NTFS", False)):
+            with mock.patch("win32api.GetVolumeInformation", return_value=("", 0, 0, 0, filesystem)):
+                assert isFAT(str(tmp_path)) is expected, filesystem
+
+    def test_fat_linux(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        for filesystem, expected in (("vfat", True), ("exfat", False), ("ext4", False)):
+            output = ["Filesystem Type 1K-blocks", "/dev/sda1 %s 488263616" % filesystem]
+            with mock.patch("sabnzbd.utils.checkdir.getcmdoutput", return_value=output):
+                assert isFAT(str(tmp_path)) is expected, filesystem

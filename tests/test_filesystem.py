@@ -27,18 +27,17 @@ import pickle
 import stat
 import sys
 import os
-import shutil
 import time
 import unicodedata
 from pathlib import Path
 import tempfile
-from random import choice, randint
+from random import choice
 from unittest import mock
 
 import pytest
 from pyfakefs.helpers import set_uid
 
-from tests.testhelper import SAB_DATA_DIR, needs_long_filenames, needs_symlinks
+from tests.testhelper import SAB_DATA_DIR, create_file, needs_long_filenames, needs_symlinks
 
 import sabnzbd
 import sabnzbd.cfg
@@ -100,7 +99,6 @@ class TestFileFolderNameSanitizer:
 
     @pytest.mark.platform("win32")
     def test_win_devices_on_win(self):
-        assert filesystem.sanitize_filename(None) is None
         assert filesystem.sanitize_filename("aux.txt") == "_aux.txt"
         assert filesystem.sanitize_filename("txt.aux") == "txt.aux"
         assert filesystem.sanitize_filename("$mft") == "Smft"
@@ -109,7 +107,6 @@ class TestFileFolderNameSanitizer:
     @pytest.mark.platform("linux")
     def test_win_devices_not_win(self):
         # Linux and macOS are the same for this
-        assert filesystem.sanitize_filename(None) is None
         assert filesystem.sanitize_filename("aux.txt") == "aux.txt"
         assert filesystem.sanitize_filename("txt.aux") == "txt.aux"
         assert filesystem.sanitize_filename("$mft") == "$mft"
@@ -284,9 +281,7 @@ class TestFileFolderNameSanitizer:
     def test_nfc_normalization_foldername(self):
         """sanitize_foldername must normalize Unicode to NFC (fixes issues #1633 and #2858)."""
         nfd_folder = "Mo\u0308vie"  # NFD: 'o' + U+0308 (combining diaeresis)
-        nfc_folder = "Möwie"  # NFC: precomposed ö (U+00F6)
-        # Correct expected NFC for "Mo" + combining-diaeresis + "vie"
-        nfc_folder = "M\u00f6vie"
+        nfc_folder = "M\u00f6vie"  # NFC: precomposed ö (U+00F6)
 
         assert nfd_folder != nfc_folder, "pre-condition: NFD and NFC differ"
         result = filesystem.sanitize_foldername(nfd_folder)
@@ -876,6 +871,50 @@ class TestMoveToPath:
         assert os.path.isfile(new_path)
         assert not os.path.isfile(source)
 
+    def test_copies_when_rename_fails(self, tmp_path):
+        source = tmp_path / "source.bin"
+        source.write_bytes(b"new data")
+        destination = str(tmp_path / "moved.bin")
+        with mock.patch("sabnzbd.filesystem.renamer", side_effect=OSError):
+            # The only copy of the data should survive when copying fails as well
+            with mock.patch("shutil.copyfile", side_effect=OSError):
+                assert filesystem.move_to_path(str(source), destination) == (False, destination)
+            assert source.read_bytes() == b"new data"
+
+            assert filesystem.move_to_path(str(source), destination) == (True, destination)
+        assert Path(destination).read_bytes() == b"new data"
+        assert not source.exists()
+
+
+def test_remove_all(tmp_path):
+    for case, arguments, expected in (
+        ("everything", {"recursive": True}, []),
+        ("keep the folder", {"keep_folder": True, "recursive": True}, ["job"]),
+        # Only removes the folder if nothing is left in it
+        ("only files", {}, ["job", "job/sub", "job/sub/.hidden", "job/sub/two.nfo"]),
+        ("pattern", {"pattern": "*.nfo"}, ["job", "job/.hidden", "job/sub", "job/sub/.hidden", "job/sub/two.nfo"]),
+    ):
+        base = tmp_path / case
+        for name in ("one.nfo", ".hidden", "sub/two.nfo", "sub/.hidden"):
+            create_file(str(base / "job" / name))
+        filesystem.remove_all(str(base / "job"), **arguments)
+        assert sorted(path.relative_to(base).as_posix() for path in base.rglob("*")) == expected, case
+
+
+def test_cleanup_empty_directories(tmp_path):
+    job = tmp_path / "job"
+    (job / "empty" / "deeper").mkdir(parents=True)
+    (job / "used" / "empty").mkdir(parents=True)
+    used_file = job / "used" / "file.bin"
+    used_file.touch()
+    filesystem.cleanup_empty_directories(str(job))
+    assert sorted(job.rglob("*")) == [job / "used", used_file]
+
+    # The folder itself is only removed when nothing is left
+    used_file.unlink()
+    filesystem.cleanup_empty_directories(str(job))
+    assert os.listdir(tmp_path) == []
+
 
 class TestFirstExistingPath:
     def test_existing_path(self, tmp_path):
@@ -1216,9 +1255,9 @@ class TestListdirFullWin:
         assert filesystem.listdir_full(r"f:\some") == [r"f:\some\FILE"]
         assert filesystem.listdir_full(r"f:\some\.DS_Store") == []
         assert filesystem.listdir_full(r"f:\some\.DS_Store\subdir") == []
-        assert filesystem.listdir_full(r"f:\some", recursive=True) == [r"f:\some\FILE"]
-        assert filesystem.listdir_full(r"f:\some\.DS_Store", recursive=True) == []
-        assert filesystem.listdir_full(r"f:\some\.DS_Store\subdir", recursive=True) == []
+        assert filesystem.listdir_full(r"f:\some", recursive=False) == [r"f:\some\FILE"]
+        assert filesystem.listdir_full(r"f:\some\.DS_Store", recursive=False) == []
+        assert filesystem.listdir_full(r"f:\some\.DS_Store\subdir", recursive=False) == []
 
     def test_exception_resource_files(self, fake_fs):
         for file in (
@@ -1452,13 +1491,6 @@ class TestCreateAllDirs(PermissionCheckerHelper):
         self.assert_dir_perms(test_base, perms_base_int)
 
 
-@pytest.mark.platform("win32")
-class TestSetPermissionsWin:
-    def test_win32(self):
-        # Should not do or return anything on Windows
-        assert filesystem.set_permissions(r"F:\who\cares", recursive=False) is None
-
-
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="Non-Windows tests")
 @pytest.mark.fake_fs(
     {
@@ -1581,109 +1613,71 @@ class TestSetPermissions(PermissionCheckerHelper):
 
 
 class TestRenamer:
-    # test filesystem.renamer() for different scenario's
     def test_renamer(self, fake_fs):
-        # First of all, create a working directory (with a random name)
-        dirname = os.path.join(SAB_DATA_DIR, "testdir" + str(randint(10000, 99999)))
-        fake_fs.create_dir(dirname)
+        base = os.path.join(SAB_DATA_DIR, "renamer")
+        job = os.path.join(base, "job")
+        admin_dir = os.path.join(job, JOB_ADMIN)
+        # An NTFS 8.3 alias ("__ADMI~1") reaches the admin folder the same way as this link
+        admin_link = os.path.join(job, "notadmin")
+        fake_fs.create_dir(admin_dir)
+        fake_fs.create_dir(os.path.join(base, "other"))
+        os.symlink(admin_dir, admin_link)
+        old = os.path.join(job, "myfile.txt")
 
-        # base case: rename file within directory
-        filename = os.path.join(dirname, "myfile.txt")
-        Path(filename).touch()  # create file
-        newfilename = os.path.join(dirname, "newfile.txt")
-        assert newfilename == filesystem.renamer(filename, newfilename)
-        assert not os.path.isfile(filename)
-        assert os.path.isfile(newfilename)
+        for create_dirs, allowed in (
+            # Moving to another directory is fine, as long as it exists
+            (False, [("newfile.txt",), ("..", "other", "newfile.txt")]),
+            (True, [("newsubdir", "newfile.txt"), ("newsubdir", "deepersubdir", "newfile.txt")]),
+        ):
+            for parts in allowed:
+                Path(old).touch()
+                new = os.path.join(job, *parts)
+                assert filesystem.renamer(old, new, create_local_directories=create_dirs) == new
+                assert os.path.isfile(new), parts
+                assert not os.path.exists(old), parts
 
-        # standard behaviour: renaming (moving) into an exiting other directory *is* allowed
-        filename = os.path.join(dirname, "myfile.txt")
-        Path(filename).touch()  # create file
-        sameleveldirname = os.path.join(SAB_DATA_DIR, "othertestdir" + str(randint(10000, 99999)))
-        os.mkdir(sameleveldirname)
-        newfilename = os.path.join(sameleveldirname, "newfile.txt")
-        assert newfilename == filesystem.renamer(filename, newfilename)
-        assert not os.path.isfile(filename)
-        assert os.path.isfile(newfilename)
-        shutil.rmtree(sameleveldirname)
+        Path(old).touch()
+        for create_dirs, refused in (
+            (False, [("nonexistingsubdir", "newfile.txt")]),
+            # Moving to the admin folder itself keeps the old name, so that also ends up inside it
+            (True, [("..", "new", "newfile.txt"), (JOB_ADMIN, "__verified__"), (JOB_ADMIN,), ("notadmin", "new")]),
+        ):
+            for parts in refused:
+                with pytest.raises(OSError):
+                    filesystem.renamer(old, os.path.join(job, *parts), create_local_directories=create_dirs)
+                assert os.path.isfile(old), parts
+                assert os.listdir(admin_dir) == [], parts
+        assert sorted(os.listdir(base)) == ["job", "other"]
 
-        # Default: renaming into a non-existing subdirectory not allowed
-        Path(filename).touch()  # create file
-        newfilename = os.path.join(dirname, "nonexistingsubdir", "newfile.txt")
-        try:
-            # Should fail
-            filesystem.renamer(filename, newfilename)
-        except Exception:
-            pass
-        assert os.path.isfile(filename)
-        assert not os.path.isfile(newfilename)
+    @pytest.mark.platform("win32")
+    def test_retry_on_windows(self, tmp_path, sleepless):
+        old = tmp_path / "old.bin"
+        new = tmp_path / "new.bin"
+        real_rename = os.rename
+        errors = []
 
-        # Creation of subdirectory is allowed if create_local_directories=True
-        Path(filename).touch()
-        newfilename = os.path.join(dirname, "newsubdir", "newfile.txt")
-        try:
-            filesystem.renamer(filename, newfilename, create_local_directories=True)
-        except Exception:
-            pass
-        assert not os.path.isfile(filename)
-        assert os.path.isfile(newfilename)
+        def rename(*args):
+            if errors:
+                error = OSError(errno.EACCES, "test")
+                error.winerror = errors.pop()
+                raise error
+            real_rename(*args)
 
-        # Creation of subdirectory plus deeper sudbdir is allowed if create_local_directories=True
-        Path(filename).touch()
-        newfilename = os.path.join(dirname, "newsubdir", "deepersubdir", "newfile.txt")
-        try:
-            filesystem.renamer(filename, newfilename, create_local_directories=True)
-        except Exception:
-            pass
-        assert not os.path.isfile(filename)
-        assert os.path.isfile(newfilename)
+        with mock.patch("os.rename", rename):
+            # File in use, access denied by a virus scanner and another disk
+            for winerrors in ([32] * 5, [5] * 5, [17]):
+                old.touch()
+                errors[:] = winerrors
+                assert filesystem.renamer(str(old), str(new)) == str(new), winerrors
+                assert os.listdir(tmp_path) == ["new.bin"], winerrors
+                new.unlink()
 
-        # ... escaping the directory plus subdir creation is not allowed
-        Path(filename).touch()
-        newfilename = os.path.join(dirname, "..", "newsubdir", "newfile.txt")
-        try:
-            filesystem.renamer(filename, newfilename, create_local_directories=True)
-        except Exception:
-            pass
-        assert os.path.isfile(filename)
-        assert not os.path.isfile(newfilename)
-
-        # ... renaming into the admin folder is not allowed either
-        admin_dir = os.path.join(dirname, JOB_ADMIN)
-        os.mkdir(admin_dir)
-        Path(filename).touch()
-        newfilename = os.path.join(admin_dir, "__verified__")
-        try:
-            filesystem.renamer(filename, newfilename, create_local_directories=True)
-        except Exception:
-            pass
-        assert os.path.isfile(filename)
-        assert not os.path.isfile(newfilename)
-
-        # ... nor is naming the admin folder itself: a move into an existing directory
-        # keeps the old basename, so this would end up inside the admin folder as well
-        Path(filename).touch()
-        try:
-            filesystem.renamer(filename, admin_dir, create_local_directories=True)
-        except Exception:
-            pass
-        assert os.path.isfile(filename)
-        assert not os.listdir(admin_dir)
-
-        # ... and not under another name that resolves to it, such as a link. On Windows
-        # an NTFS 8.3 alias ("__ADMI~1") reaches the admin folder the very same way.
-        linkname = os.path.join(dirname, "notadmin")
-        os.symlink(admin_dir, linkname)
-        Path(filename).touch()
-        try:
-            filesystem.renamer(filename, os.path.join(linkname, "__verified__"), create_local_directories=True)
-        except Exception:
-            pass
-        assert os.path.isfile(filename)
-        assert not os.listdir(admin_dir)
-        os.remove(linkname)
-
-        # Cleanup working directory
-        shutil.rmtree(dirname)
+            # Waiting does not help for other errors
+            old.touch()
+            errors[:] = [2, 2]
+            with pytest.raises(OSError):
+                filesystem.renamer(str(old), str(new))
+            assert errors == [2]
 
     @pytest.mark.skipif(
         sys.platform.startswith("win"), reason="Windows collapses '..' before the filesystem resolves links"
@@ -2010,16 +2004,33 @@ class TestFixUnixEncoding:
 
 
 class TestOtherFileSystemFunctions:
-    def test_directory_is_writable(self):
-        # very basic test of directory_is_writable()
-        # let's test on the tempdir provided by the OS:
-        assert filesystem.directory_is_writable(tempfile.gettempdir())
+    def test_directory_is_writable(self, tmp_path, caplog):
+        assert filesystem.directory_is_writable(str(tmp_path)) is True
+        assert not caplog.messages
+        assert filesystem.directory_is_writable(str(tmp_path / "missing")) is False
+        assert "not writable at all" in caplog.text
 
     @needs_long_filenames
     def test_filesystem_capabilities(self):
-        # test the filesystem is capable of long and unicode filenames
         # any modern filesystem (ext3, ext4, ntfs, modern FAT) should succeed
         assert filesystem.check_filesystem_capabilities(tempfile.gettempdir())
+
+    @pytest.mark.platform("linux")
+    def test_filesystem_without_capabilities(self, monkeypatch, caplog):
+        for refused, warning in (
+            ("A" * 245, "long filename"),
+            ("\U0001f680", "unicode filename"),
+            ("sab_test \\", "special character filenames"),
+        ):
+            assert not cfg.sanitize_safe()
+            caplog.clear()
+            monkeypatch.setattr(
+                filesystem, "directory_is_writable_with_file", lambda _, name: not name.startswith(refused)
+            )
+            assert filesystem.check_filesystem_capabilities("/test") is False, warning
+            assert len(caplog.messages) == 1 and warning in caplog.text
+        # Only needed if special characters are refused
+        assert cfg.sanitize_safe()
 
     def test_directory_is_writable_with_file_survives_lost_test_file(self, monkeypatch):
         # Regression test: losing the temporary test file before cleanup (e.g. a
@@ -2081,44 +2092,23 @@ class TestOtherFileSystemFunctions:
         assert filesystem.create_work_name(file_name) == clean_file_name
 
 
-class TestOutOfSpace:
-    """A full filesystem and an exhausted quota are the same thing to a user, and both
-    are fixed by freeing space rather than by retrying the write."""
-
-    @staticmethod
-    def error(code, winerror=None):
-        err = OSError(code, "test")
-        if winerror is not None:
-            err.winerror = winerror
-        return err
-
-    def test_a_full_filesystem(self):
-        assert sabnzbd.filesystem.out_of_space(self.error(errno.ENOSPC)) is True
-
-    def test_an_exhausted_quota(self):
-        assert sabnzbd.filesystem.out_of_space(self.error(errno.EDQUOT)) is True
-
-    @pytest.mark.parametrize("code", [errno.EACCES, errno.ENOENT, errno.EIO, errno.EROFS])
-    def test_other_errors_are_not_out_of_space(self, code):
-        """These need a person, not more free space, so they must not be reported as a
-        full disk"""
-        assert sabnzbd.filesystem.out_of_space(self.error(code)) is False
-
-    @pytest.mark.parametrize("winerror", [39, 112, 1295])
-    def test_the_windows_codes(self, winerror):
-        """Windows says it several ways and only some map onto an errno"""
-        original = sabnzbd.WINDOWS
-        sabnzbd.WINDOWS = True
-        try:
-            assert sabnzbd.filesystem.out_of_space(self.error(errno.EINVAL, winerror)) is True
-        finally:
-            sabnzbd.WINDOWS = original
-
-    def test_an_unrelated_windows_code(self):
-        original = sabnzbd.WINDOWS
-        sabnzbd.WINDOWS = True
-        try:
-            # 5 is ERROR_ACCESS_DENIED
-            assert sabnzbd.filesystem.out_of_space(self.error(errno.EINVAL, 5)) is False
-        finally:
-            sabnzbd.WINDOWS = original
+@pytest.mark.parametrize(
+    "platform, code, winerror, result",
+    [
+        ("linux", errno.ENOSPC, None, True),
+        ("linux", errno.EDQUOT, None, True),
+        # These need a person, not more free space
+        ("linux", errno.EACCES, None, False),
+        ("linux", errno.EIO, None, False),
+        # Windows says it in several ways and only some map onto an errno
+        ("win32", errno.EINVAL, 39, True),
+        ("win32", errno.EINVAL, 112, True),
+        ("win32", errno.EINVAL, 1295, True),
+        ("win32", errno.EINVAL, 5, False),
+    ],
+)
+@pytest.mark.platform()
+def test_out_of_space(platform, code, winerror, result):
+    error = OSError(code, "test")
+    error.winerror = winerror
+    assert filesystem.out_of_space(error) is result

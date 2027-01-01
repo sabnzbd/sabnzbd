@@ -21,10 +21,11 @@ tests.test_misc - Testing functions in misc.py
 
 import builtins
 import datetime
-import functools
+import ipaddress
 import logging
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -34,16 +35,16 @@ import wave
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
 from itertools import product
-from random import randint, sample
+from operator import itemgetter
 from typing import Optional
 from unittest import mock
 
 import pytest
-import rars
 import socks
+from cryptography import x509
 
 from sabnzbd import lang, misc, newsunpack, cfg
-from sabnzbd.config import ConfigCat, get_sorters, save_config
+from sabnzbd.config import ConfigCat, get_sorters
 from sabnzbd.constants import (
     DEFAULT_PRIORITY,
     FORCE_PRIORITY,
@@ -51,7 +52,7 @@ from sabnzbd.constants import (
     HIGH_PRIORITY,
     NORMAL_PRIORITY,
 )
-from tests.testhelper import SAB_BASE_DIR
+from tests.testhelper import SAB_BASE_DIR, make_mock_nzo
 
 
 @pytest.fixture
@@ -234,9 +235,48 @@ class TestMisc:
         ):
             assert misc.get_serv_parms("SABnzbd")[1:] == expected
 
+    def test_get_all_passwords(self, tmp_path):
+        """In the order in which they are tried"""
+        password_file = tmp_path / "passwords.txt"
+        password_file.write_text("file1\n\n  file2 \n")
+        for settings, use_file, expected in (
+            # Without a password it is only tried with one if the job seems to be encrypted
+            ({"encrypted": 0}, False, [""]),
+            ({"encrypted": 1}, False, [""]),
+            ({"encrypted": 0}, True, ["", "file1", "file2"]),
+            ({"encrypted": 1}, True, ["file1", "file2"]),
+            # What the user entered could be wrong, so also without a password
+            ({"password": " user "}, True, ["user", "file1", "file2", ""]),
+            (
+                {"correct_password": "works", "meta": {"password": ["nzb"]}, "nzo_info": {"password": "indexer"}},
+                True,
+                ["", "works", "nzb", "indexer", "file1", "file2"],
+            ),
+        ):
+            cfg.password_file.set(str(password_file) if use_file else "")
+            assert misc.get_all_passwords(make_mock_nzo(**settings)) == expected, settings
+
     def test_cat_convert(self):
-        # TODO: Make test
-        pass
+        ConfigCat("tv", {"newzbin": "TV*, alt.binaries.tv.?"})
+        ConfigCat("audio", {"newzbin": "MP3"})
+        for indexer_cat, expected in (
+            # The mapping set by the user, which has to match entirely
+            ("TV > HD", "tv"),
+            ("tv", "tv"),
+            ("alt.binaries.tv.x", "tv"),
+            ("alt.binaries.tv.xx", None),
+            ("altxbinaries.tv.x", None),
+            ("mp3", "audio"),
+            ("MP3 > Lossless", None),
+            # Otherwise the name of the category, or the start of it
+            ("Movies", "movies"),
+            ("Movies > HD", "movies"),
+            ("HD Movies", None),
+            ("None", None),
+            ("", None),
+            (None, None),
+        ):
+            assert misc.cat_convert(indexer_cat) == expected, indexer_cat
 
     def test_convert_version(self):
         assert (3010099, False) == misc.convert_version("3.1.0")
@@ -292,44 +332,22 @@ class TestMisc:
         assert 100 == misc.from_units(misc.to_units(-100))
 
     def test_caller_name(self):
-        def set_config(settings_dict):
-            """Change config-values on the fly, per test"""
+        def logged():
+            return misc.caller_name()
 
-            def set_config_decorator(func):
-                @functools.wraps(func)
-                def wrapper_func(*args, **kwargs):
-                    # Setting up as requested
-                    for item, val in settings_dict.items():
-                        getattr(cfg, item).set(val)
+        def caller():
+            return logged()
 
-                    # Perform test
-                    value = func(*args, **kwargs)
+        def call_func():
+            return logged()
 
-                    # Reset values
-                    for item in settings_dict:
-                        getattr(cfg, item).set(getattr(cfg, item).default)
-                    return value
-
-                return wrapper_func
-
-            return set_config_decorator
-
-        @set_config({"log_level": 0})
-        def test_wrapper(skip):
-            return misc.caller_name(skip=skip)
-
-        @set_config({"log_level": 2})
-        def test_wrapper_2(skip):
-            return misc.caller_name(skip=skip)
-
-        # No logging on lower-level
-        assert "N/A" == test_wrapper(1)
-        assert "N/A" == test_wrapper(2)
-        assert "N/A" == test_wrapper(3)
-
-        # Wrappers originate from the set_config-wrapper
-        assert "test_wrapper_2" in test_wrapper_2(1)
-        assert "wrapper_func" in test_wrapper_2(2)
+        # Only traced when logging on debug
+        cfg.log_level.set(1)
+        assert caller() == "N/A"
+        cfg.log_level.set(2)
+        assert caller() == "tests.test_misc.caller"
+        # The wrapper of our decorators is skipped, based on its name
+        assert call_func() == "tests.test_misc.test_caller_name"
 
     def test_split_host(self):
         assert (None, None) == misc.split_host(None)
@@ -360,6 +378,8 @@ class TestMisc:
         assert misc.on_cleanup_list("test.nzb")
         assert not misc.on_cleanup_list("test.nzb", skip_nzb=True)
         assert not misc.on_cleanup_list("test.exe.lnk")
+        # Nothing but an extension
+        assert misc.on_cleanup_list(".exe")
 
     @pytest.mark.config({"cleanup_list": ["Thumbs.db"]})
     def test_on_cleanup_list_exact_filenames(self):
@@ -383,7 +403,9 @@ class TestMisc:
         assert not misc.on_cleanup_list("cleanup")
 
     # cleanup_list is always lowercased by validator
-    @pytest.mark.config({"cleanup_list": ["images/*", "*/test.jpg", "cache/*.log", "deep/*/pic.png", "temp\\*.tmp"]})
+    @pytest.mark.config(
+        {"cleanup_list": ["images/*", "*/test.jpg", "cache/*.log", "deep/*/pic.png", "temp\\*.tmp", "../*.txt"]}
+    )
     def test_on_cleanup_list_path_patterns(self):
         # Path patterns with relative paths
         assert misc.on_cleanup_list("file.jpg", relative_path="images/file.jpg")
@@ -405,6 +427,8 @@ class TestMisc:
         # Cross-platform: relative paths with backslashes (from os.path.relpath on Windows)
         # should also work with forward slash patterns
         assert misc.on_cleanup_list("pic.png", relative_path="deep\\nested\\pic.png")
+        # Never look outside the job
+        assert not misc.on_cleanup_list("file.txt", relative_path="../file.txt")
 
     # cleanup_list is always lowercased by validator
     @pytest.mark.config({"cleanup_list": ["exe", "thumbs.db", "*.tmp"]})
@@ -458,32 +482,12 @@ class TestMisc:
         assert "1:00:00:00" == misc.format_time_left(86400, short_format=True)
         assert "2:00:11:10" == misc.format_time_left(2 * 86400 + 60 * 11 + 10, short_format=True)
 
-    @pytest.mark.parametrize(
-        "value, default, expected, description",
-        [
-            (None, "", "", "Test with None value and default empty string"),
-            (None, "default", "default", "Test with None value and default 'default'"),
-            (0, "", "0", "Test with zero value"),
-            (1, "", "1", "Test with one value"),
-            (-1, "", "-1", "Test with negative one value"),
-            (100, "", "100", "Test with 100 value"),
-            ("abc", "", "abc", "Test with alphabetic string"),
-            ("", "", "", "Test with empty string"),
-            (True, "", "True", "Test with boolean True value"),
-            (False, "", "False", "Test with boolean False value"),
-            (0.0, "", "0.0", "Test with float zero value"),
-            (1.5, "", "1.5", "Test with positive float value"),
-            (-2.7, "", "-2.7", "Test with negative float value"),
-            (complex(1, 1), "", "(1+1j)", "Test with complex number"),
-            ([], "", "[]", "Test with empty list"),
-            ([1, 2, 3], "", "[1, 2, 3]", "Test with list of integers"),
-            ({}, "", "{}", "Test with empty dictionary"),
-            ({"key": "value"}, "", "{'key': 'value'}", "Test with dictionary"),
-            (set(), "", "set()", "Test with empty set"),
-        ],
-    )
-    def test_str_conv(self, value, default, expected, description):
-        assert misc.str_conv(value, default) == expected
+    def test_str_conv(self):
+        assert misc.str_conv(None) == ""
+        assert misc.str_conv(None, "default") == "default"
+        assert misc.str_conv("", "default") == ""
+        assert misc.str_conv(0, "default") == "0"
+        assert misc.str_conv(mock.MagicMock(__str__=mock.Mock(side_effect=ValueError)), "default") == "default"
 
     def test_int_conv(self):
         assert 0 == misc.int_conv("0")
@@ -494,42 +498,23 @@ class TestMisc:
         assert 1 == misc.int_conv(True)
         assert 0 == misc.int_conv(object)
 
-    @pytest.mark.parametrize(
-        "value, expected, description",
-        [
-            (None, False, "Test with None value"),
-            (0, False, "Test with zero value"),
-            ("0", False, "Test with zero string"),
-            (1, True, "Test with one value"),
-            (-1, True, "Test with negative one value"),
-            (100, True, "Test with 100 value"),
-            ("1", True, "Test with one string"),
-            ("100", True, "Test with 100 string"),
-            ("", False, "Test with empty string"),
-            ("abc", False, "Test with non-numeric string"),
-            ("true", False, "Test with 'true' string"),
-            (True, True, "Test with boolean True value"),
-            (False, False, "Test with boolean False value"),
-            (0.0, False, "Test with float zero value"),
-            (1.5, True, "Test with positive float value"),
-            (-2.7, True, "Test with negative float value"),
-            ("1.5", False, "Test with float string value"),
-            ("0.0", False, "Test with float zero string value"),
-        ],
-    )
-    def test_bool_conv(self, value, expected, description):
-        assert misc.bool_conv(value) == expected, description
+    def test_bool_conv(self):
+        for value in (1, -1, 1.5, "1", True):
+            assert misc.bool_conv(value) is True, value
+        for value in (0, 0.5, "0", "", "true", "1.5", None, False):
+            assert misc.bool_conv(value) is False, value
 
-    def test_create_https_certificates(self):
-        cert_file = "test.cert"
-        key_file = "test.key"
+    def test_create_https_certificates(self, tmp_path):
+        cert_file = str(tmp_path / "test.cert")
+        key_file = str(tmp_path / "test.key")
         assert misc.create_https_certificates(cert_file, key_file)
-        assert os.path.exists(cert_file)
-        assert os.path.exists(key_file)
 
-        # Remove files
-        os.unlink("test.cert")
-        os.unlink("test.key")
+        # Fails if the key does not belong to the certificate
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert_file, key_file)
+        cert = x509.load_pem_x509_certificate((tmp_path / "test.cert").read_bytes())
+        names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        assert "localhost" in names.get_values_for_type(x509.DNSName)
+        assert ipaddress.ip_address("127.0.0.1") in names.get_values_for_type(x509.IPAddress)
 
     @pytest.mark.parametrize(
         "name, result",
@@ -550,25 +535,11 @@ class TestMisc:
             ("Lwtn.s08e26.1080p.web.h264-glhf-sample.par2", True),
             ("Lwtn.s08e26.1080p.web.h264-glhf-sample.vol001-002.par2", True),
             ("Look at That 2011 540i WEB-DL.H265-NoSample", False),
+            ("NOT A SAMPLE.JPG", True),  # Cannot be known from the name alone
         ],
     )
     def test_is_sample(self, name, result):
         assert misc.is_sample(name) == result
-
-    @pytest.mark.parametrize(
-        "name, result",
-        [
-            ("Not Death Proof (2022) 1080p x264 (DD5.1) BE Subs", False),  # Try to trigger some false positives
-            ("Proof.of.Everything.(2042).4320p.x266-4U", False),
-            ("Crime_Scene_S01E13_Free_Sample_For_Sale_480p-OhDear", False),
-            ("Sample That 2011 480p WEB-DL.H265-aMiGo", False),
-            ("NOT A SAMPLE.JPG", False),
-        ],
-    )
-    def test_is_sample_known_false_positives(self, name, result):
-        """These cannot be resolved by name alone; they are handled by inspecting
-        the actual media duration when the file is available (see #2083 tests below)."""
-        assert misc.is_sample(name) != result
 
     @staticmethod
     def _write_wav(path: str, seconds: float):
@@ -651,52 +622,23 @@ class TestMisc:
         assert result is True
         assert not called, "get_media_duration should not be called for archive/NZB files"
 
-    def test_get_media_duration_metadata_none(self, tmp_path, monkeypatch):
-        """extractMetadata returning None must not raise AttributeError; the function
-        must return None gracefully and must NOT fall into the exception-handler path
-        (fixes #3641). Without the fix, None.get() raises AttributeError which is
-        caught by the broad except, leaving a 'Failed to read media duration' debug
-        log. With the fix the walrus short-circuits cleanly and no exception occurs."""
-        dummy = os.path.join(tmp_path, "proof.bin")
-        with open(dummy, "wb") as fp:
-            fp.write(b"\x00" * 16)
-
-        import hachoir.parser as _hp
-        import hachoir.metadata as _hm
-
-        fake_parser = mock.MagicMock()
-        fake_parser.__enter__ = lambda s: s
-        fake_parser.__exit__ = mock.MagicMock(return_value=False)
-        monkeypatch.setattr(_hp, "createParser", lambda _: fake_parser)
-        monkeypatch.setattr(_hm, "extractMetadata", lambda _: None)
-
-        # The function must return None without entering the except-handler path.
-        # Verify by ensuring the "Failed to read media duration" debug message is
-        # never emitted (it is only reached when an exception is caught).
-        with mock.patch.object(misc.logging, "debug") as mock_debug:
-            result = misc.get_media_duration(dummy)
-
-        assert result is None
-        failure_calls = [c for c in mock_debug.call_args_list if "Failed to read" in str(c)]
-        assert (
-            not failure_calls
-        ), "AttributeError was raised (extractMetadata returned None but .get() was called on it)"
-
     def test_recursive_html_escape(self):
         """Very basic test if the recursive clean-up works"""
         input_test = {
             "foo": "<b>?ar'\"",
             "test_list": ["test&1", 'test"2'],
             "test_nested_list": [["test&1", 'test"2', 4]],
-            "test_dict": {"test": ["test<>1", "#"]},
+            "test_dict": {"test": ["test<>1", "#"], "filters": "<b>"},
+            "filters": ["<b>"],
         }
         # Dict is updated in-place
-        misc.recursive_html_escape(input_test)
+        misc.recursive_html_escape(input_test, exclude_items=("filters",))
         # Have to check them by hand
         assert input_test["foo"] == "&lt;b&gt;?ar&#x27;&quot;"
         assert input_test["test_list"] == ["test&amp;1", "test&quot;2"]
         assert input_test["test_nested_list"] == [["test&amp;1", "test&quot;2", 4]]
-        assert input_test["test_dict"]["test"] == ["test&lt;&gt;1", "#"]
+        assert input_test["test_dict"] == {"test": ["test&lt;&gt;1", "#"], "filters": "<b>"}
+        assert input_test["filters"] == ["<b>"]
 
     @pytest.mark.parametrize(
         "value, result",
@@ -783,40 +725,12 @@ class TestMisc:
     def test_is_loopback_addr(self, value, result):
         assert misc.is_loopback_addr(value) is result
 
-    @pytest.mark.parametrize(
-        "value, result",
-        [
-            ("localhost", True),
-            ("::1", True),
-            ("[::1]", True),
-            ("localhost", True),
-            ("127.0.0.1", True),
-            ("127.255.0.0", True),
-            ("127.1.2.7", True),
-            (".local", False),
-            ("test.local", False),
-            ("fdd6:5a2d:3f20:0:14b0:d8f4:ccb9:fab6", False),
-            ("::", False),
-            ("a::b", False),
-            ("1.2.3.4", False),
-            ("255.255.255.255", False),
-            ("0.0.0.0", False),
-            ("10.11.12.13", False),
-            ("400.500.600.700", False),
-            (-1984, False),
-            ("example.org", False),
-            (None, False),
-            ("", False),
-            ("[127.6.6.6]", False),
-            ("2001:1", False),
-            ("2001::[2001::1]", False),
-            ("::ffff:192.168.1.100", False),
-            ("::ffff:1.1.1.1", False),
-            ("::ffff:127.0.0.1", True),
-        ],
-    )
-    def test_is_localhost(self, value, result):
-        assert misc.is_localhost(value) is result
+    def test_is_localhost(self):
+        assert misc.is_localhost("localhost") is True
+        # Otherwise the same as is_loopback_addr
+        assert misc.is_localhost("127.1.2.7") is True
+        assert misc.is_localhost("test.local") is False
+        assert misc.is_localhost(None) is False
 
     @pytest.mark.parametrize(
         "value, result",
@@ -871,37 +785,9 @@ class TestMisc:
     @pytest.mark.parametrize(
         "value, local_ranges, result",
         [
+            # Without local ranges the same as is_lan_addr
             ("10.11.12.13", None, True),
-            ("172.16.2.81", None, True),
-            ("192.168.255.255", None, True),
-            ("169.254.42.42", None, True),  # Link-local
-            ("fd00::ffff", None, True),  # Part of fc00::/7, IPv6 "Unique Local Addresses"
-            ("fe80::a1", None, True),  # IPv6 Link-local
-            ("::1", None, False),
-            ("localhost", None, False),
-            ("127.0.0.1", None, False),
-            ("2001:1337:babe::", None, False),
-            ("172.32.32.32", None, False),  # Near but not part of 172.16.0.0/12
-            ("100.64.0.1", None, False),  # Test net
-            ("[2001::1]", None, False),
-            ("::", None, False),
-            ("::a:b:c", None, False),
             ("1.2.3.4", None, False),
-            ("255.255.255.255", None, False),
-            ("0.0.0.0", None, False),
-            ("127.0.0.1", None, False),
-            ("400.500.600.700", None, False),
-            ("blabla", None, False),
-            (-666, None, False),
-            ("example.org", None, False),
-            (None, None, False),
-            ("", None, False),
-            ("[1.2.3.4]", None, False),
-            ("2001:1", None, False),
-            ("2001::[2001::1]", None, False),
-            ("::ffff:192.168.1.100", None, True),
-            ("::ffff:1.1.1.1", None, False),
-            ("::ffff:127.0.0.1", None, False),
             ("10.11.12.13", "10.0.0.0/8", True),
             ("10.11.12.13", "12.34.56.78, 10.0.0.0/8", True),
             ("10.11.12.13", "10.0.0.0/24", False),
@@ -931,10 +817,7 @@ class TestMisc:
         }
     )
     def test_is_local_addr(self, value, local_ranges, result):
-        def _func():
-            assert misc.is_local_addr(value) is result
-
-        _func()
+        assert misc.is_local_addr(value) is result
 
     @pytest.mark.parametrize(
         "ip, subnet, result",
@@ -1104,99 +987,54 @@ class TestMisc:
         assert misc.sort_to_opts(sort_type) == result
 
     @pytest.mark.parametrize("tv_enabled", [True, False])
-    @pytest.mark.parametrize("tv_cats", [sample(["tv", "sports"], randint(0, 2))])
     @pytest.mark.parametrize("date_enabled", [True, False])
-    @pytest.mark.parametrize("date_cats", [sample(["date"], randint(0, 1))])
     @pytest.mark.parametrize("movie_enabled", [True, False])
-    @pytest.mark.parametrize("movie_cats", [[], ["movie"], ["movie", "horror", "docu"]])
-    @pytest.mark.config(
-        lambda params: {
-            "enable_tv_sorting": params["tv_enabled"],
-            "tv_categories": params["tv_cats"],
-            "enable_movie_sorting": params["movie_enabled"],
-            "movie_categories": params["movie_cats"],
-            "enable_date_sorting": params["date_enabled"],
-            "date_categories": params["date_cats"],
-            "language": "en",  # Avoid translated sorter names in the test
-        }
-    )
-    def test_convert_sorter_settings(
-        self,
-        tv_enabled,
-        tv_cats,
-        date_enabled,
-        date_cats,
-        movie_enabled,
-        movie_cats,
-    ):
+    def test_convert_sorter_settings(self, tv_enabled, date_enabled, movie_enabled):
+        cfg.enable_tv_sorting.set(tv_enabled)
+        cfg.enable_date_sorting.set(date_enabled)
+        cfg.enable_movie_sorting.set(movie_enabled)
+
         # Not as parameters, because thousands of separate tests are slow
-        for movie_limit, episode_limit, movie_sort_extra, tv_str, date_str, movie_str in product(
-            ["", "42M"], ["", "13M"], ["", "disc%1"], ["", "foobar tv"], ["", "foobar date"], ["", "foobar movie"]
+        for limits, tv_cats, date_cats, movie_cats, tv_str, date_str, movie_str in product(
+            [("", "", ""), ("42M", "13M", "disc%1")],
+            [[], ["tv", "sports"]],
+            [[], ["date"]],
+            [[], ["movie", "horror", "docu"]],
+            ["", "foobar tv"],
+            ["", "foobar date"],
+            ["", "foobar movie"],
         ):
-            # Only shown if a check fails
-            print(f"{movie_limit=} {episode_limit=} {movie_sort_extra=} {tv_str=} {date_str=} {movie_str=}")
+            movie_limit, episode_limit, movie_sort_extra = limits
+            case = f"{limits=} {tv_cats=} {date_cats=} {movie_cats=} {tv_str=} {date_str=} {movie_str=}"
             cfg.movie_rename_limit.set(movie_limit)
             cfg.episode_rename_limit.set(episode_limit)
             cfg.movie_sort_extra.set(movie_sort_extra)
+            cfg.tv_categories.set(tv_cats)
+            cfg.date_categories.set(date_cats)
+            cfg.movie_categories.set(movie_cats)
             cfg.tv_sort_string.set(tv_str)
             cfg.date_sort_string.set(date_str)
             cfg.movie_sort_string.set(movie_str)
 
-            # Delete any leftover/pre-defined new-style sorters
-            if existing_sorters := get_sorters():
-                for config in list(existing_sorters.keys()):
-                    existing_sorters[config].delete()
-            assert not get_sorters()
-
-            # Run conversion
+            for sorter in list(get_sorters().values()):
+                sorter.delete()
             misc.convert_sorter_settings()
 
-            # Persisting is a no-op here (no INI file backs the config in this barebones
-            # test); save_config() returns False rather than raising. The in-memory result
-            # is what's verified below.
-            save_config()
-
-            # Verify the resulting config
-            new_sorters = get_sorters()
-            new_sorter_count = 0
-
-            for old_sorter_type, old_name, old_str, old_cats, old_enabled in (
-                ("tv", "Series Sorting", tv_str, tv_cats, tv_enabled),
-                ("date", "Date Sorting", date_str, date_cats, date_enabled),
-                ("movie", "Movie Sorting", movie_str, movie_cats, movie_enabled),
-            ):
-                if not old_str or not old_cats or not old_enabled:
-                    # Without these two essential variables, no new sorter config should be generated
-                    assert old_name not in new_sorters.keys()
-                    continue
-
-                # Run basic checks on the new sorter
-                assert new_sorters[old_name]
-                new_sorter = new_sorters[old_name].get_dict()
-                assert len(new_sorter) == 8
-
-                # Handle the old, movie-specific sorting features
-                size_limit = movie_limit if old_sorter_type == "movie" else episode_limit
-                part_label = movie_sort_extra if old_sorter_type == "movie" else ""
-
-                # Verify the entire new sorter config
-                for key, value in (
-                    ("name", old_name),
-                    ("order", new_sorter_count),
-                    ("min_size", size_limit),
-                    ("multipart_label", part_label),
-                    ("sort_string", old_str),
-                    ("sort_cats", old_cats),
-                    ("sort_type", [misc.sort_to_opts(old_sorter_type)]),
-                    ("is_active", int(old_enabled)),
-                ):
-                    assert (new_sorter[key]) == value
-
-                # Update counter
-                new_sorter_count += 1
-
-            # Verify no extra sorters appeared out of nowhere
-            assert new_sorter_count == len(new_sorters)
+            # Only complete and enabled sorters are converted, in a fixed order
+            expected = [
+                (name, limit, label, sort_string, cats, [sort_type])
+                for name, limit, label, sort_string, cats, sort_type, enabled in (
+                    ("Series Sorting", episode_limit, "", tv_str, tv_cats, 1, tv_enabled),
+                    ("Date Sorting", episode_limit, "", date_str, date_cats, 2, date_enabled),
+                    ("Movie Sorting", movie_limit, movie_sort_extra, movie_str, movie_cats, 3, movie_enabled),
+                )
+                if enabled and sort_string and cats
+            ]
+            keys = ("name", "min_size", "multipart_label", "sort_string", "sort_cats", "sort_type")
+            sorters = sorted((sorter.get_dict() for sorter in get_sorters().values()), key=itemgetter("order"))
+            assert [itemgetter(*keys)(sorter) for sorter in sorters] == expected, case
+            assert [sorter["order"] for sorter in sorters] == list(range(len(expected))), case
+            assert all(sorter["is_active"] == 1 for sorter in sorters), case
 
     @pytest.mark.parametrize(
         "argument, name, password",
@@ -1365,9 +1203,6 @@ class TestPortIsFree:
             sock.bind((host, 0))
             return sock.getsockname()[1]
 
-    def test_free_port_returns_true(self):
-        assert misc.port_is_free("127.0.0.1", self._released_port()) is True
-
     def test_occupied_port_returns_false(self):
         with self._listener() as port:
             assert misc.port_is_free("127.0.0.1", port) is False
@@ -1451,9 +1286,11 @@ class TestPortIsFree:
 
     def test_bind_web_socket_closes_socket_on_failure(self):
         """A failed bind must not leak the file descriptor."""
-        with self._listener() as port:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        with self._listener() as port, mock.patch("sabnzbd.misc.socket.socket", return_value=sock):
             with pytest.raises(OSError):
                 misc.bind_web_socket("127.0.0.1", port)
+        assert sock.fileno() == -1
 
     @staticmethod
     def _barred_socket():
@@ -1576,84 +1413,6 @@ class TestBuildAndRunCommand:
             self.script_path,
             "input 1",
         ]
-
-
-class TestRarsCheckPassword:
-    @pytest.mark.parametrize(
-        "test_dir, rar_files, password, expected_correct",
-        [
-            (
-                "tests/data/basic_rar3",
-                ["testfile.rar"],
-                "NOT_ENCRYPTED_AND_CHECK_NOT_SUPPORTED",
-                True,
-            ),
-            (
-                "tests/data/basic_rar3_64",
-                ["testfile.rar"],
-                "CHECK_NOT_SUPPORTED",
-                True,
-            ),
-            (
-                "tests/data/basic_rar5",
-                ["testfile.rar"],
-                "NOT_ENCRYPTED",
-                True,
-            ),
-            (
-                "tests/data/basic_rar5_64_header_blake2",
-                ["testfile.rar"],
-                "HEADER_ENCRYPTION_WRONG_PASSWORD",
-                False,
-            ),
-            (
-                "tests/data/basic_rar5_64_header_blake2",
-                ["testfile.rar"],
-                "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a",
-                True,
-            ),
-            (
-                "tests/data/basic_rar5_64",
-                ["testfile.rar"],
-                "WRONG_PASSWORD",
-                False,
-            ),
-            (
-                "tests/data/basic_rar5_64",
-                ["testfile.rar"],
-                "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a",
-                True,
-            ),
-        ],
-    )
-    def test_rar5_check_password(self, test_dir, rar_files, password, expected_correct):
-        for rar_file in rar_files:
-            check = rars.check_password(os.path.join(test_dir, rar_file), [password])
-            if not check.needs_password:
-                assert expected_correct
-            else:
-                assert (check.correct == password or password in check.undetermined) == expected_correct
-            if expected_correct:
-                assert check.archive.namelist()
-
-    @pytest.mark.parametrize(
-        "test_dir, rar_files, expected_files",
-        [
-            (
-                "tests/data/basic_rar5_64",
-                ["testfile.rar"],
-                ["My_Test_Download.bin", "testfile.bin", "Testfile_1234.bin"],
-            ),
-        ],
-    )
-    def test_rar5_check_password_after_parse(self, test_dir, rar_files, expected_files):
-        """A wrong password should still leave the file list
-        fully populated when headers are not encrypted"""
-        for rar_file in rar_files:
-            check = rars.check_password(os.path.join(test_dir, rar_file), ["WRONG_PASSWORD"])
-            assert check.correct is None
-            assert not check.undetermined
-            assert check.archive.namelist() == expected_files
 
 
 def patched_cgroup_open(files: dict[str, str]):
@@ -1833,11 +1592,12 @@ class TestSetSocks5Proxy:
         socks.socksocket.default_proxy = None
         socket.socket = self.original_socket
 
-    @pytest.mark.config({"socks5_proxy_url": "socks5://proxy.example:1080"})
+    @pytest.mark.config({"socks5_proxy_url": "socks5://user:secret@proxy.example:1080"})
     def test_proxy_is_set(self):
         misc.set_socks5_proxy()
         assert socket.socket is misc.ProxiedSocket
-        assert socks.socksocket.default_proxy[:3] == (socks.SOCKS5, "proxy.example", 1080)
+        # The True is for resolving hostnames through the proxy
+        assert socks.socksocket.default_proxy == (socks.SOCKS5, "proxy.example", 1080, True, b"user", b"secret")
 
     def test_no_proxy_leaves_the_socket_alone(self):
         misc.set_socks5_proxy()

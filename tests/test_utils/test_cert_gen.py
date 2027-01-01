@@ -19,51 +19,21 @@
 tests.test_cert_gen - Testing Certificate generation
 """
 
-import os
-import pytest
 import datetime
 
-from cryptography import x509
-from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives.asymmetric import rsa
-
 from sabnzbd.utils.certgen import generate_key, generate_local_cert
-from tests.testhelper import SAB_CACHE_DIR
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestCertGen:
-    def test_generate_key_default(self):
-        # Generate private key with default key_size and file name
-        private_key = generate_key(output_file=os.path.join(SAB_CACHE_DIR, "test_key.pem"))
-        assert private_key.key_size == 2048
+    def test_generate_key(self, tmp_path):
+        assert generate_key(output_file=str(tmp_path / "default.pem")).key_size == 2048
+        assert generate_key(key_size=1024, output_file=str(tmp_path / "custom.pem")).key_size == 1024
 
-    @pytest.mark.parametrize("key_size, file_name", [(1024, "test_123_key.pem"), (4096, "123_key.pem")])
-    def test_generate_key_custom(self, key_size, file_name):
-        # Generate private key
-        private_key = generate_key(key_size=key_size, output_file=os.path.join(SAB_CACHE_DIR, file_name))
-
-        # validate generated private key
-        assert private_key.key_size == key_size
-        assert os.path.isfile(os.path.join(SAB_CACHE_DIR, file_name))
-
-    def test_generate_local_cert(self):
-        # Generate private key
-        private_key = generate_key(output_file=os.path.join(SAB_CACHE_DIR, "test_key.pem"))
-
-        # Generate local certificate using private key
-        output_file = os.path.join(SAB_CACHE_DIR, "test_cert.cert")
-        local_cert = generate_local_cert(private_key, output_file=output_file)
-        assert local_cert
-
-        # Validating generated key file
-        public_key = local_cert.public_key()
-        assert isinstance(public_key, rsa.RSAPublicKey)
-
-        # Validate certificate file
-        with open(output_file, "rb") as cert_file:
-            cert_content = cert_file.read()
-            cert = x509.load_pem_x509_certificate(cert_content, default_backend())
-
-            # Validate that the timestamp at which the certificate stops being valid (expiration date) is in future
-            assert datetime.datetime.now(datetime.UTC) < cert.not_valid_after_utc
+    def test_generate_local_cert(self, tmp_path):
+        # The resulting files are tested in test_misc, together with the key
+        cert = generate_local_cert(
+            generate_key(output_file=str(tmp_path / "key.pem")), days_valid=10, output_file=str(tmp_path / "cert.pem")
+        )
+        now = datetime.datetime.now(datetime.UTC)
+        assert cert.not_valid_before_utc <= now
+        assert datetime.timedelta(days=9) < cert.not_valid_after_utc - now <= datetime.timedelta(days=10)
