@@ -877,7 +877,7 @@ class TestDiskspaceCheckScenarios:
             assert result.full_dir == ("/download" if autoresume else None)
             sabnzbd.notifier.send_notification.assert_called_once()
             sabnzbd.emailer.diskfull_mail.assert_called_once()
-            for used in (sabnzbd.notifier, sabnzbd.emailer, self.mock_scheduler):
+            for used in (sabnzbd.notifier, sabnzbd.emailer, self.mock_scheduler, self.mock_downloader):
                 used.reset_mock()
 
     def test_complete_dir_is_not_asked_below_90_percent(self):

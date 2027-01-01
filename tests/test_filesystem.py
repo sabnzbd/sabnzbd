@@ -24,6 +24,7 @@ import datetime
 import errno
 import io
 import pickle
+import shutil
 import stat
 import sys
 import os
@@ -1653,22 +1654,26 @@ class TestRenamer:
     def test_retry_on_windows(self, tmp_path, sleepless):
         old = tmp_path / "old.bin"
         new = tmp_path / "new.bin"
-        real_rename = os.rename
         errors = []
 
-        def rename(*args):
-            if errors:
-                error = OSError(errno.EACCES, "test")
-                error.winerror = errors.pop()
-                raise error
-            real_rename(*args)
+        def failing(function):
+            def wrapper(*args):
+                if errors:
+                    error = OSError(errno.EACCES, "test")
+                    error.winerror = errors.pop()
+                    raise error
+                return function(*args)
 
-        with mock.patch("os.rename", rename):
+            return wrapper
+
+        # Renaming is tried first, after that moving
+        with mock.patch("os.rename", failing(os.rename)), mock.patch("shutil.move", failing(shutil.move)):
             # File in use, access denied by a virus scanner and another disk
             for winerrors in ([32] * 5, [5] * 5, [17]):
                 old.touch()
                 errors[:] = winerrors
                 assert filesystem.renamer(str(old), str(new)) == str(new), winerrors
+                assert errors == [], winerrors
                 assert os.listdir(tmp_path) == ["new.bin"], winerrors
                 new.unlink()
 
