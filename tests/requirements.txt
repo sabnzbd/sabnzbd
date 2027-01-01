@@ -8,8 +8,6 @@ werkzeug
 pytest-httpserver
 flaky
 xmltodict
-tavern
-tavalidate
 lxml
 black
 pytest-mock

@@ -19,23 +19,112 @@
 tests.test_functional_config - Basic testing if Config pages work
 """
 
-from playwright.sync_api import Error as PlaywrightError, expect
-from pytest_httpserver import HTTPServer
-
-
 import os
 import re
+import time
+
+import pytest
+from playwright.sync_api import Error as PlaywrightError, Page, expect
+from pytest_httpserver import HTTPServer
+
 from tests.testhelper import (
     SAB_DATA_DIR,
     SAB_HOST,
     SAB_PORT,
     SAB_NEWSSERVER_HOST,
     SAB_NEWSSERVER_PORT,
-    SABnzbdBaseTest,
     create_and_read_nzb_fp,
     get_api_result,
     wait_for,
 )
+
+
+@pytest.mark.usefixtures("run_sabnzbd")
+class SABnzbdBaseTest:
+    """Base of all tests that use the interface in a browser"""
+
+    @pytest.fixture(autouse=True)
+    def _setup_page(self, run_sabnews, page: Page):
+        """Fail the test if any page or API-call crashed, or if there was an error in the JavaScript"""
+        errors = []
+        page.on(
+            "response", lambda response: response.status >= 500 and errors.append(f"{response.status} {response.url}")
+        )
+        page.on("pageerror", lambda error: errors.append(f"{error} on {page.url}"))
+        self.page = page
+        yield
+        assert not errors
+
+    def open_page(self, url):
+        self.page.goto(url)
+
+    def click_expecting_dialog(self, locator, accept: bool = False, timeout: int = 15):
+        """Click something that raises a JS confirm()/alert and answer it.
+
+        The handler is registered before the click: a confirm() raised synchronously from
+        the click handler blocks the page, so click() only returns once it is answered.
+        """
+        answered = []
+
+        def handle_dialog(dialog):
+            answered.append(dialog.message)
+            if accept:
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+        self.page.once("dialog", handle_dialog)
+        locator.click()
+
+        # Wait through Playwright, which is what dispatches the event
+        deadline = time.time() + timeout
+        while not answered and time.time() < deadline:
+            self.page.wait_for_timeout(100)
+
+        if not answered:
+            pytest.fail("No dialog was raised within %s seconds" % timeout)
+
+
+class TestWizard(SABnzbdBaseTest):
+    def test_wizard(self):
+        # Language-selection
+        self.open_page("http://%s:%s/wizard/" % (SAB_HOST, SAB_PORT))
+        self.page.locator("#en").click()
+        self.page.locator("button.btn.btn-default").click()
+
+        # Fill server-info
+        self.page.locator("[name='host']").fill(SAB_NEWSSERVER_HOST)
+
+        # Disable SSL for testing
+        self.page.locator("[name='ssl']").click()
+
+        # This will fail if the translations failed to compile!
+        self.page.locator("a:has-text('Advanced Settings')").click()
+
+        # Change port
+        port_inp = self.page.locator("[name='port']")
+        port_inp.fill(str(SAB_NEWSSERVER_PORT))
+
+        # Test server-check
+        self.page.locator("#serverTest").click()
+        expect(self.page.locator("#serverResponse")).to_contain_text("Connection Successful", timeout=5000)
+
+        # Final page done
+        self.page.locator("#next-button").click()
+        # The first block lists the access URLs; the others are the download folders
+        expect(self.page.locator(".quoteBlock").first).to_contain_text("http://%s:%s" % (SAB_HOST, SAB_PORT))
+
+        # Go to SAB!
+        self.page.locator(".btn.btn-success").click()
+
+        # The server was really added
+        servers = get_api_result("get_config", extra_arguments={"section": "servers"})["config"]["servers"]
+        assert [(server["host"], server["port"], server["ssl"]) for server in servers] == [
+            (SAB_NEWSSERVER_HOST, SAB_NEWSSERVER_PORT, 0)
+        ]
+
+        # The other tests expect to start without a server
+        get_api_result("del_config", extra_arguments={"section": "servers", "keyword": SAB_NEWSSERVER_HOST})
 
 
 class TestBasicPages(SABnzbdBaseTest):
@@ -51,7 +140,10 @@ class TestBasicPages(SABnzbdBaseTest):
         ]
 
         for test_url in test_urls:
-            self.open_page("http://%s:%s/%s" % (SAB_HOST, SAB_PORT, test_url))
+            url = "http://%s:%s/%s" % (SAB_HOST, SAB_PORT, test_url)
+            self.open_page(url)
+            # Pages that do not exist redirect to the main page
+            assert self.page.url.rstrip("/") == url
 
     def test_base_submit_pages(self):
         # The save button is re-enabled on a 1s timer that is only scheduled once the response lands
@@ -75,11 +167,8 @@ class TestBasicPages(SABnzbdBaseTest):
                 submit_btn.click()
             self.page.clock.run_for(1000)
 
-            # For Specials page we get redirected after save, so check for no crash
-            if "special" in test_url:
-                self.no_page_crash()
-            else:
-                # For others if all is fine, the button will be back to normal
+            # The Specials page reloads after save, for others the button will be back to normal
+            if "special" not in test_url:
                 expect(submit_btn).to_have_text("Save Changes", timeout=1500)
 
 
@@ -140,7 +229,6 @@ class TestConfigCategories(SABnzbdBaseTest):
         self.page.locator("[name='newname']").nth(1).fill(self.category_name)
         with self.page.expect_navigation():
             self.page.locator("xpath=//button/text()[normalize-space(.)='Add']/parent::*").click()
-        self.no_page_crash()
 
         # Category names are stored lowercased, so the name as typed must not come back
         assert self.category_name not in self.page.content()
