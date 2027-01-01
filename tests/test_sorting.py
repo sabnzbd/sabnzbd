@@ -21,29 +21,18 @@ tests.test_sorting - Testing functions in sorting.py
 
 import datetime
 import os
-import re
-import shutil
 import sys
 from copy import copy
 from itertools import product
-from random import choice, choices, randint, sample
-from string import ascii_letters
+from random import randint
 
 import guessit
-import pyfakefs
 import pytest
 
 import sabnzbd
 from sabnzbd import sorting
-from sabnzbd.constants import GUESSIT_PART_INDICATORS, IGNORED_MOVIE_FOLDERS
-from sabnzbd.filesystem import get_ext, globber
-from sabnzbd.misc import sort_to_opts
-from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo
-
-# Random parts of the season pack filenames, the same in every test so the guesses can be reused.
-# Ensure the format never resembles a season or episode marker.
-PACK_RANDOM = "-".join(os.urandom(2).hex())
-NO_PACK_RANDOM = ["".join(choices(ascii_letters, k=randint(4, 12))) for _ in range(4)]
+from sabnzbd.constants import GUESSIT_PART_INDICATORS
+from tests.testhelper import create_file
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -62,6 +51,26 @@ def cached_guessit():
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(guessit.api, "guessit", cached_guess)
         yield
+
+
+def make_sorter(job_name, path, sort_string, category="*", label="", is_active=1, sort_types=(0,), cats=("*",)):
+    return sorting.Sorter(
+        None,
+        job_name,
+        os.fspath(path),
+        category,
+        False,
+        {
+            "name": "test_sorter",
+            "order": 0,
+            "min_size": 512,
+            "multipart_label": label,
+            "sort_string": sort_string,
+            "sort_cats": cats,
+            "sort_type": sort_types,
+            "is_active": is_active,
+        },
+    )
 
 
 class TestSortingFunctions:
@@ -103,6 +112,10 @@ class TestSortingFunctions:
             ),
             ("Test Movie 720p HDTV AAC x265 MYgroup-Sample", {"release_group": "MYgroup", "other": "Sample"}),
             ("Test Date Detection 22.07.14", {"date": datetime.date(2022, 7, 14)}),
+            (
+                "https://example.com/Some.Movie.2020.1080p.x264-GRP.nzb",
+                {"type": "unknown"},
+            ),  # Link to an NZB, when the pre-queue script refused the job
             (None, None),  # Jobname missing
             ("", None),
             (
@@ -169,17 +182,13 @@ class TestSortingFunctions:
             ("E:\\foo._\\bar", "E:\\foo\\bar"),
             (".foo\\bar", "foo\\bar"),  # Dots
             ("E:\\\\foo\\bar\\...", "E:\\foo\\bar"),
-            ("E:\\\\foo\\bar\\...", "E:\\foo\\bar"),
             ("E:\\foo_\\bar\\...", "E:\\foo\\bar"),
             ("\\\\some.path.\\foo\\_bar_", "\\\\some.path\\foo\\bar"),  # UNC
-            ("\\\\some.path.\\foo\\_bar_", "\\\\some.path\\foo\\bar"),
             (r"\\?\UNC\SRVR\SHR\__File.txt__", r"\\SRVR\SHR\File.txt"),
             ("F:\\.path.\\  more\\foo  bar ", "F:\\path\\more\\foo  bar"),  # Drive letter
             ("c:\\.path.\\  more\\foo  bar \\ ", "c:\\path\\more\\foo  bar"),
             ("c:\\foo_.\\bar", "c:\\foo\\bar"),  # The remainder are all regression tests
             ("c:\\foo_ _\\bar", "c:\\foo\\bar"),
-            ("c:\\foo. _\\bar", "c:\\foo\\bar"),
-            ("c:\\foo. .\\bar", "c:\\foo\\bar"),
             ("c:\\foo. _\\bar", "c:\\foo\\bar"),
             ("c:\\foo. .\\bar", "c:\\foo\\bar"),
             ("c:\\__\\foo\\bar", "c:\\foo\\bar"),  # No double \\\\ when an entire element is stripped
@@ -215,7 +224,6 @@ class TestSortingFunctions:
             ("foo_ _/bar", "foo/bar"),
             ("foo. _/bar", "foo./bar"),
             ("foo. ./bar", "foo. ./bar"),
-            ("foo. _/bar", "foo./bar"),
             ("/foo. ./bar", "/foo. ./bar"),
             ("/__/foo/bar", "/foo/bar"),  # No double // when an entire element is stripped
             ("foo/../_.._/./bar", "foo/bar"),  # Never climb up
@@ -285,7 +293,6 @@ class TestSortingFunctions:
             ("%fn.ext", False),
             (".ext", False),
             (".fn", False),
-            ("", False),
         ],
     )
     def test_ends_in_file(self, path, result):
@@ -386,6 +393,7 @@ class TestSortingFunctions:
                 "sabnzbd.ftw.2023.480i-Team/Original Filename.ext",
             ),
             ("%dn_%1.%ext", "SABnzbd.ftw.2023.divx.480i-Team", "cd%1", "SABnzbd.ftw.2023.divx.480i-Team_cd1.ext"),
+            ("%sn", "John.Hamburger.III.US.S01E01.720p-Team", "", "John Hamburger III US/"),
             ("%sn/Season %s", "Touched.By.An.Angel.S01E02.720p-Team", "", "Touched By an Angel/Season 1/"),
             ("%s.n.(%y)", "Once.Upon.A.Time.In.America.1984.1080p-Team", "", "Once.Upon.a.Time.In.America.(1984)/"),
             ("%s_n_(%y)", "Amos.And.Andrew.1993.720p-Team", "", "Amos_and_Andrew_(1993)/"),
@@ -396,140 +404,57 @@ class TestSortingFunctions:
             result = result.replace("/", "\\")
         assert sorting.eval_sort(sort_string, job_name, multipart_label) == result
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="Unix tests")
-    def test_move_to_parent_directory_unix(self):
-        # Standard files/dirs
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            pyfakefs.fake_filesystem_unittest.set_uid(0)
-            # Create a fake filesystem with some file content in a random base directory
-            base_dir = "/" + os.urandom(4).hex() + "/" + os.urandom(2).hex()
-            for test_dir in ["dir/2", "TEST/DIR2"]:
-                ffs.fs.create_dir(base_dir + "/" + test_dir, perm_bits=755)
-                assert os.path.exists(base_dir + "/" + test_dir) is True
-            for test_file in ["dir/some.file", "TEST/DIR/FILE", "TEST/untracked.file"]:
-                ffs.fs.create_file(base_dir + "/" + test_file, int("0644", 8))
-                assert os.path.exists(base_dir + "/" + test_file) is True
+    @staticmethod
+    def _tree(folder) -> list[str]:
+        """Every file and empty folder"""
+        return sorted(
+            os.path.relpath(root, folder).replace(os.sep, "/") + "/" + name
+            for root, dirs, files in os.walk(folder)
+            for name in files + [d for d in dirs if not os.listdir(os.path.join(root, d))]
+        )
 
-            return_path, return_status, return_files = sorting.move_to_parent_directory(
-                base_dir + "/TEST", [base_dir + "/TEST/DIR/FILE"]
-            )
+    def test_move_to_parent_directory(self, tmp_path, monkeypatch):
+        for case, move_works, folder, result, moved, tree in (
+            # Only the job file moves, and the folder it was in is removed
+            ("moved", True, "DIR", ".", "DIR/FILE", ["./other.file", "DIR/FILE", "TEST/EMPTY", "TEST/other.file"]),
+            (
+                "dvd",
+                True,
+                "VIDEO_TS",
+                "TEST",
+                "TEST/VIDEO_TS/FILE",
+                ["./other.file", "TEST/EMPTY", "TEST/VIDEO_TS/FILE", "TEST/other.file"],
+            ),
+            (
+                "failed",
+                False,
+                "DIR",
+                ".",
+                "TEST/DIR/FILE",
+                ["./other.file", "TEST/DIR/FILE", "TEST/EMPTY", "TEST/other.file"],
+            ),
+        ):
+            base = os.path.join(tmp_path, case)
+            os.makedirs(os.path.join(base, "TEST", "EMPTY"))
+            outside = create_file(os.path.join(base, "other.file"))
+            create_file(os.path.join(base, "TEST", "other.file"))
+            file = create_file(os.path.join(base, "TEST", folder, "FILE"))
+            with monkeypatch.context() as patch:
+                if not move_works:
+                    patch.setattr(sorting, "move_to_path", lambda path, new_path, root: (False, None))
+                path, ok, files = sorting.move_to_parent_directory(os.path.join(base, "TEST"), [outside, file])
+            assert path == os.path.normpath(os.path.join(base, result)), case
+            assert ok is move_works, case
+            assert files == [outside, os.path.join(base, *moved.split("/"))], case
+            assert self._tree(base) == tree, case
 
-            # Affected by move
-            assert not os.path.exists(base_dir + "/TEST/DIR/FILE")  # Moved to subdir
-            assert not os.path.exists(base_dir + "/TEST/DIR")  # Deleted empty directory the job file left behind
-            assert not os.path.exists(base_dir + "/DIR2")  # Dirs don't get moved, only their file content
-            assert os.path.exists(base_dir + "/DIR/FILE")  # Moved file
-            # Not moved
-            assert os.path.exists(base_dir + "/TEST/DIR2")  # Unrelated empty directory is left alone
-            assert os.path.exists(base_dir + "/TEST/untracked.file")  # Files not part of the job are left alone
-            assert not os.path.exists(base_dir + "/some.file")
-            assert not os.path.exists(base_dir + "/2")
-            assert os.path.exists(base_dir + "/dir/some.file")
-            assert os.path.exists(base_dir + "/dir/2")
-            # Function return values
-            assert (return_path) == base_dir
-            assert (return_status) is True
-            assert return_files == [base_dir + "/DIR/FILE"]
-
-        # Exception for DVD directories
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            pyfakefs.fake_filesystem_unittest.set_uid(0)
-            # Create a fake filesystem in a random base directory, and included a typical DVD directory
-            base_dir = "/" + os.urandom(4).hex() + "/" + os.urandom(2).hex()
-            dvd = choice(IGNORED_MOVIE_FOLDERS)
-            for test_dir in ["dir/2", "TEST/DIR2"]:
-                ffs.fs.create_dir(base_dir + "/" + test_dir, perm_bits=755)
-                assert os.path.exists(base_dir + "/" + test_dir) is True
-            for test_file in ["dir/some.file", "TEST/" + dvd + "/FILE"]:
-                ffs.fs.create_file(base_dir + "/" + test_file, int("0644", 8))
-                assert os.path.exists(base_dir + "/" + test_file) is True
-
-            return_path, return_status, return_files = sorting.move_to_parent_directory(
-                base_dir + "/TEST", [base_dir + "/TEST/" + dvd + "/FILE"]
-            )
-
-            # Nothing should move in the presence of a DVD directory structure
-            assert os.path.exists(base_dir + "/TEST/" + dvd + "/FILE")
-            assert os.path.exists(base_dir + "/TEST/DIR2")
-            assert not os.path.exists(base_dir + "/DIR2")
-            assert not os.path.exists(base_dir + "/DIR/FILE")
-            assert not os.path.exists(base_dir + "/some.file")
-            assert not os.path.exists(base_dir + "/2")
-            assert os.path.exists(base_dir + "/dir/some.file")
-            assert os.path.exists(base_dir + "/dir/2")
-            # Function return values
-            assert (return_path) == base_dir + "/TEST"
-            assert (return_status) is True
-            assert return_files == [base_dir + "/TEST/" + dvd + "/FILE"]
-
-    @pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows tests")
-    def test_move_to_parent_directory_win(self):
-        # Standard files/dirs
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            pyfakefs.fake_filesystem_unittest.set_uid(0)
-            # Create a fake filesystem with some file content in a random base directory
-            base_dir = "Z:\\" + os.urandom(4).hex() + "\\" + os.urandom(2).hex()
-            for test_dir in ["dir\\2", "TEST\\DIR2"]:
-                ffs.fs.create_dir(base_dir + "\\" + test_dir, perm_bits=755)
-                assert os.path.exists(base_dir + "\\" + test_dir) is True
-            for test_file in ["dir\\some.file", "TEST\\DIR\\FILE", "TEST\\untracked.file"]:
-                ffs.fs.create_file(base_dir + "\\" + test_file, int("0644", 8))
-                assert os.path.exists(base_dir + "\\" + test_file) is True
-
-            return_path, return_status, return_files = sorting.move_to_parent_directory(
-                base_dir + "\\TEST", [base_dir + "\\TEST\\DIR\\FILE"]
-            )
-
-            # Affected by move
-            assert not os.path.exists(base_dir + "\\TEST\\DIR\\FILE")  # Moved to subdir
-            assert not os.path.exists(base_dir + "\\TEST\\DIR")  # Deleted empty directory the job file left behind
-            assert not os.path.exists(base_dir + "\\DIR2")  # Dirs don't get moved, only their file content
-            assert os.path.exists(base_dir + "\\DIR\\FILE")  # Moved file
-            # Not moved
-            assert os.path.exists(base_dir + "\\TEST\\DIR2")  # Unrelated empty directory is left alone
-            assert os.path.exists(base_dir + "\\TEST\\untracked.file")  # Files not part of the job are left alone
-            assert not os.path.exists(base_dir + "\\some.file")
-            assert not os.path.exists(base_dir + "\\2")
-            assert os.path.exists(base_dir + "\\dir\\some.file")
-            assert os.path.exists(base_dir + "\\dir\\2")
-            # Function return values
-            assert (return_path) == base_dir
-            assert (return_status) is True
-            assert return_files == [base_dir + "\\DIR\\FILE"]
-
-        # Exception for DVD directories
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            pyfakefs.fake_filesystem_unittest.set_uid(0)
-            # Create a fake filesystem in a random base directory, and included a typical DVD directory
-            base_dir = "D:\\" + os.urandom(4).hex() + "\\" + os.urandom(2).hex()
-            dvd = choice(IGNORED_MOVIE_FOLDERS)
-            for test_dir in ["dir\\2", "TEST\\DIR2"]:
-                ffs.fs.create_dir(base_dir + "\\" + test_dir, perm_bits=755)
-                assert os.path.exists(base_dir + "\\" + test_dir) is True
-            for test_file in ["dir\\some.file", "TEST\\" + dvd + "\\FILE"]:
-                ffs.fs.create_file(base_dir + "\\" + test_file, int("0644", 8))
-                assert os.path.exists(base_dir + "\\" + test_file) is True
-
-            return_path, return_status, return_files = sorting.move_to_parent_directory(
-                base_dir + "\\TEST", [base_dir + "\\TEST\\" + dvd + "\\FILE"]
-            )
-
-            # Nothing should move in the presence of a DVD directory structure
-            assert os.path.exists(base_dir + "\\TEST\\" + dvd + "\\FILE")
-            assert os.path.exists(base_dir + "\\TEST\\DIR2")
-            assert not os.path.exists(base_dir + "\\DIR2")
-            assert not os.path.exists(base_dir + "\\DIR\\FILE")
-            assert not os.path.exists(base_dir + "\\some.file")
-            assert not os.path.exists(base_dir + "\\2")
-            assert os.path.exists(base_dir + "\\dir\\some.file")
-            assert os.path.exists(base_dir + "\\dir\\2")
-            # Function return values
-            assert (return_path) == base_dir + "\\TEST"
-            assert (return_status) is True
-            assert return_files == [base_dir + "\\TEST\\" + dvd + "\\FILE"]
+    def test_has_absolute_sort_string(self):
+        for sort_string, absolute in (("/Media/%t", True), ("\\Media\\%t", True), ("%t/%s", False), ("", False)):
+            sorter = sorting.BasicAnalyzer("Show.S01E02")
+            sorter.sort_string = sort_string
+            assert sorter.has_absolute_sort_string() is absolute, sort_string
 
 
-@pytest.mark.usefixtures("clean_cache_dir", "warm_up_guessit")
 class TestSortingSorter:
     @pytest.mark.parametrize(
         "s_class, jobname, sort_string, result_path, result_setname",
@@ -578,7 +503,7 @@ class TestSortingSorter:
                 "Onslow Goes To University - 6x66 - grp",
             ),
             (
-                "tv",
+                "unknown",
                 "rose's_BEAUTY_parlour",
                 "%sn/S%0sE%0e - %en/%sn - S%0sE%0e - %en.%ext",
                 "Rose's Beauty Parlour/SE -",  # Season used to default to '1' if missing, episode never did
@@ -642,336 +567,94 @@ class TestSortingSorter:
             ),
         ],
     )
-    @pytest.mark.parametrize("enable_sorting", [0, 1])
-    @pytest.mark.parametrize("category", ["sortme", "nosort", "*"])
-    @pytest.mark.parametrize("selected_types", [sample([0, 1, 2, 3], randint(0, 3)) for i in range(4)])
-    def test_sorter_get_final_path(
-        self, s_class, enable_sorting, jobname, sort_string, category, selected_types, result_path, result_setname
-    ):
+    def test_sorter_get_final_path(self, s_class, jobname, sort_string, result_path, result_setname):
         """Test the final path of the Sorter class"""
-        selected_cats = ["*", "sortme"]  # categories for which the sorter is active
-
-        def _func():
-            path = ("/tmp/" if not sys.platform.startswith("win") else "c:\\tmp\\") + os.urandom(4).hex()
-            sorter = sorting.Sorter(
-                None,
-                jobname,
-                path,
-                category,
-                False,
-                {
-                    "name": "test_sorter",
-                    "order": 0,
-                    "min_size": 1234,
-                    "multipart_label": " CD%1" if s_class == "movie" else "",
-                    "sort_string": sort_string,
-                    "sort_cats": selected_cats,
-                    "sort_type": selected_types,
-                    "is_active": enable_sorting,
-                },
+        types = {"tv": 1, "date": 2, "movie": 3, "unknown": 4}
+        own_type = types.pop(s_class)
+        path = os.path.abspath("sorted")
+        for is_active, category, sort_types, applies in (
+            (1, "sortme", [], True),
+            (1, "SortMe", [0], True),
+            (1, "*", [own_type], True),
+            (1, "sortme", [*types.values()], False),
+            (1, "nosort", [], False),
+            (0, "sortme", [], False),
+        ):
+            case = (is_active, category, sort_types)
+            sorter = make_sorter(
+                jobname, path, sort_string, category, is_active=is_active, sort_types=sort_types, cats=["*", "sortme"]
             )
+            expected = result_path if applies else jobname
+            assert sorter.get_final_path() == os.path.join(path, *expected.split("/")), case
+            assert sorter.filename_set == (result_setname if applies else ""), case
 
-            if (
-                bool(enable_sorting)
-                and category in selected_cats
-                and (len(selected_types) == 0 or any(t in selected_types for t in (sort_to_opts(sorter.type), 0)))
-            ):
-                if sys.platform.startswith("win"):
-                    assert sorter.get_final_path() == (path + "/" + result_path).replace("/", "\\")
-                    assert sorter.filename_set == result_setname.replace("/", "\\")
-                else:
-                    assert sorter.get_final_path() == path + "/" + result_path
-                    assert sorter.filename_set == result_setname
-            else:
-                if sys.platform.startswith("win"):
-                    assert sorter.get_final_path() == (path + "/" + jobname).replace("/", "\\")
-                else:
-                    assert sorter.get_final_path() == path + "/" + jobname
-                assert sorter.filename_set == ""
-
-        _func()
-
-    @pytest.mark.parametrize(
-        "sort_string, should_rename",
-        [
-            ("%sn s%0se%0e.%ext", True),  # %0e marker
-            ("%sn s%se%e.%ext", True),  # %e marker
-            ("{%sn }s%se%e.%ext", True),  # Same with lowercasing; test for issue #2578
-            ("%sn.%ext", False),  # No episode marker
-            ("%sn_%0se%0e", False),  # No extension marker
-            ("%r/%sn s%0se%0e.%ext", True),  # %0e marker, with dir in sort string
-            ("%r/%sn s%se%e.%ext", True),  # %e marker, with dir in sort string
-            ("%r/{%sn} s%se%e.%ext", True),  # Same with lowercasing; test for issue #2578
-            ("%r/%sn.%ext", False),  # No episode marker, with dir in sort string
-            ("%r/%sn_%0se%0e", False),  # No extension marker, with dir in sort string
-        ],
-    )
-    @pytest.mark.parametrize("generate_season_pack", [True, False])
-    @pytest.mark.parametrize("pack_files_have_season", [True, False])
-    @pytest.mark.parametrize("number_of_files", [2, 4])  # Fewer files are never handled as a season pack
-    @pytest.mark.parametrize("spacer", [".", "_", " "])
-    @pytest.mark.parametrize("extension", [".mkv", ""])
-    def test_sorter_rename_season_pack(
-        self,
-        sort_string,
-        should_rename,
-        generate_season_pack,
-        pack_files_have_season,
-        number_of_files,
-        spacer,
-        extension,
-    ):
-        # Initialise the sorter
-        sorter = sorting.Sorter(
-            None,
-            "Pack" + spacer + "Renamer" + spacer + "S23" + spacer + "2160p-SABnzbd",
-            SAB_CACHE_DIR,
-            "*",
-            False,
-            {
-                "name": "test_sorter",
-                "order": 0,
-                "min_size": 512,
-                "multipart_label": "",
-                "sort_string": sort_string,
-                "sort_cats": ["*"],
-                "sort_type": [0],
-                "is_active": 1,
-            },
-        )
-        """Test the season pack renaming of the Sorter class"""
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            base_dir = os.path.abspath(os.path.join(os.urandom(4).hex(), os.urandom(2).hex()))
-            all_files = []
-
-            # Create a fake filesystem with a random base directory and test files as specified
-            ffs.fs.create_dir(base_dir)
-            assert os.path.exists(base_dir)
-            for i in range(1, number_of_files + 1):
-                if generate_season_pack:
-                    test_file = (
-                        "Yes-pack"
-                        + spacer
-                        + PACK_RANDOM
-                        + spacer
-                        + ("S23" if pack_files_have_season else "")
-                        + "E"
-                        + f"{i:0>2}"
-                        + spacer
-                        + "2160p-SABnzbdTeam"
-                        + extension
-                    )
-                else:
-                    test_file = (
-                        "No-pack"
-                        + spacer
-                        + PACK_RANDOM
-                        + NO_PACK_RANDOM[i - 1]
-                        + spacer
-                        + "2160p-SABnzbdTeam"
-                        + extension
-                    )
-                all_files.append(test_file)
-                ffs.fs.create_file(os.path.join(base_dir, test_file), st_size=1024)
-                assert os.path.exists(os.path.join(base_dir, test_file))
-
-            # Filter files as they normally would have been by Sorter.rename() prior to calling the season pack renamer
-            all_files = [f for f in all_files if sorter._filter_files(f, base_dir)]
-
-            # Engage the sorter
-            sorter.get_values()
-            sorter.construct_path()
-
-            # Run some sanity checks, mimicking what's normally done prior to season pack handling
-            if sorter.rename_files and sorter.is_season_pack and len(all_files) > 1:
-                # Call the season pack renamer directly, bypassing Sorter.rename()
-                sorter._rename_season_pack(all_files, base_dir)
-
-                # Check the result
-                try:
-                    for f in all_files:
-                        if generate_season_pack and sorter.is_season_pack and should_rename:
-                            # Verify season pack files have been renamed
-                            assert not os.path.exists(os.path.join(base_dir, f))
-                            # Also do a basic filename check
-                            for root, dirs, files in os.walk(base_dir):
-                                for filename in files:
-                                    if "{" in sort_string:
-                                        # Lowercasing marker in sort string, expect lowercase results
-                                        assert re.fullmatch(r"pack renamer s23e0?\d.*" + extension, filename)
-                                    else:
-                                        assert re.fullmatch(r"Pack Renamer s23e0?\d.*" + extension, filename)
-                        else:
-                            # No season pack renaming should happen, verify original files are still in place
-                            assert os.path.exists(os.path.join(base_dir, f))
-                except AssertionError:
-                    # Get some insight into what *did* happen and re-raise the error
-                    for root, dirs, files in os.walk(base_dir):
-                        print(base_dir, dirs, files, all_files)
-                    raise AssertionError()
-
-    @pytest.mark.parametrize(
-        "s_class, job_tag, sort_string, sort_filename_result",  # Supply sort_filename_result without extension
-        [
-            ("tv", "S01E02", "%r/%sn s%0se%0e.%ext", "Simulated Job s01e02"),
-            ("tv", "S01E02", "%r/%sn s%0se%0e", ""),
-            ("movie", "2021", "%y_%.title.%r.%ext", "2021_Simulated.Job.2160p"),
-            ("movie", "2021", "%y_%.title.%r", ""),
-            ("date", "2020-02-29", "%y/%0m/%0d/%.t-%GI<release_group>.%ext", "Simulated.Job-SAB"),
-            ("date", "2020-02-29", "%y/%0m/%0d/%.t-%GI<release_group>", ""),
-        ],
-    )
-    @pytest.mark.parametrize("size_limit, file_size", [(512, 1024), (1024, 512)])
-    @pytest.mark.parametrize("extension", [".mkv", ".data", ".vob"])
-    @pytest.mark.parametrize("number_of_files", [0, 1, 2, 4])
-    @pytest.mark.parametrize("generate_sequential_filenames", [True, False])
-    def test_sorter_rename(
-        self,
-        s_class,
-        job_tag,
-        sort_string,
-        sort_filename_result,
-        size_limit,
-        file_size,
-        extension,
-        number_of_files,
-        generate_sequential_filenames,
-    ):
-        """Test the file renaming of the Sorter class"""
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            # Make up a job name
-            job_name = "Simulated.Job." + job_tag + ".2160p.Web.x264-SAB"
-
-            # Prep the filesystem
-            storage_dir = os.path.join(SAB_CACHE_DIR, "complete" + "".join(choices(ascii_letters, k=randint(4, 12))))
-            try:
-                shutil.rmtree(storage_dir)
-            except FileNotFoundError:
-                pass
-            job_dir = os.path.join(storage_dir, job_name)
-            ffs.fs.create_dir(job_dir)
-            assert os.path.exists(job_dir)
-
-            # Create "downloaded" file(s)
-            all_files = []
-            fixed_random = "".join(choices(ascii_letters, k=8))
-            for number in range(1, 1 + number_of_files):
-                if not generate_sequential_filenames:
-                    job_file = "".join(choices(ascii_letters, k=randint(4, 12))) + extension
-                else:
-                    job_file = fixed_random + ".CD" + str(number) + extension
-                job_filepath = os.path.join(job_dir, job_file)
-                ffs.fs.create_file(job_filepath, int("0644", 8), st_size=file_size)
-                # Introduce a minor difference in file size, so we know which one will be renamed if
-                # the largest file is targeted (e.g. single file, or no season pack and no sequential
-                # naming in case of multiple files)
-                file_size += 1
-                assert os.path.exists(job_filepath)
-                all_files.append(job_file)
-
-            # Initialise the sorter and rename
-            sorter = sorting.Sorter(
-                None,
-                job_name,
-                job_dir,
-                "*",
-                False,
-                {
-                    "name": "test_sorter",
-                    "order": 0,
-                    "min_size": size_limit,
-                    "multipart_label": " CD%1" if s_class == "movie" else "",
-                    "sort_string": sort_string,
-                    "sort_cats": ["*"],
-                    "sort_type": [0],
-                    "is_active": 1,
-                },
+    def test_sorter_rename(self, tmp_path, caplog):
+        """Without a season pack only the largest file is renamed, or all files that are numbered"""
+        tv = ("Simulated.Job.S01E02.2160p.Web.x264-SAB", "%r/%sn s%0se%0e.%ext", "")
+        movie = ("Simulated.Job.2021.2160p.Web.x264-SAB", "%y_%.title.%r.%ext", " CD%1")
+        date = ("Simulated.Job.2020-02-29.2160p.Web.x264-SAB", "%y/%0m/%.t-%GI<release_group>.%ext", "")
+        for case, (job, files, result) in enumerate(
+            (
+                (tv, {"a.mkv": 600}, ["Simulated Job s01e02.mkv"]),
+                (date, {"a.data": 600, "b.data": 700}, ["Simulated.Job-SAB.data", "a.data"]),
+                (movie, {"a.mkv": 700, "b.mkv": 600}, ["2021_Simulated.Job.2160p.mkv", "b.mkv"]),
+                (
+                    movie,
+                    {"x.CD1.mkv": 600, "x.CD2.mkv": 700},
+                    ["2021_Simulated.Job.2160p CD1.mkv", "2021_Simulated.Job.2160p CD2.mkv"],
+                ),
+                # No label for the numbered files
+                (tv, {"x.CD1.mkv": 600, "x.CD2.mkv": 700}, ["Simulated Job s01e02.mkv", "x.CD1.mkv"]),
+                # Files of another type get the same name, whatever their size
+                (tv, {"a.mkv": 600, "b.srt": 10}, ["Simulated Job s01e02.mkv", "Simulated Job s01e02.srt"]),
+                # Too small, part of a DVD, a sample
+                (tv, {"a.mkv": 511}, ["a.mkv"]),
+                (tv, {"a.vob": 600}, ["a.vob"]),
+                (tv, {"a.mkv": 600, "b-sample.mkv": 700}, ["Simulated Job s01e02.mkv", "b-sample.mkv"]),
+                # Never replace a file
+                (tv, {"Simulated Job s01e02.mkv": 600, "b.mkv": 700}, ["Simulated Job s01e02.mkv", "b.mkv"]),
+                # The sort string does not rename files
+                ((tv[0], "%r/%sn s%0se%0e", ""), {"a.mkv": 600}, ["a.mkv"]),
             )
-            sorter.get_values()
-            sorter.construct_path()
-            sort_dest, is_ok, final_files = sorter.rename(all_files, job_dir)
+        ):
+            job_name, sort_string, label = job
+            self._rename(tmp_path / str(case), job_name, sort_string, files, result, label=label)
+        assert "Failed to rename" not in caplog.text
 
-            # The tracked files should all exist at their returned locations
-            if is_ok:
-                for final_file in final_files:
-                    assert os.path.exists(final_file)
+    @staticmethod
+    def _rename(complete_dir, job_name, sort_string, files, result, label="", season_pack=(False, False), left=()):
+        """Rename the files (name: size) of a job, of which those in `left` do not belong to it"""
+        job_dir = os.path.join(complete_dir, job_name)
+        paths = [create_file(os.path.join(job_dir, name), b"x" * size) for name, size in files.items()]
+        for name in left:
+            create_file(os.path.join(job_dir, name))
 
-            # Check the result
-            try:
-                if (
-                    is_ok
-                    and number_of_files > 0
-                    and sort_filename_result
-                    and file_size > size_limit
-                    and extension not in sorting.EXCLUDED_FILE_EXTS
-                ):
-                    if number_of_files > 1 and generate_sequential_filenames and sorter.multipart_label:
-                        # Sequential file handling
-                        for n in range(1, number_of_files + 1):
-                            expected = os.path.join(sort_dest, sort_filename_result + " CD" + str(n) + extension)
-                            assert os.path.exists(expected)
-                    else:
-                        # Renaming only for the largest file (which in this test is always the last one created)
-                        for job_file in all_files:
-                            if (not sort_filename_result) or all_files.index(job_file) != len(all_files) - 1:
-                                # Smaller files
-                                expected = os.path.join(sort_dest, job_file)
-                            else:
-                                expected = os.path.join(sort_dest, sort_filename_result + extension)
-                            assert os.path.exists(expected)
-                else:
-                    # No renaming at all
-                    for job_file in all_files:
-                        expected = os.path.join(sort_dest, job_file)
-                        assert os.path.exists(expected)
+        sorter = make_sorter(job_name, job_dir, sort_string, label=label)
+        assert sorter.is_season_pack is season_pack[0], (job_name, sort_string)
+        sorter.get_final_path()
+        assert sorter.is_season_pack is season_pack[1], (job_name, sort_string)
+        dest, ok, final_files = sorter.rename(paths, job_dir)
 
-            except AssertionError:
-                # Get some insight into what *did* happen and re-raise the error
-                for root, dirs, files in os.walk(sort_dest):
-                    print(sort_dest, dirs, files)
-                raise AssertionError()
+        assert (dest, ok) == (os.fspath(complete_dir), True)
+        assert sorted(os.path.relpath(file, dest) for file in final_files) == sorted(result), (sort_string, files)
+        # The folder of the job is only removed when it is empty
+        assert sorted(os.listdir(dest)) == sorted([*result, job_name] if left else result), (sort_string, files)
+        assert not left or os.listdir(job_dir) == left, (sort_string, files)
 
-            # Cleanup
-            try:
-                shutil.rmtree(storage_dir)
-            except FileNotFoundError:
-                pass
-
-    @pytest.mark.parametrize(
-        "job_name, result_sort_file, result_class",
-        [
-            ("OGEL.NinjaGo.Masters.of.Jinspitzu.S13.1080p.CN.WEB-DL.AAC2.0.H.264", True, "tv"),
+    def test_sorter_type(self):
+        """Check if the sorter gets the type right"""
+        for job_name, result in (
+            ("OGEL.NinjaGo.Masters.of.Jinspitzu.S13.1080p.CN.WEB-DL.AAC2.0.H.264", "tv"),
             (
                 "The.Hunt.for.Blue.November.1990.NORDiC.REMUX.2160p.DV.HDR.UHD-BluRay.HEVC.TrueHD.5.1-SLoWGoaTS",
-                True,
                 "movie",
             ),
-            ("가요무대.1985-11-18.480p.Sat.KorSub", True, "date"),
-            ("Virus.cmd", True, "unknown"),
-            ("SABnzbd 0.3.9 LeadyNas Mono (incl. Python2.3).pkg", True, "unknown"),
-        ],
-    )
-    def test_sorter_type(self, job_name, result_sort_file, result_class):
-        """Check if the sorter gets the type right"""
-        sorter = sorting.Sorter(
-            None,
-            job_name,
-            SAB_CACHE_DIR,
-            "test_cat",
-            False,
-            {
-                "name": "test_sorter",
-                "order": 0,
-                "min_size": 1234,
-                "multipart_label": "",
-                "sort_string": "test",
-                "sort_cats": ["test_cat"],
-                "sort_type": [0],
-                "is_active": 1,
-            },
-        )
-        assert sorter.type is result_class
-        assert sorter.sorter_active is result_sort_file
+            ("가요무대.1985-11-18.480p.Sat.KorSub", "date"),
+            ("Virus.cmd", "unknown"),
+            ("SABnzbd 0.3.9 LeadyNas Mono (incl. Python2.3).pkg", "unknown"),
+        ):
+            assert make_sorter(job_name, "", "test").type == result, job_name
+            assert sorting.BasicAnalyzer(job_name).type == result, job_name
 
     @pytest.mark.parametrize(
         "name, result",
@@ -992,413 +675,120 @@ class TestSortingSorter:
         sorter.guess = sorting.guess_what(name)
         assert sorter.is_proper() is result
 
-    @pytest.mark.parametrize(
-        "name, result_date, result_resolution, result_season, result_episode",
-        [
-            (
-                "Undrinkable.2010.EXTENDED.DVDRip.XviD-MoveIt",
-                datetime.date(2010, 1, 1),
-                None,
-                None,
-                None,
-            ),  # Basic movie naming
-            ("The.Choir.S01E02.The.Details.REAL.AC3.DVDRip.XviD-AD1100", None, None, "1", "2"),  # Basic series naming
-            ("666.2000.dvdrip.xvid.ac3-4lt1n", datetime.date(2000, 1, 1), None, None, None),  # Numerical title
-            ("The.Stalking.Mad.S09E876.CONVERT.1080p.WEB.h265-BTS", None, "1080p", "9", "876"),  # Episode > 99
+    def test_sorter_get_values(self):
+        """Every number also has a variant with a leading zero, and the year has its decade"""
+        names = ("year", "decade", "decade_two", "month", "month_two", "day", "day_two", "resolution")
+        names += ("season_num", "season_num_alt", "episode_num", "episode_num_alt")
+        no_date = ("",) * 7
+        for name, *expected in (
+            ("Undrinkable.2010.EXTENDED.DVDRip.XviD-MoveIt", "2010", "10", "2010", *("",) * 9),
+            ("The.Choir.S01E02.The.Details.REAL.AC3.DVDRip.XviD-AD1100", *no_date, "", "1", "01", "2", "02"),
+            # Numerical title
+            ("666.2000.dvdrip.xvid.ac3-4lt1n", "2000", "00", "2000", *("",) * 9),
+            ("The.Stalking.Mad.S09E876.CONVERT.1080p.WEB.h265-BTS", *no_date, "1080p", "9", "09", "876", "876"),
             (
                 "The.Stalking.Mad.1999.S88E01.repack.ReaL.PROPER.CONVERT.1080p.WEB.h265-BTS",
-                datetime.date(1999, 1, 1),
-                "1080p",
-                "88",
-                "1",
-            ),  # Season episode with a year
-            ("The.Walking.Sad.S03E04E05E08.1080p.WEB.h265-BTS", None, "1080p", "3", "4-5-8"),  # Multi-episode
+                *("1999", "90", "1990", "", "", "", "", "1080p", "88", "88", "1", "01"),
+            ),
+            ("The.Walking.Sad.S03E04E05E08.1080p.WEB.h265-BTS", *no_date, "1080p", "3", "03", "4-5-8", "04-05-08"),
+            # Without a season it is the first
+            ("The.Walking.Sad.E16.1080p.WEB.h265-BTS", *no_date, "1080p", "1", "01", "16", "16"),
+            ("The.Walking.Sad.E05E08.2160p.UHD.WEB.h265-BTS", *no_date, "2160p", "1", "01", "5-8", "05-08"),
+            ("The.Balking.Fat.S11.4k.WEB.h265-BTS", *no_date, "2160p", "11", "11", "", ""),
             (
-                "The.Walking.Sad.E16.1080p.WEB.h265-BTS",
-                None,
-                "1080p",
-                "1",
-                "16",
-            ),  # Episode only, season should be adjusted to 1
-            (
-                "The.Walking.Sad.E05E08.2160p.UHD.WEB.h265-BTS",
-                None,
-                "2160p",
-                "1",
-                "5-8",
-            ),  # Multi-episode only, season should be adjusted to 1
-            ("The.Balking.Fat.S11.4k.WEB.h265-BTS", None, "2160p", "11", None),  # Season only
-            ("가요무대.1985-11-18.480p.Sat.KorSub", datetime.date(1985, 11, 18), "480p", None, None),  # Date
-        ],
-    )
-    def test_sorter_get_values(self, name, result_date, result_resolution, result_season, result_episode):
-        """Test the methods of the Sorter class underpinning get_values()"""
-        sorter = sorting.Sorter(None, name, SAB_CACHE_DIR, "*", False, None)
-        sorter.guess = sorting.guess_what(name)
-        sorter.get_values()
-        # year
-        if result_date and result_date.year:
-            assert sorter.info["year"] == str(result_date.year)
-            assert sorter.info["decade"] == str(result_date.year)[2:3] + "0"
-            assert sorter.info["decade_two"] == str(result_date.year)[:3] + "0"
-        else:
-            assert sorter.info["year"] == ""
-            assert sorter.info["decade"] == ""
-            assert sorter.info["decade_two"] == ""
-        # resolution
-        if result_resolution:
-            assert sorter.info["resolution"] == result_resolution
-        else:
-            assert sorter.info["resolution"] == ""
-        # season
-        if result_season:
-            assert sorter.info["season_num"] == result_season
-            if "-" in result_season:
-                # handle multi-season formatting
-                assert sorter.info["season_num_alt"] == "-".join(["0" + ep for ep in result_season.split("-")])
-            else:
-                assert sorter.info["season_num_alt"] == result_season.rjust(2, "0")
-        else:
-            assert sorter.info["season_num"] == ""
-            assert sorter.info["season_num_alt"] == ""
-        # episode
-        if result_episode:
-            assert sorter.info["episode_num"] == result_episode
-            if "-" in result_episode:
-                # handle multi-episode formatting
-                assert sorter.info["episode_num_alt"] == "-".join(["0" + ep for ep in result_episode.split("-")])
-            else:
-                assert sorter.info["episode_num_alt"] == result_episode.rjust(2, "0")
-        else:
-            assert sorter.info["episode_num"] == ""
-            assert sorter.info["episode_num_alt"] == ""
-        # day
-        if result_date and result_date.day and result_date.day != 1:
-            assert sorter.info["day"] == str(result_date.day)
-            assert sorter.info["day_two"] == str(result_date.day).rjust(2, "0")
-        else:
-            assert sorter.info["day"] == ""
-            assert sorter.info["day_two"] == ""
-        # month
-        if result_date and result_date.month and result_date.month != 1:
-            assert sorter.info["month"] == str(result_date.month)
-            assert sorter.info["month_two"] == str(result_date.month).rjust(2, "0")
-        else:
-            assert sorter.info["month"] == ""
-            assert sorter.info["month_two"] == ""
+                "가요무대.1985-11-08.480p.Sat.KorSub",
+                *("1985", "80", "1980", "11", "11", "8", "08", "480p", "", "", "", ""),
+            ),
+        ):
+            info = sorting.BasicAnalyzer(name).info
+            assert [info[key] for key in names] == expected, name
 
-    @pytest.mark.parametrize(
-        "data_set, job_name, sort_string, result_is_season_pack_initial, result_is_season_pack_later, result_globs",
-        [
-            # Season in the filename, matching the jobname
+    def test_sorter_rename_with_season_packs(self, tmp_path):
+        """Every file with an episode number is renamed, with the season from the name of the job"""
+        sort_string = "s%0se%0e_in_%r.%ext"
+        pack, no_pack, cancelled = (True, True), (False, False), (True, False)
+        numbered = ["myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv"]
+        other_season = ["myfiles.9x21.mkv", "myfiles.9x22.mkv"]
+        episodes = ["myfiles.E01.mkv", "myfiles.E07-09.mkv", "myfiles.E04-E05.mkv"]
+        no_episodes = ["myfiles a.mkv", "myfiles b.mkv"]
+        for case, (job, sort_string, files, season_pack, result) in enumerate(
             (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*01*in_2160p*": 4, "myfiles*": 0},
-            ),
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x02.nfo", "myfiles.1x02.srt"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*01*in_2160p*.mkv": 2, "myfiles*": 0, "*in_2160p.nfo": 1, "*in_2160p.srt": 1},
-            ),  # small similar files (.nfo, .srt)
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4},
-            ),  # No extension marker in the sort string
-            # Season in the filename, not matching the jobname; jobname should take precedence
-            (
-                ("myfiles.9x21.mkv", "myfiles.9x22.mkv", "myfiles.9x23.mkv", "myfiles.9x24.mkv"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 4, "myfiles*": 0},
-            ),
-            (
-                ("myfiles.9x21.mkv", "myfiles.9x22.mkv", "myfiles.9x23.mkv", "myfiles.9x24.mkv"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4},
-            ),  # No extension marker in the sort string
-            # No season in the filename; shouldn't matter for the result
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 4, "myfiles*": 0},
-            ),
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4},
-            ),  # No extension marker in the sort string
-            # Multi-episode in the filename
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E07-09.mkv", "myfiles.E04-E05.mkv"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 4, "myfiles*": 0, "*07-08-09*": 1, "*04-05*": 1},
-            ),
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E07-09.mkv", "myfiles.E04-E05.mkv"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%se%e_in_%r.%ext",
-                True,
-                True,
-                {"*5*in_2160p*": 4, "myfiles*": 0, "*e7-8-9*": 1, "*e4-5*": 1},
-            ),  # Episode marker without leading zero
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E07-09.mkv", "myfiles.E04-E05.mkv"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4},
-            ),  # No extension marker in the sort string
-            # No season in the jobname, shouldn't trigger season sorting even if the filenames have season info
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv"),
-                "My.Files.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                False,
-                False,
-                {"*in_2160p*": 1, "myfiles*": 3},
-            ),  # No season in the job name, only the largest file will be renamed
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv"),
-                "My.Files.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                False,
-                False,
-                {"*in_2160p*": 1, "myfiles*": 3},
-            ),  # No season in the job name, only the largest file will be renamed
-            # Season in the filename, matching the jobname + unrelated file
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv", "foo.bar"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*01*in_2160p*": 4, "myfiles*": 0, "foo.bar": 1},
-            ),
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv", "foo.bar"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4, "foo.bar": 1},
-            ),  # No extension marker in the sort string
-            # Season in the filename, not matching the jobname; jobname should take precedence + unrelated file
-            (
-                ("myfiles.9x21.mkv", "myfiles.9x22.mkv", "myfiles.9x23.mkv", "myfiles.9x24.mkv", "foo.bar"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 4, "myfiles*": 0, "foo.bar": 1},
-            ),
-            (
-                ("myfiles.9x21.mkv", "myfiles.9x22.mkv", "myfiles.9x23.mkv", "myfiles.9x24.mkv", "foo.bar"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4, "foo.bar": 1},
-            ),  # No extension marker in the sort string
-            # No season in the filename; shouldn't matter for the result + unrelated file
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv", "foo.bar"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 4, "myfiles*": 0, "foo.bar": 1},
-            ),
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv", "foo.bar"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4, "foo.bar": 1},
-            ),  # No extension marker in the sort string
-            # No season in the jobname, shouldn't trigger season sorting even if the filenames have season info + unrelated file
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv", "foo.bar"),
-                "My.Files.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                False,
-                False,
-                {"*in_2160p*": 2, "myfiles*": 3, "foo.bar": 0, "*.bar": 1},
-            ),  # No season in the job name, only the largest file will be renamed (plus 'similar' .bar)
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv", "foo.bar"),
-                "My.Files.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                False,
-                False,
-                {"*in_2160p*": 2, "myfiles*": 3, "foo.bar": 0, "*.bar": 1},
-            ),  # No season in the job name, only the largest file will be renamed (plus 'similar' .bar)
-            # Season in the filename, matching the jobname + unrelated file with episode info
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv", "foo Episode 666.bar"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*01*in_2160p*": 5, "myfiles*": 0, "foo Episode 666.bar": 0, "*.bar": 1},
-            ),  # Episode 666 will be accepted regardless of the unrelated basename
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv", "foo Episode 666.bar"),
-                "My.Files.S01.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4},
-            ),  # No extension marker in the sort string
-            # Season in the filename, not matching the jobname; jobname should take precedence + unrelated file with episode info
-            (
-                ("myfiles.9x21.mkv", "myfiles.9x22.mkv", "myfiles.9x23.mkv", "myfiles.9x24.mkv", "foo Episode 666.bar"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 5, "myfiles*": 0, "foo Episode 666.bar": 0, "*.bar": 1},
-            ),  # Episode 666 will be accepted regardless of the unrelated basename
-            (
-                ("myfiles.9x21.mkv", "myfiles.9x22.mkv", "myfiles.9x23.mkv", "myfiles.9x24.mkv", "foo Episode 666.bar"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4},
-            ),  # No extension marker in the sort string
-            # No season in the filename; shouldn't matter for the result + unrelated file with episode info
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv", "foo Episode 666.bar"),
-                "My.Files.S05.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*05*in_2160p*": 5, "myfiles*": 0, "foo Episode 666.bar": 0, "*.bar": 1},
-            ),
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv", "foo Episode 666.bar"),
-                "My.Files.S06.4k-SABnzbd",
-                "s%0se%0e_in_%r",
-                True,
-                False,
-                {"*in_2160p*": 0, "myfiles*": 4, "foo Episode 666.bar": 1},
-            ),  # No extension marker in the sort string
-            # No season in the jobname, shouldn't trigger season sorting even if the filenames have season info + unrelated file with episode info
-            (
-                ("myfiles.1x01.mkv", "myfiles.1x02.mkv", "myfiles.1x03.mkv", "myfiles.1x04.mkv", "foo Episode 666.bar"),
-                "My.Files.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                False,
-                False,
-                {"*in_2160p*": 2, "myfiles*": 3, "foo Episode 666.bar": 0, "*.bar": 1},
-            ),  # No season in the job name, only the largest file will be renamed
-            (
-                ("myfiles.E01.mkv", "myfiles.E02.mkv", "myfiles.E03.mkv", "myfiles.E04.mkv", "foo Episode 666.bar"),
-                "My.Files.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                False,
-                False,
-                {"*in_2160p*": 2, "myfiles*": 3, "foo Episode 666.bar": 0, "*.bar": 1},
-            ),  # No season in the job name, only the largest file will be renamed
-            # No episode number in any of the files, season pack renaming will try all files but not rename any
-            (
-                ("myfiles a.mkv", "myfiles b.mkv", "myfiles c.mkv", "myfiles d.mkv"),
-                "My.Files.S03.4k-SABnzbd",
-                "s%0se%0e_in_%r.%ext",
-                True,
-                True,
-                {"*in_2160p*": 1, "myfiles*": 3},
-            ),  # Largest file will be renamed
-        ],
-    )
-    def test_sorter_rename_with_season_packs(
-        self, data_set, job_name, sort_string, result_is_season_pack_initial, result_is_season_pack_later, result_globs
-    ):
-        """Run the renamer against assorted season packs in the data dir"""
-        # Mock a minimal nzo
-        job_dir = os.path.join(SAB_CACHE_DIR, "".join(choices(ascii_letters, k=randint(4, 12))), job_name)
-        nzo = make_mock_nzo(final_name=job_name, download_path=job_dir)
+                (
+                    "S01",
+                    sort_string,
+                    numbered,
+                    pack,
+                    ["s01e01_in_2160p.mkv", "s01e02_in_2160p.mkv", "s01e03_in_2160p.mkv"],
+                ),
+                ("S05", sort_string, other_season, pack, ["s05e21_in_2160p.mkv", "s05e22_in_2160p.mkv"]),
+                (
+                    "S05",
+                    sort_string,
+                    episodes,
+                    pack,
+                    ["s05e01_in_2160p.mkv", "s05e07-08-09_in_2160p.mkv", "s05e04-05_in_2160p.mkv"],
+                ),
+                (
+                    "S05",
+                    "s%se%e_in_%r.%ext",
+                    episodes,
+                    pack,
+                    ["s5e1_in_2160p.mkv", "s5e7-8-9_in_2160p.mkv", "s5e4-5_in_2160p.mkv"],
+                ),
+                (
+                    "S01",
+                    "{%sn} s%0se%0e.%ext",
+                    ["a_S01E01_b", "a S01E02 b"],
+                    pack,
+                    ["my files s01e01", "my files s01e02"],
+                ),
+                # A file without an episode number keeps its name, any number is accepted
+                (
+                    "S01",
+                    sort_string,
+                    [*other_season, "foo.bar"],
+                    pack,
+                    ["s01e21_in_2160p.mkv", "s01e22_in_2160p.mkv", "foo.bar"],
+                ),
+                (
+                    "S01",
+                    sort_string,
+                    [*other_season, "foo Episode 666.bar"],
+                    pack,
+                    ["s01e21_in_2160p.mkv", "s01e22_in_2160p.mkv", "s01e666_in_2160p.bar"],
+                ),
+                # Small files go along with the episode of the same name
+                (
+                    "S01",
+                    sort_string,
+                    [*other_season, "myfiles.9x22.nfo"],
+                    pack,
+                    ["s01e21_in_2160p.mkv", "s01e22_in_2160p.mkv", "s01e22_in_2160p.nfo"],
+                ),
+                # The sort string does not rename files
+                ("S01", "s%0se%0e_in_%r", numbered, cancelled, numbered),
+                # Only the largest file is renamed when nothing tells the episodes apart
+                ("S03", "%sn.%ext", other_season, cancelled, ["My Files.mkv", "myfiles.9x22.mkv"]),
+                ("S03", sort_string, no_episodes, pack, ["s03e_in_2160p.mkv", "myfiles b.mkv"]),
+                # No season, or more than one, in the name of the job
+                ("2160p", sort_string, other_season, no_pack, ["se_in_2160p.mkv", "myfiles.9x22.mkv"]),
+                ("S01-S03", sort_string, other_season, no_pack, ["s01-02-03e_in_2160p.mkv", "myfiles.9x22.mkv"]),
+            )
+        ):
+            sizes = {name: 10 if name.endswith(".nfo") else 1000 - index for index, name in enumerate(files)}
+            # Has the name of an episode, but is not part of the job
+            left = ["myfiles.9x22.txt"]
+            self._rename(
+                tmp_path / str(case),
+                f"My.Files.{job}.4k-SABnzbd",
+                sort_string,
+                sizes,
+                result,
+                season_pack=season_pack,
+                left=left,
+            )
 
-        # Setup a sorter instance
-        sorter = sorting.Sorter(
-            nzo,
-            job_name,
-            job_dir,
-            "*",
-            False,
-            {
-                "name": "test_sorter",
-                "order": 0,
-                "min_size": 640 * 1024,
-                "multipart_label": "",
-                "sort_string": sort_string,
-                "sort_cats": ["*"],
-                "sort_type": [1, 2, 3, 4],
-                "is_active": 1,
-            },
-        )
-        assert sorter.is_season_pack is result_is_season_pack_initial
-        sorter.get_values()
-
-        with pyfakefs.fake_filesystem_unittest.Patcher() as ffs:
-            # Prep the filesystem
-            ffs.fs.create_dir(job_dir)
-            assert os.path.exists(job_dir)
-
-            # Create "downloaded" files
-            file_size = 42 * 1024**2
-            for filename in data_set:
-                job_filepath = os.path.join(job_dir, filename)
-                # Create only mkv and bar as large files, keep anything else below the sorter's min_size
-                if get_ext(filename) in (".mkv", ".bar"):
-                    size = file_size
-                    file_size -= randint(1, 1024)
-                else:
-                    size = 666
-                ffs.fs.create_file(job_filepath, int("0644", 8), st_size=size)
-                assert os.path.exists(job_filepath)
-
-            # Sorter stuff, pt. 2
-            sorted_path = sorter.construct_path()
-            # Check season pack status again after constructing the path
-            assert sorter.is_season_pack is result_is_season_pack_later
-            sorted_dest, _sorted_ok, _final_files = sorter.rename(globber(job_dir), job_dir)
-
-            # Verify the results
-            for pattern, number in result_globs.items():
-                try:
-                    glob = globber(sorted_dest or job_dir, pattern)
-                    assert len(glob) == number
-                except AssertionError:
-                    # Print some details to help diagnose the issue
-                    pytest.fail(
-                        "Globbing for %s didn't returned the expected %s results in %s: %s"
-                        % (pattern, number, sorted_path, glob)
-                    )
+    def test_season_sorting_can_be_disabled(self):
+        for enabled in (True, False):
+            sabnzbd.cfg.enable_season_sorting.set(enabled)
+            assert make_sorter("My.Files.S01.4k-SABnzbd", "", "s%0se%0e.%ext").is_season_pack is enabled

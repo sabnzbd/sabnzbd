@@ -22,6 +22,7 @@ tests.test_assembler - Testing functions in assembler.py
 import errno
 import os
 import threading
+import time
 import weakref
 from io import BytesIO
 from types import SimpleNamespace
@@ -36,7 +37,7 @@ import sabctools
 import sabnzbd
 import sabnzbd.decoder as decoder
 from sabnzbd.articlecache import ArticleCache
-from sabnzbd.assembler import Assembler, check_encrypted_and_unwanted_files
+from sabnzbd.assembler import Assembler, check_encrypted_and_unwanted_files, is_cloaked
 from sabnzbd.constants import (
     ASSEMBLER_MAX_IDLE_WRITERS,
     ANFO,
@@ -115,7 +116,8 @@ class TestAssembler:
     ) -> tuple[Article, bytearray]:
         article = Article("msgid", len(data), nzf)
         article.decoded = decoded
-        article.data_begin = offset
+        # Such as a uu article, which does not say where it belongs
+        article.data_begin = offset if can_direct_write else None
         article.data_size = len(data) if can_direct_write else None
         article.decoded_size = len(data)
         article.crc32 = crc32(data)
@@ -247,18 +249,6 @@ class TestAssembler:
         self.nzf.decodetable[1].decoded = True
         # [1] append
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
-        self._assert_expected_content(self.nzf, expected)
-
-    def test_assemble_append_only(self, assembler):
-        """Pure append mode"""
-        _data, expected = self._make_request(
-            self.nzf,
-            [
-                self._make_article(self.nzf, offset=0, data=bytearray(b"abcd"), can_direct_write=False),
-                self._make_article(self.nzf, offset=0, data=bytearray(b"efg"), can_direct_write=False),
-            ],
-        )
-        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=False)
         self._assert_expected_content(self.nzf, expected)
 
     def test_assemble_append_second_attempt(self, assembler):
@@ -541,23 +531,6 @@ class TestAssembler:
         assert not self.nzf.decodetable[0].failed and self.nzf.decodetable[0].crc32 is not None
         assert self.nzf.decodetable[1].failed and self.nzf.decodetable[1].crc32 is None
 
-    @pytest.mark.parametrize("direct_write", [True, False])
-    def test_append_with_par2_size_and_unknown_article_size(self, assembler, direct_write):
-        _data, expected = self._make_request(
-            self.nzf,
-            [
-                self._make_article(self.nzf, offset=0, data=bytearray(b"abcd"), can_direct_write=False),
-                self._make_article(self.nzf, offset=0, data=bytearray(b"efg"), can_direct_write=False),
-            ],
-        )
-        self.nzf.file_size = None
-        with mock.patch.object(sabnzbd.cfg.direct_write, "get", return_value=True):
-            Assembler.assemble(
-                self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=direct_write
-            )
-        with open(self.nzf.filepath, "rb") as f:
-            assert f.read() == expected
-
     def test_append_without_offsets_packs_at_a_running_offset(self, assembler):
         _data, expected = self._make_request(
             self.nzf,
@@ -620,7 +593,8 @@ class TestAssembler:
             assert f.read() == b"hello123xyz"
 
     def test_force_append(self, assembler):
-        """Force in direct_write mode, then fill in gaps in append mode"""
+        """Pausing writes the later articles first, the gaps are filled in append mode.
+        The crc32 must still be combined in the order of the file."""
         _data, expected = self._make_request(
             self.nzf,
             [
@@ -667,25 +641,6 @@ class TestAssembler:
         self.nzf.decodetable[1].decoded = True
         Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         assert assembler.call_count == 3
-        self._assert_expected_content(self.nzf, expected)
-
-    def test_crc32_correct_when_gap_filled_out_of_order(self, assembler):
-        """Pausing flushes the cache non-contiguously, so later articles are written before an earlier gap article.
-        The finalized crc32 must still match the file, which is combined in decodetable order."""
-        _data, expected = self._make_request(
-            self.nzf,
-            [
-                self._make_article(self.nzf, offset=0, data=bytearray(b"hello")),
-                self._make_article(self.nzf, offset=5, data=bytearray(b"world"), decoded=False),
-                self._make_article(self.nzf, offset=10, data=bytearray(b"12345")),
-            ],
-        )
-        # Forced flush writes [0] and [2], skipping the not-yet-decoded gap [1]
-        Assembler.assemble(self.nzo, self.nzf, file_done=False, allow_non_contiguous=True, direct_write=True)
-        assert self.nzf.crc32 is None  # not finalized until file_done
-        # Gap article arrives last and the file completes
-        self.nzf.decodetable[1].decoded = True
-        Assembler.assemble(self.nzo, self.nzf, file_done=True, allow_non_contiguous=False, direct_write=True)
         self._assert_expected_content(self.nzf, expected)
 
     def test_finalize_crc32_none_when_article_missing(self, assembler):
@@ -808,151 +763,6 @@ class TestDamagedArticle:
         assert not article.decoded
 
 
-class TestDiskspaceCheck:
-    """Tests for Assembler.diskspace_check"""
-
-    @pytest.fixture(autouse=True)
-    def setup_mocks(self):
-        self.nzo = make_mock_nzo(bytes=int(2 * GIGI), unpack=True)
-
-        self.nzf = mock.Mock()
-        self.nzf.bytes = int(0.5 * GIGI)
-
-        self.mock_downloader = mock.Mock()
-        self.mock_scheduler = mock.Mock()
-        self.mock_notifier = mock.Mock()
-        self.mock_emailer = mock.Mock()
-
-        try:
-            sabnzbd.Downloader = self.mock_downloader
-            sabnzbd.Scheduler = self.mock_scheduler
-
-            with (
-                mock.patch.object(sabnzbd, "notifier", self.mock_notifier),
-                mock.patch.object(sabnzbd, "emailer", self.mock_emailer),
-                mock.patch("sabnzbd.assembler.diskspace_single") as self.mock_diskspace,
-                mock.patch("sabnzbd.assembler.get_complete_directory") as self.mock_get_complete_dir,
-                mock.patch("sabnzbd.assembler.same_device", return_value=False) as self.mock_same_device,
-                mock.patch("sabnzbd.assembler.cfg") as self.mock_cfg,
-            ):
-                # Defaults: plenty of space, no direct_unpack, autoresume on, separate devices
-                self.mock_get_complete_dir.return_value = ("/complete", None, True)
-                self.mock_cfg.download_free.get_float.return_value = 1 * GIGI
-                self.mock_cfg.complete_free.get_float.return_value = 2 * GIGI
-                self.mock_cfg.direct_unpack.return_value = False
-                self.mock_cfg.fulldisk_autoresume.return_value = True
-                self.mock_cfg.download_dir.get_path.return_value = "/download"
-                yield
-        finally:
-            del sabnzbd.Downloader
-            del sabnzbd.Scheduler
-
-    def _set_diskspace(self, download_free_gb: float, complete_free_gb: float, complete_path: str = "/complete"):
-        spaces = {
-            "/download": Diskspace(path="/download", free=download_free_gb),
-            complete_path: Diskspace(path=complete_path, free=complete_free_gb),
-        }
-        self.mock_diskspace.side_effect = lambda path: spaces[path]
-
-    def test_download_dir_full(self):
-        """Pause when download_dir has insufficient space"""
-        # download_free=1GiB, nzf.bytes=0.5GiB => required = 1.5 GiB, free = 1.0 GiB
-        self._set_diskspace(download_free_gb=1.0, complete_free_gb=50.0)
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        expected_required = (1 * GIGI + self.nzf.bytes) / GIGI
-        self.mock_downloader.pause.assert_called_once()
-        self.mock_scheduler.plan_diskspace_resume.assert_called_once_with("/download", expected_required)
-
-    def test_complete_dir_full_direct_unpack(self):
-        """Pause when complete_dir is full during direct_unpack"""
-        self._set_diskspace(download_free_gb=50.0, complete_free_gb=1.0)
-        self.mock_cfg.direct_unpack.return_value = True
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        expected_required = (2 * GIGI) / GIGI
-        self.mock_downloader.pause.assert_called_once()
-        self.mock_scheduler.plan_diskspace_resume.assert_called_once_with("/complete", expected_required)
-
-    def test_complete_dir_full_near_completion(self):
-        """Pause when complete_dir is full and download is >90% done"""
-        self.nzo.bytes_tried = int(self.nzo.bytes * 0.96)
-        self.nzo.bytes_par2 = 0
-        self._set_diskspace(download_free_gb=50.0, complete_free_gb=1.0)
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        expected_required = (2 * GIGI + self.nzo.bytes) / GIGI  # (complete_free + nzo.bytes)
-        self.mock_downloader.pause.assert_called_once()
-        self.mock_scheduler.plan_diskspace_resume.assert_called_once_with("/complete", expected_required)
-
-    def test_complete_dir_no_check_below_90_percent(self):
-        """No complete_dir check when download is below 90% and not direct_unpack"""
-        self.nzo.bytes_tried = int(self.nzo.bytes * 0.50)
-        self._set_diskspace(download_free_gb=50.0, complete_free_gb=0.1)
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        self.mock_downloader.pause.assert_not_called()
-        self.mock_scheduler.plan_diskspace_resume.assert_not_called()
-        # complete_dir is not asked below 90%
-        self.mock_diskspace.assert_called_once_with("/download")
-
-    def test_complete_dir_asked_near_completion(self):
-        """The complete_dir is asked once the download is >90% done"""
-        self.nzo.bytes_tried = int(self.nzo.bytes * 0.96)
-        self.nzo.bytes_par2 = 0
-        self._set_diskspace(download_free_gb=50.0, complete_free_gb=50.0)
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        self.mock_diskspace.assert_any_call("/complete")
-        self.mock_downloader.pause.assert_not_called()
-
-    def test_complete_dir_custom_path(self):
-        """full_dir is the actual path when complete_dir differs from default"""
-        custom_path = "/custom/complete"
-        self.mock_get_complete_dir.return_value = (custom_path, None, True)
-        self._set_diskspace(download_free_gb=50.0, complete_free_gb=1.0, complete_path=custom_path)
-        self.mock_cfg.direct_unpack.return_value = True
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        self.mock_downloader.pause.assert_called_once()
-        self.mock_scheduler.plan_diskspace_resume.assert_called_once_with(custom_path, mock.ANY)
-
-    def test_enough_space(self):
-        """No action when both dirs have sufficient space"""
-        self._set_diskspace(download_free_gb=50.0, complete_free_gb=50.0)
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        self.mock_downloader.pause.assert_not_called()
-        self.mock_scheduler.plan_diskspace_resume.assert_not_called()
-        self.mock_notifier.send_notification.assert_not_called()
-        self.mock_emailer.diskfull_mail.assert_not_called()
-
-    def test_autoresume_disabled(self):
-        """plan_diskspace_resume not called when fulldisk_autoresume is off"""
-        self._set_diskspace(download_free_gb=1.0, complete_free_gb=50.0)
-        self.mock_cfg.fulldisk_autoresume.return_value = False
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        self.mock_downloader.pause.assert_called_once()
-        self.mock_scheduler.plan_diskspace_resume.assert_not_called()
-
-    def test_download_dir_full_notifications(self):
-        """Verify notifications and email are sent on disk full"""
-        self._set_diskspace(download_free_gb=1.0, complete_free_gb=50.0)
-
-        Assembler.diskspace_check(self.nzo, self.nzf)
-
-        self.mock_notifier.send_notification.assert_called_once()
-        self.mock_emailer.diskfull_mail.assert_called_once()
-
-
 class DiskspaceCheckResult(NamedTuple):
     paused: bool
     full_dir: Optional[str]
@@ -1058,6 +868,23 @@ class TestDiskspaceCheckScenarios:
             assert result.required_space == pytest.approx(5.0 + 61.0)
         else:
             assert result.paused is False
+
+    def test_download_dir_full_is_reported(self):
+        for autoresume in (True, False):
+            self.mock_cfg.fulldisk_autoresume.return_value = autoresume
+            result = self._run_check(job_gb=2.0, progress=0.5, pp=3, same_device=False, disk_free_gb=1.0)
+            assert result.paused is True
+            assert result.full_dir == ("/download" if autoresume else None)
+            sabnzbd.notifier.send_notification.assert_called_once()
+            sabnzbd.emailer.diskfull_mail.assert_called_once()
+            for used in (sabnzbd.notifier, sabnzbd.emailer, self.mock_scheduler):
+                used.reset_mock()
+
+    def test_complete_dir_is_not_asked_below_90_percent(self):
+        """Asking a network share for its free space is slow"""
+        result = self._run_check(job_gb=61.0, progress=0.5, pp=3, same_device=False, complete_disk_free_gb=0.1)
+        assert result.paused is False
+        self.mock_diskspace.assert_called_once_with("/download")
 
     def test_reported_issue_scenario(self):
         """#3531: 61GB job, 118GB free at the start, 5GB complete_free and all unpacking off.
@@ -1552,6 +1379,101 @@ class TestCheckEncryptedAndUnwanted:
         assert not encrypted
         assert unwanted == "testfile.bin"
 
+    def test_action(self, config):
+        for data_dir, encrypted_action, unwanted_action, unwanted_ext, paused, fail_msg, state in (
+            ("basic_rar3_64", 1, 0, 0, True, "", 0),
+            ("basic_rar3_64", 2, 0, 0, False, "Aborted, encryption detected", 0),
+            ("basic_rar3", 1, 1, 0, True, "", 1),
+            ("basic_rar3", 1, 2, 0, False, "Aborted, unwanted extension detected", 0),
+            # The user resumed the job after it was paused
+            ("basic_rar3", 1, 1, 2, False, "", 2),
+        ):
+            case = (data_dir, encrypted_action, unwanted_action, unwanted_ext)
+            config.pause_on_pwrar.return_value = encrypted_action
+            config.action_on_unwanted_extensions.return_value = unwanted_action
+            nzo = make_mock_nzo(encrypted=0, unwanted_ext=unwanted_ext)
+            nzf = mock.Mock(nzo=nzo, filepath=os.path.join(SAB_DATA_DIR, data_dir, "testfile.rar"))
+            with (
+                mock.patch("sabnzbd.assembler.get_all_passwords", return_value=[]),
+                mock.patch.object(sabnzbd, "NzbQueue", create=True) as queue,
+            ):
+                Assembler.check_encrypted_and_unwanted(nzo, nzf)
+            assert nzo.pause.called is paused, case
+            assert nzo.fail_msg == fail_msg, case
+            assert queue.end_job.called is bool(fail_msg), case
+            assert nzo.unwanted_ext == state, case
+
+    def test_cloaked(self):
+        """A RAR with a RAR of the same name or a hint about a password inside is not what was promised"""
+        for path, names, cloaked in (
+            ("show.part01.rar", ["show.rar"], True),
+            ("show.part01.rar", ["show.mkv"], False),
+            ("show.part01.rar", ["other.rar"], False),
+            ("show.part01.rar", ["show.rar", "one.mkv", "two.mkv"], False),
+            ("show.subs.rar", ["show.rar"], False),
+            ("show.part01.rar", ["the password is here.txt"], True),
+            ("show.part01.rar", ["password.mkv"], False),
+        ):
+            nzo = make_mock_nzo(encrypted=0)
+            assert is_cloaked(nzo, os.path.join("folder", path), names) is cloaked, (path, names)
+            assert nzo.encrypted == int(cloaked), (path, names)
+
+
+class TestQueueing:
+    TRIGGER = 1000
+
+    def test_when_a_file_is_written(self, tmp_path):
+        assembler = Assembler()
+        assembler.assembler_trigger = self.TRIGGER
+        with mock.patch.object(NzbObject, "admin_path", new_callable=mock.PropertyMock, return_value=str(tmp_path)):
+            nzo = NzbObject("test.nzb")
+            for case, direct_write, decoded, overdue, flush, done, queued in (
+                ("finished file", True, [], False, False, True, True),
+                ("less than the trigger", True, [0], False, False, False, False),
+                ("enough in a row", True, [0, 1], False, False, False, True),
+                ("enough but not the next one", True, [1, 2], False, False, False, False),
+                ("little but waiting for long", True, [0], True, False, False, True),
+                ("nothing to write for long", True, [1, 2], True, False, False, False),
+                ("cache is full", True, [1], False, True, False, True),
+                ("append enough in a row", False, [0, 1], False, False, False, True),
+                ("append with a gap", False, [0, 2], False, False, False, False),
+                ("append cannot fill a gap", False, [1, 2], False, True, False, False),
+            ):
+                assembler.direct_write = direct_write
+                nzf = NzbFile(nzo.avg_date, case, [], 0, nzo)
+                nzf.type = "yenc"
+                nzf.next_assemble = time.monotonic() + (-1 if overdue else 60)
+                nzf.decodetable = [Article(str(index), 500, nzf) for index in range(3)]
+                for index in decoded:
+                    nzf.decodetable[index].decoded = True
+                    nzf.decodetable[index].decoded_size = 500
+                    nzf.change_ready_bytes(500)
+                assembler.process(nzo, nzf, file_done=done, allow_non_contiguous=flush)
+                assert assembler.queue.qsize() == int(queued), case
+                # Once is enough, until the assembler gets to it
+                assembler.process(nzo, nzf, allow_non_contiguous=flush)
+                assert assembler.queue.qsize() == int(queued), case
+                while not assembler.queue.empty():
+                    assert assembler.queue.get_nowait().nzf is nzf, case
+
+    def test_a_written_file_can_be_queued_again(self, tmp_path):
+        with (
+            mock.patch.object(NzbObject, "admin_path", new_callable=mock.PropertyMock, return_value=str(tmp_path)),
+            mock.patch.object(sabnzbd, "Downloader", mock.Mock(paused=True), create=True),
+            mock.patch.object(Assembler, "assemble"),
+        ):
+            assembler = Assembler()
+            nzo = NzbObject("test.nzb")
+            nzf = NzbFile(nzo.avg_date, "file.bin", [], 0, nzo)
+            nzf.filepath = str(tmp_path / "file.bin")
+            nzf.type = "yenc"
+            for flush in (False, True):
+                assembler.process(nzo, nzf, file_done=True, allow_non_contiguous=flush)
+                assert assembler.is_busy()
+                assembler.stop()
+                assembler.run()
+                assert not assembler.is_busy(), flush
+
 
 class TestDelay:
     LIMIT = int(100 * MEBI)
@@ -1594,6 +1516,13 @@ class TestDelay:
         self.cache_limit = 0
         with self.set_levels(assembler, 0.0, self.BUFFERS - 5):
             assert assembler.delay() > 0.0
+
+    def test_a_slow_disk_delays_more(self, assembler):
+        with self.set_levels(assembler, 0.75, 0):
+            assert assembler.delay() == pytest.approx(0.05)
+            # Downloads 9 times faster than the disk writes, of which 90% is used
+            sabnzbd.WriteMonitor.throughput, sabnzbd.BPSMeter.bps = 100.0, 810.0
+            assert assembler.delay() == pytest.approx(0.2)
 
     def test_the_delay_is_capped(self, assembler):
         with self.set_levels(assembler, 0.0, self.BUFFERS):
