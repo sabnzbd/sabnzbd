@@ -142,6 +142,35 @@ class TestNewsUnpackFunctions:
         assert (complete_path / "v").read_bytes() == b"001002003004005006007008009010011"
         assert os.listdir(tmp_path) == ["complete"]
 
+        # The numbers of .ts files do not always have the same length
+        parts = [create_file(str(tmp_path / ("v.%s.ts" % num)), num.encode()) for num in ("10", *"987654321")]
+        assert newsunpack.file_join(nzo, str(complete_path), parts) == (False, [str(complete_path / "v.ts")])
+        assert (complete_path / "v.ts").read_bytes() == b"12345678910"
+        assert os.listdir(tmp_path) == ["complete"]
+
+        parts = [create_file(str(tmp_path / name), b"x") for name in ("upper.1.TS", "upper.2.TS")]
+        assert newsunpack.file_join(nzo, str(complete_path), parts) == (False, [str(complete_path / "upper.ts")])
+
+    def test_file_join_without_delete(self, tmp_path):
+        """The parts are kept, so a Retry can join them again"""
+        for names, joined, again in (
+            (["v.001", "v.002"], "v", "v_1"),
+            (["v.1.ts", "v.2.ts"], "v.ts", "v_1.ts"),
+        ):
+            folder = tmp_path / joined
+            complete_path = tmp_path / ("complete " + joined)
+            complete_path.mkdir()
+            parts = [create_file(str(folder / name), name.encode()) for name in names]
+            content = "".join(names).encode()
+            nzo = make_mock_nzo(download_path=str(folder), delete=False)
+            for overwrite, expected in ((False, joined), (True, joined), (False, again)):
+                sabnzbd.cfg.overwrite_files.set(overwrite)
+                result = newsunpack.file_join(nzo, str(complete_path), parts)
+                assert result == (False, [str(complete_path / expected)])
+                assert (complete_path / expected).read_bytes() == content
+                assert sorted(os.listdir(folder)) == names
+            assert sorted(os.listdir(complete_path)) == sorted([joined, again])
+
     def test_file_join_already_joined_by_par2(self, tmp_path):
         parts = [tmp_path / "v.001", tmp_path / "v.002"]
         for path in (tmp_path / "v", *parts):
@@ -151,12 +180,14 @@ class TestNewsUnpackFunctions:
         assert os.listdir(tmp_path) == ["v"]
 
     def test_file_join_incomplete_sequence(self, tmp_path):
-        parts = [tmp_path / "v.001", tmp_path / "v.003"]
-        for part in parts:
-            part.write_bytes(b"x")
-        nzo = make_mock_nzo(download_path=str(tmp_path))
-        assert newsunpack.file_join(nzo, "", [str(part) for part in parts]) == (True, [])
-        assert nzo.fail_msg == "File join of v failed"
+        """The files are kept, so the job can be retried"""
+        for names in (["v.001", "v.003"], ["v.002", "v.003"]):
+            folder = tmp_path / names[0]
+            parts = [create_file(str(folder / name), b"x") for name in names]
+            nzo = make_mock_nzo(download_path=str(folder), delete=True)
+            assert newsunpack.file_join(nzo, "", parts) == (True, []), names
+            assert nzo.fail_msg == "File join of v failed"
+            assert sorted(os.listdir(folder)) == names
 
     def test_build_filelists_finds_obfuscated_7zip(self, tmp_path):
         """A 7zip file without extension is only found by its signature"""
