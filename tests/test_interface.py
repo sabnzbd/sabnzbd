@@ -26,6 +26,7 @@ import logging
 import logging.config
 import os
 import re
+import socket
 import ssl
 import urllib.request
 from typing import Optional
@@ -458,6 +459,15 @@ class TestRoutes:
         assert response.status_code == 302
         assert session_store.get(token_hash) is None
         assert response.headers["set-cookie"].startswith(security.SESSION_COOKIE_USER + '="";')
+
+    def test_server_has_to_be_reachable_from_outgoing_ip(self, monkeypatch):
+        monkeypatch.setattr(sabnzbd, "Downloader", Mock(), raising=False)
+        with socket.create_server(("127.0.0.1", 0)) as server, patch.object(interface.config, "save_config") as save:
+            params = {"host": "127.0.0.1", "port": str(server.getsockname()[1]), "enable": "1"}
+            cfg.outgoing_nntp_ip.set("192.0.2.1")
+            result = json.loads(interface.handle_server(params).body)
+        save.assert_not_called()
+        assert "is not valid" in result["error"]
 
 
 # The kinds of session cookie a page POST can arrive with, resolved once the test's

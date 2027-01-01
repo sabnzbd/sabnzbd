@@ -79,13 +79,15 @@ def family_type(family) -> str:
 
 
 # Called by each thread
-def do_socket_connect(results: queue.SimpleQueue, addrinfo: AddrInfo, timeout: int):
+def do_socket_connect(results: queue.SimpleQueue, addrinfo: AddrInfo, timeout: int, outgoing_ip: str):
     """Connect to the ip, and report it with timing info, or None if that failed"""
     result = None
     start = time.perf_counter()
     try:
         with socket.socket(addrinfo.family, addrinfo.type) as sock:
             sock.settimeout(timeout)
+            if outgoing_ip:
+                sock.bind((outgoing_ip, 0))
             sock.connect(addrinfo.sockaddr)
         addrinfo.connection_time = time.perf_counter() - start
         result = addrinfo
@@ -114,11 +116,13 @@ def get_fastest_addrinfo(
     port: int,
     timeout: int = DEF_NETWORKING_TIMEOUT,
     family=socket.AF_UNSPEC,
+    outgoing_ip: str = "",
 ) -> Optional[AddrInfo]:
     """Return the fastest result of getaddrinfo() by testing all IP addresses concurrently.
     Tests all available IP addresses simultaneously (alternating IPv4/6) in separate threads and returns the
     first one that connects. Returns None in case no addresses were returned by getaddrinfo or if no connection
-    could be made to any of the addresses. If family is specified, only that family is tried"""
+    could be made to any of the addresses. If family is specified, only that family is tried.
+    If outgoing_ip is specified, the connections are made from that address"""
     try:
         # See if we can add an IPv6 alternative
         check_hosts = [host]
@@ -174,7 +178,7 @@ def get_fastest_addrinfo(
         for addrinfo in addrinfos:
             threading.Thread(
                 target=do_socket_connect,
-                args=(results, addrinfo, timeout),
+                args=(results, addrinfo, timeout, outgoing_ip),
                 daemon=True,
             ).start()
 

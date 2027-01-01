@@ -218,6 +218,12 @@ class TestConnectionStateMachine:
         assert nw in test_server.idle_threads
         assert nw.timeout > time.time()
 
+    @pytest.mark.config({"outgoing_nntp_ip": "192.0.2.1"})
+    def test_address_lookup_uses_outgoing_ip(self, test_server, mock_downloader):
+        """The server can be reached, but not from an address that is not ours"""
+        test_server.request_addrinfo_blocking()
+        assert test_server.addrinfo is False
+
 
 def test_one_read_per_select_event(monkeypatch):
     """Decoder.recv drains what OpenSSL holds, so nothing reads again for it"""
