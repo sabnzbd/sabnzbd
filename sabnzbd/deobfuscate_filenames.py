@@ -40,9 +40,8 @@ import sabnzbd.utils.file_extension as file_extension
 from sabnzbd.misc import match_str
 from sabnzbd.constants import IGNORED_MOVIE_FOLDERS
 
-# Files to exclude and minimal file size for renaming
+# Files to exclude from renaming
 EXCLUDED_FILE_EXTS = (".vob", ".rar", ".par2", ".mts", ".m2ts", ".cpi", ".clpi", ".mpl", ".mpls", ".bdm", ".bdmv")
-MIN_FILE_SIZE = 10 * 1024 * 1024
 
 
 def decode_par2(parfile: str) -> list[str]:

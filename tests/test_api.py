@@ -112,6 +112,9 @@ class TestApiInternals:
         line = b"2026-05-19 18:35:18,271::INFO::[notifier:169] Sending notification: login attempt from %s [Mozilla/5.0 (Windows NT 10.0; rv:150.0) Firefox/150.0] (type=warning, job_cat=None)\n"
         assert api.sanitize_line(line % label) == line % expected
 
+    def test_log_sanitize_hostile_user_agent(self):
+        assert api.sanitize_line(b"login attempt from 8.8.8.8:55170 []x]") == b"login attempt from <REMOVED>:55170 []x]"
+
     def test_log_response(self, tmp_path, monkeypatch):
         """The log and the ini are both complete and sanitized, and not sent line by line"""
         log_file = tmp_path / "sabnzbd.log"

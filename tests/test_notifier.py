@@ -35,9 +35,14 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pytest_httpserver import HTTPServer
 
-from sabnzbd.notifier import send_notification, send_apprise, NOTIFICATION_TYPES
+from sabnzbd.notifier import send_notification, send_apprise, send_nscript, NOTIFICATION_TYPES
 import sabnzbd.cfg as cfg
 from sabnzbd.config import get_config
+
+
+def test_missing_notification_script():
+    result = send_nscript("title", "body", "other", force=True, test={"nscript_script": "missing.py"})
+    assert result == 'Notification script "missing.py" does not exist'
 
 
 class TestNotifier:

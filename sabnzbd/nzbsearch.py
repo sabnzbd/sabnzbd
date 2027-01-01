@@ -196,17 +196,18 @@ class Indexer:
             raw_date = attrs.get("usenetdate") or text_from_element(item, "pubDate")
             try:
                 age = parsedate_to_datetime(raw_date) if raw_date else UNKNOWN_AGE
-            except (TypeError, ValueError):
+                if age.tzinfo is None:
+                    age = age.replace(tzinfo=UTC)
+                age = age.astimezone(UTC)
+            except (TypeError, ValueError, OverflowError):
                 age = UNKNOWN_AGE
-            if age.tzinfo is None:
-                age = age.replace(tzinfo=UTC)
             results.append(
                 SearchResult(
                     title=text_from_element(item, "title"),
                     url=link,
                     baselink=self.baselink,
                     size_str=to_units(size, "B"),
-                    age=age.astimezone(UTC),
+                    age=age,
                     category=text_from_element(item, "category"),
                     details_url=details_url,
                     password=attrs.get("password") not in ("", "0", None),

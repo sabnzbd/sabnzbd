@@ -503,7 +503,7 @@ class NzbQueue:
     def switch(self, item_id_1: str, item_id_2: str) -> tuple[int, int]:
         try:
             # Allow an index as second parameter, easier for some skins
-            i = int(item_id_2)
+            i = range(len(self.__nzo_list))[int(item_id_2)]
             item_id_2 = self.__nzo_list[i].nzo_id
         except Exception:
             pass

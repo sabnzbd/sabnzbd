@@ -32,28 +32,29 @@ def diskspeedmeasure(dirname: str) -> float:
             0o777,
         )
 
-        overall_start = time.perf_counter()
-        maxtime = overall_start + 1
-        total_time = 0.0
+        try:
+            overall_start = time.perf_counter()
+            maxtime = overall_start + 1
+            total_time = 0.0
 
-        # Start looping
-        for i in range(1, 5):
-            # Stop writing next buffer block, if time exceeds limit
-            if time.perf_counter() >= maxtime:
-                break
-            # Prepare the data chunk outside of timing
-            data_chunk = buffer * (i**2)
+            # Start looping
+            for i in range(1, 5):
+                # Stop writing next buffer block, if time exceeds limit
+                if time.perf_counter() >= maxtime:
+                    break
+                # Prepare the data chunk outside of timing
+                data_chunk = buffer * (i**2)
 
-            # Only measure the actual write and sync operations
-            write_start = time.perf_counter()
-            total_written += os.write(fp_testfile, data_chunk)
-            os.fsync(fp_testfile)
-            total_time += time.perf_counter() - write_start
-
-        # Have to use low-level close
-        os.close(fp_testfile)
-        # Remove the file
-        os.remove(filename)
+                # Only measure the actual write and sync operations
+                write_start = time.perf_counter()
+                total_written += os.write(fp_testfile, data_chunk)
+                os.fsync(fp_testfile)
+                total_time += time.perf_counter() - write_start
+        finally:
+            # Have to use low-level close
+            os.close(fp_testfile)
+            # Remove the file
+            os.remove(filename)
 
     except OSError:
         # Could not write, so ... report 0.0

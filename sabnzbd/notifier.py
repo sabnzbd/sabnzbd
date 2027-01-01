@@ -529,7 +529,7 @@ def send_nscript(title, msg, notification_type, force=False, test=None):
                 logging.info("Successfully executed notification script %s", script_path)
                 logging.debug("Script output: %s", output)
         else:
-            return T('Notification script "%s" does not exist') % script_path
+            return T('Notification script "%s" does not exist') % script
     return ""
 
 

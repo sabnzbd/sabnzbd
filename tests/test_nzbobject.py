@@ -39,6 +39,16 @@ from sabnzbd.filesystem import globber, sanitize_filename, create_all_dirs, long
 @pytest.mark.usefixtures("clean_cache_dir")
 @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
 class TestNZO:
+    def test_last_rar_after_first_rar(self):
+        """To find unwanted extensions early"""
+        sabnzbd.cfg.unwanted_extensions.set("exe")
+        rars = ["a.part1.rar", "a.part2.rar", "a.part3.rar"]
+        for others in ([], ["a.par2"]):
+            nzo = NzbObject("test_sort")
+            nzo.files = [NzbFile(nzo.avg_date, name, [(name, 10)], 10, nzo) for name in rars + others]
+            nzo.sort_nzfs()
+            assert [nzf.filename for nzf in nzo.files] == [*others, rars[0], rars[2], rars[1]]
+
     def test_nzo_basic(self):
         # Create empty object, normally used to grab URL's
         nzo = NzbObject("test_basic")
