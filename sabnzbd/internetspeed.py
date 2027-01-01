@@ -30,7 +30,7 @@ import threading
 import sabctools
 import sabnzbd
 from sabnzbd.constants import DEF_NETWORKING_SHORT_TIMEOUT
-from sabnzbd.get_addrinfo import get_fastest_addrinfo, family_type
+from sabnzbd.get_addrinfo import get_fastest_addrinfo
 
 TEST_HOSTNAME = "sabnzbd.org"
 TEST_PORT = 443
@@ -75,7 +75,7 @@ def internetspeed_worker(secure_sock: ssl.SSLSocket, socket_speed: dict[ssl.SSLS
         pass
 
 
-def internetspeed_interal(family: int = socket.AF_UNSPEC) -> float:
+def internetspeed() -> float:
     """Measure internet speed from a test-download using our optimized SSL-code"""
     context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
     socket_speed = {}
@@ -87,7 +87,7 @@ def internetspeed_interal(family: int = socket.AF_UNSPEC) -> float:
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
     try:
-        if not (addrinfo := get_fastest_addrinfo(TEST_HOSTNAME, TEST_PORT, DEF_NETWORKING_SHORT_TIMEOUT, family)):
+        if not (addrinfo := get_fastest_addrinfo(TEST_HOSTNAME, TEST_PORT, DEF_NETWORKING_SHORT_TIMEOUT)):
             # no addrinfo from get_fastest_addrinfo, so no connection was possible
             return 0.0  # no speed at all
 
@@ -113,35 +113,8 @@ def internetspeed_interal(family: int = socket.AF_UNSPEC) -> float:
     time.sleep(TIME_LIMIT + 0.5)
 
     speed = sum(socket_speed.values()) / 1024 / 1024
-    logging.debug(
-        "Internet Bandwidth (%s) = %.2f MB/s - %.2f Mbps",
-        family_type(family),
-        speed,
-        speed * 8.05,
-    )
-    return speed
-
-
-def internetspeed() -> float:
-    # Internet bandwidth
-    if not sabnzbd.cfg.ipv6_staging():
-        # no special IPv6 wishes, so straight Internet speed test (ipv4 / ipv6 agnostic)
-        return round(internetspeed_interal(), 2)
-    else:
-        internetspeed_ipv4 = round(internetspeed_interal(family=socket.AF_INET), 1)
-        internetspeed_ipv6 = round(internetspeed_interal(family=socket.AF_INET6), 1)
-        if internetspeed_ipv4 > 0 and internetspeed_ipv6 > 0:
-            # both working, so let's see if it's about the same speed (good), there is a big difference (bad)
-            if 0.5 > (internetspeed_ipv4 / internetspeed_ipv6) > 2:
-                sabnzbd.misc.helpful_warning(
-                    T(
-                        "Internet Bandwidth of IPv4 significantly different from IPv6: %f MB/s versus %f MB/s",
-                        internetspeed_ipv4,
-                        internetspeed_ipv6,
-                    )
-                )
-
-        return max(internetspeed_ipv4, internetspeed_ipv6)
+    logging.debug("Internet Bandwidth = %.2f MB/s - %.2f Mbps", speed, speed * 8.05)
+    return round(speed, 2)
 
 
 if __name__ == "__main__":
