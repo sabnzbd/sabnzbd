@@ -269,6 +269,15 @@ class TestSortingFunctions:
         assert sorting.ends_in_file(path + "-foo.bar") is False  # Appending does, obviously
         assert sorting.ends_in_file(os.path.join("/tmp", path + "-foo.bar")) is False
 
+    def test_path_subst_ext_marker(self):
+        # %ext in the mapping must be substituted, not left literal, and must
+        # not be masked by the shorter %e marker regardless of mapping order
+        assert sorting.path_subst("%fn-%ext", [("%fn", "movie"), ("%ext", "mkv")]) == "movie-mkv"
+        assert sorting.path_subst("S%e/%ext", [("%e", "3"), ("%ext", "mkv")]) == "S3/mkv"
+        assert sorting.path_subst("%ext/%e", [("%ext", "mkv"), ("%e", "3")]) == "mkv/3"
+        # Without %ext in the mapping the marker stays for later substitution
+        assert sorting.path_subst("%e-%ext", [("%e", "3")]) == "3-%ext"
+
     @pytest.mark.parametrize("extra_file", [None, "Setup.exe", "cd1cd2cd3.cda"])
     @pytest.mark.parametrize("indicator", ["", "cd", "cd ", " cd", " cd ", "CD", "part", "diskette", "floppy "])
     @pytest.mark.parametrize(
