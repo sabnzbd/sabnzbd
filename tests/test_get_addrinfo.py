@@ -21,13 +21,14 @@ tests.test_get_addrinfo - Testing SABnzbd concurrent IP address testing implemen
 
 import socket
 import sys
-from types import SimpleNamespace
+import time
+from unittest.mock import MagicMock
 
 import pytest
 from flaky import flaky
 
 import sabnzbd.cfg as cfg
-from sabnzbd.get_addrinfo import IPV6_MAPPING, AddrInfo, get_fastest_addrinfo
+from sabnzbd.get_addrinfo import IPV6_MAPPING, get_fastest_addrinfo
 from sabnzbd.misc import is_ipv4_addr, is_ipv6_addr
 
 # Addresses for documentation, nothing connects to them
@@ -38,7 +39,7 @@ DNS = {
     "news6.eweka.nl": [IPV6_MAPPED],
     "news.easynews.com": [IPV4_SLOW],
 }
-CONNECTION_TIMES = {IPV6_MAPPED: 0.01, IPV4_FAST: 0.02, IPV6_MEDIUM: 0.03, IPV4_SLOW: 0.04}
+CONNECTION_TIMES = {IPV6_MAPPED: 0, IPV4_FAST: 0.1, IPV6_MEDIUM: 0.2, IPV4_SLOW: 0.3}
 
 
 def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
@@ -50,16 +51,26 @@ def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     return results
 
 
+def fake_connections(monkeypatch, reachable: set[str]) -> list[str]:
+    """Nothing really connects. Returns the list of addresses that were tried"""
+    tried = []
+
+    def connect(address):
+        tried.append(address[0])
+        time.sleep(CONNECTION_TIMES[address[0]])
+        if address[0] not in reachable:
+            raise ConnectionRefusedError
+
+    sock = MagicMock()
+    sock.__enter__.return_value.connect.side_effect = connect
+    monkeypatch.setattr(socket, "socket", lambda family, type: sock)
+    return tried
+
+
 class TestGetFastestAddrinfo:
     def test_fastest_address(self, monkeypatch):
         everything = {IPV4_SLOW, IPV4_FAST, IPV6_MEDIUM, IPV6_MAPPED}
         monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-        # Every result is in before the first check
-        monkeypatch.setattr("sabnzbd.get_addrinfo.CONNECTION_RESULT_CHECK", 0)
-        monkeypatch.setattr(
-            "sabnzbd.get_addrinfo.threading",
-            SimpleNamespace(Thread=lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args))),
-        )
         for host, family, ipv6_staging, reachable, expected in (
             ("news.test", socket.AF_UNSPEC, False, everything, IPV4_FAST),
             ("news.test", socket.AF_UNSPEC, False, {IPV4_SLOW, IPV6_MEDIUM}, IPV6_MEDIUM),
@@ -73,20 +84,25 @@ class TestGetFastestAddrinfo:
             ("news.eweka.nl", socket.AF_UNSPEC, True, everything, IPV6_MAPPED),
             ("news.easynews.com", socket.AF_UNSPEC, True, everything, IPV4_SLOW),
         ):
-
-            def fake_connect(results: list, addrinfo: AddrInfo, timeout, reachable=reachable):
-                if addrinfo.ipaddress in reachable:
-                    addrinfo.connection_time = CONNECTION_TIMES[addrinfo.ipaddress]
-                    results.append(addrinfo)
-
             cfg.ipv6_staging.set(ipv6_staging)
-            monkeypatch.setattr("sabnzbd.get_addrinfo.do_socket_connect", fake_connect)
-            addrinfo = get_fastest_addrinfo(host, 119, timeout=0.01, family=family, force=True)
+            fake_connections(monkeypatch, reachable)
+            start = time.monotonic()
+            addrinfo = get_fastest_addrinfo(host, 119, 10, family, force=True)
             case = (host, family, ipv6_staging, reachable)
             assert (addrinfo and addrinfo.ipaddress) == expected, case
+            # Without waiting for the timeout when everything failed
+            assert time.monotonic() - start < 5, case
             if addrinfo:
                 # Every result has it, although only the first one is reported with it
                 assert addrinfo.canonname.startswith("canonical."), case
+
+    def test_shared_address_is_tried_once(self, monkeypatch):
+        monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+        monkeypatch.setitem(DNS, "news6.eweka.nl", [IPV6_MAPPED, IPV4_FAST])
+        cfg.ipv6_staging.set(True)
+        tried = fake_connections(monkeypatch, reachable=set())
+        assert get_fastest_addrinfo("news.eweka.nl", 119, 10, force=True) is None
+        assert sorted(tried) == [IPV4_SLOW, IPV4_FAST, IPV6_MAPPED]
 
     def test_only_an_open_port_is_reachable(self):
         with socket.socket() as server:
@@ -96,7 +112,7 @@ class TestGetFastestAddrinfo:
             server.listen()
             addrinfo = get_fastest_addrinfo("127.0.0.1", port, timeout=2, force=True)
             assert (addrinfo.ipaddress, addrinfo.port) == ("127.0.0.1", port)
-            assert 0 <= addrinfo.connection_time < 2
+            assert 0 < addrinfo.connection_time < 2
 
 
 @flaky
