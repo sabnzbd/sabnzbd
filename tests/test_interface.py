@@ -19,11 +19,13 @@
 tests.test_interface - Testing functions in interface.py
 """
 
+import builtins
 import inspect
 import json
 import logging
 import logging.config
 import os
+import re
 import ssl
 import urllib.request
 from typing import Optional
@@ -666,6 +668,70 @@ class TestWizardLanguages:
             page = interface.wizard_index(mock_request()).body.decode()
             assert 'value="en"' in page
             assert ("No language files detected" in page) is hint, languages
+
+
+class TestConfigScheduling:
+    def test_schedule_descriptions(self, monkeypatch):
+        """The days and the value of every schedule are readable and translated"""
+        monkeypatch.setattr(interface, "build_header", lambda *args, **kwargs: {})
+        monkeypatch.setattr(sabnzbd, "WEB_DIR_CONFIG", "")
+        monkeypatch.setitem(builtins.__dict__, "T", lambda text: "<%s>" % text)
+        interface.config.ConfigServer("server", {"host": "host.test", "displayname": "My server"})
+        interface.config.ConfigCat("1080p", {"order": 5})
+
+        expected = {
+            "1 0 6 1234567 pause ": ("<Daily>", "pause", ""),
+            "1 0 6 * resume": ("<Daily>", "resume", ""),
+            "1 0 6 12345 speedlimit 50": ("<Weekdays>", "speedlimit", "50%"),
+            "1 0 6 67 speedlimit 4m": ("<Weekends>", "speedlimit", "4M"),
+            "1 0 6 13 speedlimit 0": ("<Monday>, <Wednesday>", "speedlimit", "<off>"),
+            "1 0 6 2 enable_server server": ("<Tuesday>", "enable_server", '"My server"'),
+            "1 0 6 2 disable_server gone": ("<Tuesday>", "disable_server", '"gone" <<< <Undefined server!>'),
+            "1 0 6 2 pause_cat movies": ("<Tuesday>", "pause_cat", '"movies"'),
+            "1 0 6 2 pause_cat 1080p": ("<Tuesday>", "pause_cat", '"1080p"'),
+            "1 0 6 2 resume_cat no such": ("<Tuesday>", "resume_cat", '"no such" <<< <Incorrect parameter>'),
+        }
+        cfg.schedules.set(list(expected))
+        with patch.object(interface, "template_filtered_response") as render:
+            interface.config_scheduling_index(mock_request())
+        schedules = render.call_args.kwargs["search_list"]["schedules"]
+        assert {item["line"]: (item["days"], item["action"], item["value"]) for item in schedules} == expected
+
+    def test_schedules_on_page(self, monkeypatch):
+        """The form of every schedule has its state, and a name is escaped only once"""
+        header = {"T": lambda text: text, "url": lambda *args, **kwargs: "", "rtl": False}
+        header |= dict.fromkeys(
+            ("active_lang", "cache_buster", "color_scheme", "confighelpuri", "csrf_token", "url_base", "version"), ""
+        )
+        monkeypatch.setattr(sabnzbd, "WEB_DIR_CONFIG", os.path.abspath("interfaces/Config/templates"))
+        monkeypatch.setattr(interface, "build_header", lambda webdir, request: {"webdir": webdir, **header})
+        interface.config.ConfigServer("server", {"host": "host.test", "displayname": "<b>"})
+
+        for line, checked, description in (
+            ("1 5 6 1 pause", True, ("06:05", "Monday", "sch-pause ")),
+            (
+                "0 30 16 67 enable_server server",
+                False,
+                ("16:30", "Weekends", "sch-enable_server &quot;&lt;b&gt;&quot;"),
+            ),
+        ):
+            cfg.schedules.set([line])
+            page = interface.config_scheduling_index(mock_request()).body.decode()
+            assert '<input type="hidden" name="line" value="%s"/>' % line in page
+            (checkbox,) = re.findall(r'<input type="checkbox" name="schedenabled" value="%s".*>' % line, page)
+            assert ('checked="checked"' in checkbox) is checked, line
+            texts = re.findall(r'<span class="(?:time|frequency|darkred)">(.*?)</span>', page)
+            assert tuple(texts) == description
+
+    def test_toggle_schedule(self, monkeypatch):
+        """Only the schedule that was clicked changes"""
+        monkeypatch.setattr(sabnzbd, "Scheduler", Mock(), raising=False)
+        monkeypatch.setattr(interface.config, "save_config", Mock())
+        for before, after in (("0", "1"), ("1", "0")):
+            cfg.schedules.set(["1 5 6 1 resume", before + " 0 6 * pause_cat tv"])
+            params = {"line": before + " 0 6 * pause_cat tv"}
+            interface.config_scheduling_toggle(mock_request(method="POST", params=params))
+            assert cfg.schedules() == ["1 5 6 1 resume", after + " 0 6 * pause_cat tv"], before
 
 
 class TestThreadedServerHttpSockets:
