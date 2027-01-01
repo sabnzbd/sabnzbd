@@ -1200,6 +1200,11 @@ class TestQuickCheck:
 
             assert self._check(tmp_path / case, files, check, renames, case) is expected, case
 
+        # A file that is listed is not renamed to another one with the same content, in any order
+        for index, lines in enumerate(("a.rar 00000001\nb.rar 00000001\n", "b.rar 00000001\na.rar 00000001\n")):
+            sfv_path.write_text(lines)
+            assert self._check(tmp_path / f"twins{index}", {"a.rar": 1}, check, {}, lines) is False
+
     def test_sfv_check_blocks_path_traversal(self, tmp_path):
         sfv_path = tmp_path / "check.sfv"
         sfv_path.write_text("../escaped.bin 00000001\n")
