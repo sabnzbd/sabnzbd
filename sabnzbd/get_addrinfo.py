@@ -19,20 +19,18 @@
 sabnzbd.get_addrinfo - Concurrent IP address testing: find the fastest IPv4/IPv6 connection
 """
 
+import queue
 import socket
 import threading
 import time
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from more_itertools import roundrobin
 from typing import Optional
 
 import sabnzbd.cfg as cfg
 from sabnzbd.constants import DEF_NETWORKING_TIMEOUT
 from sabnzbd.decorators import conditional_cache
-
-# How often to check for connection results
-CONNECTION_RESULT_CHECK = 0.1  # 100ms
 
 # While providers are afraid to add IPv6 to their standard hostnames
 # we map a number of well known hostnames to their IPv6 alternatives.
@@ -57,7 +55,7 @@ class AddrInfo:
     family: socket.AddressFamily
     type: socket.SocketKind
     proto: int
-    canonname: str
+    canonname: str = field(compare=False)  # Differs between hosts that share an address
     sockaddr: tuple[str, int] | tuple[str, int, int, int]
     ipaddress: str = ""
     port: int = 0
@@ -81,35 +79,33 @@ def family_type(family) -> str:
 
 
 # Called by each thread
-def do_socket_connect(results_list: list, addrinfo: AddrInfo, timeout: int):
-    """Connect to the ip, and add the result with timing info to the shared list"""
+def do_socket_connect(results: queue.SimpleQueue, addrinfo: AddrInfo, timeout: int):
+    """Connect to the ip, and report it with timing info, or None if that failed"""
+    result = None
+    start = time.perf_counter()
     try:
-        start = time.time()
-        s = socket.socket(addrinfo.family, addrinfo.type)
-        s.settimeout(timeout)
-        try:
-            s.connect(addrinfo.sockaddr)
-            addrinfo.connection_time = time.time() - start
-            results_list.append(addrinfo)
-            logging.debug(
-                "Connected to %s (%s, port=%d) in %dms",
-                addrinfo.ipaddress,
-                addrinfo.canonname,
-                addrinfo.port,
-                1000 * addrinfo.connection_time,
-            )
-        except socket.error:
-            logging.debug(
-                "Failed to connect to %s (%s, port=%d) in %dms",
-                addrinfo.ipaddress,
-                addrinfo.canonname,
-                addrinfo.port,
-                1000 * (time.time() - start),
-            )
-        finally:
-            s.close()
-    except Exception:
-        pass
+        with socket.socket(addrinfo.family, addrinfo.type) as sock:
+            sock.settimeout(timeout)
+            sock.connect(addrinfo.sockaddr)
+        addrinfo.connection_time = time.perf_counter() - start
+        result = addrinfo
+        logging.debug(
+            "Connected to %s (%s, port=%d) in %dms",
+            addrinfo.ipaddress,
+            addrinfo.canonname,
+            addrinfo.port,
+            1000 * addrinfo.connection_time,
+        )
+    except Exception as e:
+        logging.debug(
+            "Failed to connect to %s (%s, port=%d) in %dms: %s",
+            addrinfo.ipaddress,
+            addrinfo.canonname,
+            addrinfo.port,
+            1000 * (time.perf_counter() - start),
+            e,
+        )
+    results.put(result)
 
 
 @conditional_cache(cache_time=60)
@@ -121,8 +117,7 @@ def get_fastest_addrinfo(
 ) -> Optional[AddrInfo]:
     """Return the fastest result of getaddrinfo() by testing all IP addresses concurrently.
     Tests all available IP addresses simultaneously (alternating IPv4/6) in separate threads and returns the
-    connection with the shortest response time after CONNECTION_CHECK interval.
-    Returns None in case no addresses were returned by getaddrinfo or if no connection
+    first one that connects. Returns None in case no addresses were returned by getaddrinfo or if no connection
     could be made to any of the addresses. If family is specified, only that family is tried"""
     try:
         # See if we can add an IPv6 alternative
@@ -174,36 +169,33 @@ def get_fastest_addrinfo(
             raise ConnectionError("No usable IP addresses found for %s" % ", ".join(check_hosts))
 
         # Try IPv6 and IPv4 alternating since there is delay in starting threads
-        successful_connections = []
-        threads = []
-        for addrinfo in roundrobin(ipv6_addrinfo, ipv4_addrinfo):
-            thread = threading.Thread(
+        results = queue.SimpleQueue()
+        addrinfos = list(roundrobin(ipv6_addrinfo, ipv4_addrinfo))
+        for addrinfo in addrinfos:
+            threading.Thread(
                 target=do_socket_connect,
-                args=(successful_connections, addrinfo, timeout),
+                args=(results, addrinfo, timeout),
                 daemon=True,
-            )
-            thread.start()
-            threads.append(thread)
+            ).start()
 
-        # Wait for the first successful connection
-        start_time = time.time()
-        while time.time() - start_time < timeout:
-            time.sleep(CONNECTION_RESULT_CHECK)
-            # Check if we have any successful connections
-            if successful_connections:
-                # Return the fastest connection
-                fastest_addrinfo = min(successful_connections, key=lambda result: result.connection_time)
-                logging.info(
-                    "Fastest connection to %s (port=%d, %s): %s (%s) in %dms (out of %d results)",
-                    host,
-                    port,
-                    family_type(family),
-                    fastest_addrinfo.ipaddress,
-                    fastest_addrinfo.canonname,
-                    1000 * fastest_addrinfo.connection_time,
-                    len(successful_connections),
-                )
-                return fastest_addrinfo
+        # All started together, so the first success is the fastest
+        deadline = time.perf_counter() + timeout
+        try:
+            # Every thread reports once
+            for _ in addrinfos:
+                if fastest_addrinfo := results.get(timeout=max(0, deadline - time.perf_counter())):
+                    logging.info(
+                        "Fastest connection to %s (port=%d, %s): %s (%s) in %dms",
+                        host,
+                        port,
+                        family_type(family),
+                        fastest_addrinfo.ipaddress,
+                        fastest_addrinfo.canonname,
+                        1000 * fastest_addrinfo.connection_time,
+                    )
+                    return fastest_addrinfo
+        except queue.Empty:
+            pass
 
         # If no connections succeeded within timeout
         raise ConnectionError("No usable IP addresses found for %s" % ", ".join(check_hosts))
