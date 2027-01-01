@@ -33,6 +33,7 @@ import sabnzbd.cfg
 import sabnzbd.database
 from sabnzbd import config, filesystem
 from sabnzbd.constants import (
+    BYTES_FILE_NAME,
     CONFIG_BACKUP_FILES,
     CONFIG_BACKUP_HTTPS,
     DB_HISTORY_NAME,
@@ -64,11 +65,6 @@ class TestOptions:
         assert test_option.keyword in config.CONFIG.database[test_option.section]
         assert config.CONFIG.database[test_option.section][test_option.keyword] == test_option
 
-    @pytest.mark.xfail(reason="These tests should be added")
-    def test_all(self):
-        # Need to add tests for all the relevant options
-        raise NotImplementedError
-
     def test_non_public(self):
         test_option = config.Option(self.test_section, self.test_keyword, public=True)
         assert test_option.get_dict() == {self.test_keyword: None}
@@ -87,100 +83,108 @@ class TestOptions:
 @pytest.mark.usefixtures("clean_cache_dir")
 class TestConfig:
     @staticmethod
-    def create_dummy_zip(filename: str) -> bytes:
+    def create_zip(files: dict[str, str | bytes]) -> bytes:
         with io.BytesIO() as zip_buffer:
-            with zipfile.ZipFile(zip_buffer, "a", zipfile.ZIP_DEFLATED, False) as zip_ref:
-                zip_ref.writestr(filename, "foobar")
+            with zipfile.ZipFile(zip_buffer, "w") as zip_ref:
+                for filename, content in files.items():
+                    zip_ref.writestr(filename, content)
             return zip_buffer.getvalue()
 
     @staticmethod
-    def create_and_verify_backup(admin_dir: str, must_haves: list[str]):
-        # Create the backup
+    def read_files(folder: str) -> dict[str, bytes]:
+        files = {}
+        for filename in os.listdir(folder):
+            with open(os.path.join(folder, filename), "rb") as fp:
+                files[filename] = fp.read()
+        return files
+
+    def create_and_verify_backup(self, admin_dir: str, must_haves: list[str]):
+        # The HTTPS files are stored with a fixed name, wherever they come from
+        expected = {}
+        for basename in must_haves:
+            path = os.path.join(admin_dir, basename)
+            if setting := CONFIG_BACKUP_HTTPS.get(basename):
+                path = getattr(sabnzbd.cfg, setting).get_path()
+            with open(path, "rb") as fp:
+                expected[basename] = fp.read()
+        if DB_HISTORY_NAME in must_haves:
+            # Stored as an online snapshot, not a raw file copy
+            expected[DB_HISTORY_NAME] = FAKE_HISTORY_SNAPSHOT
+
         config_backup_path = config.create_config_backup()
-        assert os.path.exists(config_backup_path)
         assert sabnzbd.__version__ in config_backup_path
         assert time.strftime("%Y.%m.%d_%H") in config_backup_path
-
-        # Verify the zipfile has the expected content
         with open(config_backup_path, "rb") as fp:
-            # Do basic backup validation
-            assert config.validate_config_backup(fp.read())
-            # Reset the file pointer
-            fp.seek(0)
-            with zipfile.ZipFile(fp, "r") as zip:
-                for basename in must_haves:
-                    assert zip.getinfo(basename)
-                # The history database is stored as an online snapshot, not a raw file copy
-                if DB_HISTORY_NAME in must_haves:
-                    assert zip.read(DB_HISTORY_NAME) == FAKE_HISTORY_SNAPSHOT
-                # Make sure there's nothing else in the zip
-                assert (zip_len := len(zip.filelist)) == len(must_haves)
-
-        # Move the current admin dir out of the way
-        stowed_admin = os.path.join(SAB_CACHE_DIR, "stowed_admin")
-        if os.path.isdir(stowed_admin):
-            filesystem.remove_all(stowed_admin)
-            assert not os.path.exists(stowed_admin)
-        os.rename(admin_dir, stowed_admin)
-        assert os.path.exists(stowed_admin)
-        assert filesystem.globber(stowed_admin) != []
-        assert not os.path.exists(admin_dir)
-        filesystem.create_all_dirs(admin_dir)
-        assert os.path.exists(admin_dir)
-        assert filesystem.globber(admin_dir) == []
-
-        # Store current test settings, as these may change when restoring a backup
-        restore_me = {setting: getattr(sabnzbd.cfg, setting)() for setting in CONFIG_BACKUP_HTTPS.values()}
-
-        # Restore the backup
-        with open(config_backup_path, "rb") as config_backup_fp:
-            config.restore_config_backup(config_backup_fp.read())
-
-        # Check settings results
-        restore_changed_settings = False
-        for filename, setting in CONFIG_BACKUP_HTTPS.items():
-            if filename in must_haves:
-                restore_changed_settings = True
-                value = getattr(sabnzbd.cfg, setting)()
-                if setting != "https_chain":
-                    # All https settings should point to the default basenames of the restored files...
-                    assert value == getattr(sabnzbd.cfg, setting).default
-                else:
-                    # ...except the one that doesn't have a default and uses a hardcoded filename instead
-                    assert value == DEF_CHAIN_FILE
-        # Check filename results
-        for basename in must_haves:
-            # Verify all files in the backup were restored into the admin dir...
-            assert os.path.exists(os.path.join(admin_dir, basename))
-            # ...and nothing else
-            if not restore_changed_settings:
-                assert zip_len == len(filesystem.globber(admin_dir))
-            else:
-                # Account for sabnzbd.ini.bak in case settings were changed as part of the restore
-                assert zip_len + 1 == len(filesystem.globber(admin_dir))
-
-        # Restore the test settings
-        for setting, value in restore_me.items():
-            getattr(sabnzbd.cfg, setting).set(value)
-        sabnzbd.config.save_config(True)
-
+            backup = fp.read()
         # Purge the backup file to prevent collisions
         os.unlink(config_backup_path)
-        assert not os.path.exists(config_backup_path)
+        assert config.validate_config_backup(backup)
+        with zipfile.ZipFile(io.BytesIO(backup)) as zip_ref:
+            assert {name: zip_ref.read(name) for name in zip_ref.namelist()} == expected
 
-        # Call the original admin dir back into active duty
-        filesystem.remove_all(admin_dir)
-        assert not os.path.exists(admin_dir)
+        # Restore into an empty admin dir, while keeping the original one and the settings
+        stowed_admin = os.path.join(SAB_CACHE_DIR, "stowed_admin")
+        os.rename(admin_dir, stowed_admin)
+        os.mkdir(admin_dir)
+        if DB_HISTORY_NAME in must_haves:
+            # Leftovers of the replaced database, which SQLite would apply to the restored one
+            for suffix in ("-wal", "-shm"):
+                with open(os.path.join(admin_dir, DB_HISTORY_NAME + suffix), "wb") as fp:
+                    fp.write(b"stale")
+        settings = {setting: getattr(sabnzbd.cfg, setting)() for setting in CONFIG_BACKUP_HTTPS.values()}
+
+        config.restore_config_backup(backup)
+
+        restored = self.read_files(admin_dir)
+        # Saved again after the restore, so not the same as in the backup
+        for ini_file in (DEF_INI_FILE, DEF_INI_FILE + ".bak"):
+            restored.pop(ini_file, None)
+        del expected[DEF_INI_FILE]
+        assert restored == expected
+        for basename, setting in CONFIG_BACKUP_HTTPS.items():
+            if basename in must_haves:
+                # Points to the restored file
+                assert getattr(sabnzbd.cfg, setting)() == basename
+
+        for setting, value in settings.items():
+            getattr(sabnzbd.cfg, setting).set(value)
+        sabnzbd.config.save_config(True)
+        shutil.rmtree(admin_dir)
         os.rename(stowed_admin, admin_dir)
-        assert os.path.exists(admin_dir)
-        assert filesystem.globber(admin_dir) != []
-        assert not os.path.exists(stowed_admin)
 
     def test_validate_config_backup(self):
         """Validate basic dummy data"""
         assert not config.validate_config_backup(b"invalid")
-        assert not config.validate_config_backup(self.create_dummy_zip("dummyfile"))
-        assert config.validate_config_backup(self.create_dummy_zip(DEF_INI_FILE))
+        assert not config.validate_config_backup(self.create_zip({"dummyfile": "foobar"}))
+        assert config.validate_config_backup(self.create_zip({DEF_INI_FILE: "foobar"}))
+
+    @pytest.mark.config({"admin_dir": os.path.join(SAB_CACHE_DIR, "test_config_restore_newer")})
+    def test_config_restore_newer_version(self):
+        """Nothing should be restored if the settings in the backup cannot be used"""
+        admin_dir = sabnzbd.cfg.admin_dir.get_path()
+        config.read_config(os.path.join(admin_dir, DEF_INI_FILE))
+        sabnzbd.cfg.cache_limit.set("456M")
+        backup_ini = "__version__ = 99\n[misc]\ncache_limit = 123M\n"
+        config.restore_config_backup(self.create_zip({DEF_INI_FILE: backup_ini, BYTES_FILE_NAME: "totals"}))
+        assert sabnzbd.cfg.cache_limit() == "456M"
+        assert not os.path.exists(os.path.join(admin_dir, BYTES_FILE_NAME))
+
+    def test_settings_survive_a_failed_save(self, tmp_path, monkeypatch):
+        """For example when the disk is full"""
+        ini_path = tmp_path / DEF_INI_FILE
+        config.read_config(str(ini_path))
+        sabnzbd.cfg.cache_limit.set("456M")
+        assert config.save_config()
+        saved = ini_path.read_bytes()
+
+        def failing_write(_self):
+            ini_path.write_bytes(b"[misc]")
+            raise OSError
+
+        monkeypatch.setattr(config.SABnzbdConfig, "write", failing_write)
+        sabnzbd.cfg.cache_limit.set("789M")
+        assert not config.save_config()
+        assert ini_path.read_bytes() == saved
 
     @pytest.mark.config(
         {
@@ -198,10 +202,7 @@ class TestConfig:
         assert sabnzbd.cfg.local_ranges() == ["10.0.0.0/8"]
 
         backup_ini = "[misc]\nemail_dir = %s\nlocal_ranges = 0.0.0.0/0,\ncache_limit = 123M\n" % SAB_COMPLETE_DIR
-        with io.BytesIO() as zip_buffer:
-            with zipfile.ZipFile(zip_buffer, "w") as zip_ref:
-                zip_ref.writestr(DEF_INI_FILE, backup_ini)
-            config.restore_config_backup(zip_buffer.getvalue())
+        config.restore_config_backup(self.create_zip({DEF_INI_FILE: backup_ini}))
 
         # Other settings are restored, the protected ones keep their current value
         assert sabnzbd.cfg.cache_limit() == "123M"
@@ -230,15 +231,11 @@ class TestConfig:
         with open(ini_path, "w") as ini:
             ini.write("[misc]\nconfig_conversion_version = 5\n%s\n" % par_option)
         config.read_config(ini_path)
-        try:
-            sabnzbd.cfg.config_conversions()
-            assert sabnzbd.cfg.par2_threads() == threads
-            assert sabnzbd.cfg.par2_file_threads() == file_threads
-            assert sabnzbd.cfg.config_conversion_version() == 6
-            assert "par_option" not in configobj.ConfigObj(ini_path, encoding="utf-8")["misc"]
-        finally:
-            sabnzbd.cfg.par2_threads.set(0)
-            sabnzbd.cfg.par2_file_threads.set(0)
+        sabnzbd.cfg.config_conversions()
+        assert sabnzbd.cfg.par2_threads() == threads
+        assert sabnzbd.cfg.par2_file_threads() == file_threads
+        assert sabnzbd.cfg.config_conversion_version() == 6
+        assert "par_option" not in configobj.ConfigObj(ini_path, encoding="utf-8")["misc"]
 
     def test_par_option_conversion_without_misc_section(self, tmp_path):
         ini_path = os.path.join(tmp_path, DEF_INI_FILE)
@@ -278,33 +275,28 @@ class TestConfig:
         sabnzbd.cfg.set_root_folders2()
         ini_path = os.path.join(admin_dir, DEF_INI_FILE)
         shutil.copyfile(os.path.join(SAB_DATA_DIR, "sabnzbd.basic.ini"), ini_path)
-        assert os.path.exists(ini_path)
         config.read_config(ini_path)
         filesystem.create_all_dirs(sabnzbd.cfg.complete_dir())
-        assert os.path.exists(sabnzbd.cfg.complete_dir())
 
         # Create a backup and verify it has the expected files (ini only, as there are no admin and https config files)
         self.create_and_verify_backup(admin_dir, [DEF_INI_FILE])
 
         # Add other admin files that qualify for inclusion in backups
         for basename in CONFIG_BACKUP_FILES:
-            with open(admin_file := os.path.join(admin_dir, basename), "wb") as fp:
+            with open(os.path.join(admin_dir, basename), "wb") as fp:
                 fp.write(os.urandom(128))
-            assert os.path.exists(admin_file)
         self.create_and_verify_backup(admin_dir, [DEF_INI_FILE, *CONFIG_BACKUP_FILES])
 
         # Add some useless files in the admin_dir
         for basename in ["totals3.sab", "Best.Movie.Ever.1951.240p.avi", "Rating.sab"]:
-            with open(useless_file := os.path.join(admin_dir, basename), "wb") as fp:
+            with open(os.path.join(admin_dir, basename), "wb") as fp:
                 fp.write(os.urandom(256))
-            assert os.path.exists(useless_file)
         # None of these should appear in the backup
         self.create_and_verify_backup(admin_dir, [DEF_INI_FILE, *CONFIG_BACKUP_FILES])
 
         # Remove the extra admin files, but keep the useless ones around
         for basename in CONFIG_BACKUP_FILES:
-            os.unlink(admin_file := os.path.join(admin_dir, basename))
-            assert not os.path.exists(admin_file)
+            os.unlink(os.path.join(admin_dir, basename))
 
         # Generate fake HTTPS certificate and key files
         cert_file = os.path.join(admin_dir, DEF_HTTPS_CERT_FILE)
@@ -312,16 +304,12 @@ class TestConfig:
         for filepath in (cert_file, key_file):
             with open(filepath, "wb") as fp:
                 fp.write(os.urandom(512))
-        assert os.path.exists(cert_file)
-        assert os.path.exists(key_file)
 
         # Copy cert and key to create a second set of https config files outside the admin dir
         other_cert_file = long_path(os.path.join(SAB_CACHE_DIR, "foobar.mycert"))
         other_key_file = long_path(os.path.join(SAB_CACHE_DIR, "foobar.mykey"))
         shutil.copyfile(cert_file, other_key_file)
         shutil.copyfile(key_file, other_cert_file)
-        assert os.path.exists(other_cert_file)
-        assert os.path.exists(other_key_file)
 
         # Imitate a mainstream https setup (cert and key present, but no chain file)
         sabnzbd.cfg.enable_https.set(True)
@@ -357,14 +345,11 @@ class TestConfig:
         # Repeat with the "others" removed, so there's nothing (but the ini) left to include in the first place
         for f in (other_cert_file, other_key_file):
             os.unlink(f)
-        assert not os.path.exists(other_cert_file)
-        assert not os.path.exists(other_key_file)
         self.create_and_verify_backup(admin_dir, [DEF_INI_FILE])
 
         # Make up a chain file
         chain_file = os.path.join(admin_dir, "ssl-chain.txt")
         shutil.copyfile(cert_file, chain_file)
-        assert os.path.exists(chain_file)
         # Update the config and the startup record (mostly)
         sabnzbd.cfg.https_cert.set(cert_file)
         sabnzbd.cfg.https_key.set(key_file)

@@ -33,6 +33,7 @@ import pytest
 import sabnzbd
 import SABnzbd
 from sabnzbd.constants import DEF_NETWORKING_TIMEOUT
+from sabnzbd.misc import HostNotAvailableError
 from tests.testhelper import SAB_BASE_DIR
 
 WINDOWS_ONLY = pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows only")
@@ -359,9 +360,11 @@ class TestGetWebhost:
             host, _, browserhost, _ = SABnzbd.get_webhost("localhost", 8080, None)
         assert (host, browserhost) == (expected_host, expected_browserhost)
 
-    def test_same_ports(self):
+    def test_https_port(self):
         """HTTPS is disabled if it can't have its own port"""
         with fake_getaddrinfo():
+            assert SABnzbd.get_webhost("127.0.0.1", 8080, 9090) == ("127.0.0.1", 8080, "127.0.0.1", 9090)
+            assert sabnzbd.cfg.enable_https()
             assert SABnzbd.get_webhost("127.0.0.1", 9090, 9090) == ("127.0.0.1", 9090, "127.0.0.1", 9090)
         assert not sabnzbd.cfg.enable_https()
 
@@ -415,6 +418,16 @@ class TestSelectWebPort:
             self.select()
         self.abort.assert_called_once_with("localhost", 8080)
         self.find_free_port.assert_not_called()
+
+    def test_unusable_address(self):
+        for error, panic_func in (
+            (PermissionError(), SABnzbd.panic_port_permission),
+            (HostNotAvailableError(), SABnzbd.panic_host),
+        ):
+            self.port_is_free.side_effect = error
+            with pytest.raises(SABnzbdExit):
+                self.select()
+            self.abort.assert_called_with("localhost", 8080, error, panic_func=panic_func)
 
     @pytest.mark.config({"url_base": "/sabnzbd"})
     def test_already_running(self):

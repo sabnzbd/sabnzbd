@@ -85,6 +85,17 @@ class TestPanic:
         ui.open.assert_not_called()
 
 
+def test_macos_alert(ui, monkeypatch):
+    monkeypatch.setattr(sabnzbd, "MACOS", True)
+    with mock.patch("sabnzbd.panic.subprocess.run") as run:
+        panic.panic("reason")
+    command = run.call_args.args[0]
+    assert command[0] == "osascript"
+    # As an argument, so the message can never be run as a script
+    assert command[-1].strip() == "reason"
+    ui.open.assert_not_called()
+
+
 def test_browser_page_is_escaped(ui, monkeypatch, tmp_path):
     monkeypatch.setattr(cfg, "autobrowser", lambda: True)
     monkeypatch.setattr(panic.tempfile, "tempdir", str(tmp_path))
@@ -97,6 +108,20 @@ def test_no_browser_page_without_autobrowser(ui, monkeypatch):
     monkeypatch.setattr(cfg, "autobrowser", lambda: False)
     panic.panic("reason")
     ui.open.assert_not_called()
+
+
+def test_launch_a_browser(ui):
+    for enable_https, https_port, url, expected in (
+        (False, "", "http://localhost:8080/sabnzbd/", "http://127.0.0.1:8080/sabnzbd/"),
+        (False, "", "http://::1:8080/", "http://[::1]:8080/"),
+        # HTTP is only available next to HTTPS if they have their own port
+        (True, "", "http://localhost:8080/", "https://127.0.0.1:8080/"),
+        (True, "9090", "http://localhost:8080/", "http://127.0.0.1:8080/"),
+    ):
+        cfg.enable_https.set(enable_https)
+        cfg.https_port.set(https_port)
+        panic.launch_a_browser(url, force=True)
+        assert ui.open.call_args.args[0] == expected, url
 
 
 def test_unprintable_message_is_still_shown(ui, monkeypatch):

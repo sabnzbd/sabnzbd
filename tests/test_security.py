@@ -23,13 +23,15 @@ import io
 import time
 import pytest
 from unittest.mock import patch
+from starlette.requests import Request
 from starlette.responses import HTMLResponse
 from starlette.datastructures import UploadFile
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import sabnzbd
+import sabnzbd.api as api
 import sabnzbd.cfg as cfg
 import sabnzbd.security as security
-import sabnzbd.sessionstore as sessionstore
 from sabnzbd.misc import is_local_addr, xff_trusted_networks
 from sabnzbd import interface
 
@@ -47,6 +49,25 @@ from tests.testhelper import (
 def login_post(username: str = "", password: str = "", remote_ip: str = "127.0.0.1"):
     """A POST of the login form"""
     return mock_request(params={"username": username, "password": password}, method="POST", remote_ip=remote_ip)
+
+
+def submit_login(username, password, remote_ip: str = "127.0.0.1"):
+    """The response to the login form, with only the error as its page"""
+
+    def render(file, search_list, status_code):
+        return HTMLResponse(search_list["error"], status_code)
+
+    with (
+        patch.object(sabnzbd, "WEB_DIR_CONFIG", "", create=True),
+        patch("sabnzbd.interface.build_header", return_value={}),
+        patch("sabnzbd.interface.template_filtered_response", render),
+    ):
+        return run_async(interface.login_index(login_post(username, password, remote_ip)))
+
+
+def file_part() -> UploadFile:
+    """What a field sent as a multipart file parses into"""
+    return UploadFile(file=io.BytesIO(b"user"), filename="part.txt")
 
 
 def locked_out(request) -> bool:
@@ -88,56 +109,42 @@ class TestHostileTokenValues:
             assert security.csrf_token_matches(request) is False
             assert config_save_middleware().denied_response(page_post(csrf_field=value)) is not None
 
-    @staticmethod
-    def _upload_part():
-        """What a multipart part named apikey/csrf_token/password parses into"""
-        return UploadFile(file=io.BytesIO(b"not-a-token"), filename="part.txt")
-
     def test_a_file_part_is_not_a_secret(self):
         """A field name sent as a multipart file gives an UploadFile, which has no .encode()"""
-        assert security.constant_time_equals(self._upload_part(), "a" * 64) is False
+        assert security.constant_time_equals(file_part(), "a" * 64) is False
         # Compared against nothing rather than str()-ed, so no repr can stand in for a secret
-        assert security.constant_time_equals(self._upload_part(), str(self._upload_part())) is False
+        assert security.constant_time_equals(file_part(), str(file_part())) is False
 
     @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_csrf_token_sent_as_a_file_part_is_refused(self, session_store):
-        request = mock_request(params={security.CSRF_FIELD: self._upload_part()})
+        request = mock_request(params={security.CSRF_FIELD: file_part()})
         assert security.presented_csrf_token(request) == ""
         assert security.csrf_token_matches(request) is False
-        denied = page_post(csrf_field=self._upload_part())
+        denied = page_post(csrf_field=file_part())
         assert config_save_middleware().denied_response(denied) is not None
 
     @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
     def test_apikey_sent_as_a_file_part_is_refused(self, session_store):
-        request = mock_request(params={"mode": "queue", "name": "", "apikey": self._upload_part()})
+        request = mock_request(params={"mode": "queue", "name": "", "apikey": file_part()})
         response = interface.check_apikey(request)
         assert response is not None and response.status_code == 403
 
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_hostile_credentials_are_rejected(self, session_store):
-        for value in self.BODY_HOSTILE:
-            assert security.constant_time_equals(value, "user") is False
 
-
+@pytest.mark.config({"username": "user", "password": "pass"})
 class TestSessionAuth:
-
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_valid_session_authorizes(self, session_store):
         store_session(session_store, "good-token")
         assert security.validate_session(mock_request("good-token")) is True
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_no_cookie_rejected(self, session_store):
         assert security.validate_session(mock_request(None)) is False
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_expired_session_rejected_and_deleted(self, session_store):
         store_session(session_store, "old-token", expires_offset=-10)
         assert security.validate_session(mock_request("old-token")) is False
         # The stale row is cleaned up on rejection
         assert session_store.get(security.hash_session_token("old-token")) is None
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_credential_change_invalidates_session(self, session_store):
         store_session(session_store, "tok")
         assert security.validate_session(mock_request("tok")) is True
@@ -145,7 +152,6 @@ class TestSessionAuth:
         cfg.password.set("newpass")
         assert security.validate_session(mock_request("tok")) is False
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_sliding_expiry_extends(self, session_store):
         # Store a session already past its refresh threshold so validation touches it
         store_session(session_store, "tok", expires_offset=security.SESSION_REFRESH_THRESHOLD)
@@ -155,7 +161,6 @@ class TestSessionAuth:
         after = session_store.get(token_hash)["expires"]
         assert after > before
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_recently_used_session_is_not_rewritten(self, session_store):
         store_session(session_store, "tok")
         token_hash = security.hash_session_token("tok")
@@ -163,7 +168,6 @@ class TestSessionAuth:
         assert security.validate_session(mock_request("tok")) is True
         assert session_store.get(token_hash)["expires"] == before
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_last_seen_advances_even_without_a_persisted_touch(self, session_store, monkeypatch):
         """An unchanged client (same IP/agent, expiry not yet due a refresh) still gets a
         fresh last_seen, even though nothing is written to disk for it"""
@@ -178,7 +182,6 @@ class TestSessionAuth:
         touch.assert_not_called()
         assert session_store.get(token_hash)["last_seen"] > before
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_client_change_updates_in_memory_without_a_touch(self, session_store):
         """A moved client is reflected immediately (for public_list), but - like
         last_seen - does not by itself force a disk write; touch()/flush() do that"""
@@ -194,208 +197,136 @@ class TestSessionAuth:
         assert session["user_agent"] == "new-agent"
         assert session["last_seen"] >= session["created"]
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
-    def test_create_session_records_client(self, session_store):
+    def test_create_session(self, session_store):
         request = mock_request(remote_ip="10.20.30.40", headers={"User-Agent": "Mozilla/5.0 tester"})
         security.create_session(request, HTMLResponse(""))
         (session,) = session_store.sessions.values()
         assert session["ip"] == "10.20.30.40"
         assert session["user_agent"] == "Mozilla/5.0 tester"
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
-    def test_create_session_truncates_user_agent(self, session_store):
-        request = mock_request(headers={"User-Agent": "x" * 500})
-        security.create_session(request, HTMLResponse(""))
-        (session,) = session_store.sessions.values()
-        assert len(session["user_agent"]) == sessionstore.MAX_USER_AGENT_LENGTH
+    def test_session_cookie_attributes(self, session_store):
+        always = {"httponly", "path=/", "samesite=strict"}
+        for scheme, remember_me, expected in (
+            ("http", False, always),
+            ("https", False, {*always, "secure"}),
+            ("http", True, {*always, "max-age=7776000"}),
+        ):
+            response = HTMLResponse("")
+            security.create_session(mock_request(scheme=scheme), response, remember_me)
+            _token, *attributes = response.headers["set-cookie"].lower().split("; ")
+            assert set(attributes) == expected, f"{scheme=} {remember_me=}"
 
 
-class TestLoginConfigured:
-    @pytest.mark.config({"username": "", "password": ""})
-    def test_login_configured_false_without_credentials(self):
-        assert security.login_configured() is False
+def test_login_needs_both_username_and_password():
+    for username, password, expected in (
+        ("", "", False),
+        ("user", "", False),
+        ("", "pass", False),
+        ("user", "pass", True),
+    ):
+        cfg.username.set(username)
+        cfg.password.set(password)
+        assert security.login_configured() is expected, (username, password)
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
-    def test_login_configured_true_with_credentials(self):
-        assert security.login_configured() is True
 
-
-class TestLoginRateLimiting:
-
+@pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
+class TestLogin:
     @pytest.fixture(autouse=True)
-    def no_recorded_failures(self, monkeypatch):
-        """Empty tracker per test, and a web dir for login_index to build a template path from"""
-        monkeypatch.setattr(sabnzbd, "WEB_DIR_CONFIG", "/nonexistent", raising=False)
+    def no_recorded_failures(self):
         security._login_attempts.clear()
         yield
         security._login_attempts.clear()
 
-    def test_allowance_before_lockout(self):
-        request = login_post()
-        for _ in range(security.LOGIN_MAX_ATTEMPTS - 1):
+    @staticmethod
+    def _fail(remote_ip: str = "127.0.0.1", times: int = security.LOGIN_MAX_ATTEMPTS):
+        """A client that failed to log in, by default until it is locked out"""
+        request = login_post(remote_ip=remote_ip)
+        for _ in range(times):
             security.record_login_failure(request)
+        return request
+
+    @staticmethod
+    def _serve_cooldown(seconds: int, remote_ip: str = "127.0.0.1"):
+        """Rewind the cooldown rather than sleeping through it"""
+        failures, cooldown_expiry = security._login_attempts[remote_ip]
+        security._login_attempts[remote_ip] = (failures, cooldown_expiry - seconds)
+
+    def test_correct_credentials(self, session_store):
+        for username in ("user", "  user\t"):
+            response = submit_login(username, "pass")
+            assert response.status_code == 302, username
+            assert "set-cookie" in response.headers, username
+        assert len(session_store.sessions) == 2
+
+    def test_wrong_credentials_are_refused(self, session_store):
+        hostile = [*TestHostileTokenValues.BODY_HOSTILE, file_part()]
+        for username, password in (
+            ("user", "nope"),
+            ("nope", "pass"),
+            *((value, "pass") for value in hostile),
+            *(("user", value) for value in hostile),
+        ):
+            security._login_attempts.clear()
+            response = submit_login(username, password)
+            assert response.status_code == 200, (username, password)
+            assert b"Authentication failed" in response.body, (username, password)
+        assert session_store.sessions == {}
+
+    def test_lockout_after_too_many_failures(self, session_store):
+        request = login_post()
+        for _ in range(security.LOGIN_MAX_ATTEMPTS):
             assert locked_out(request) is False
-        # The one that uses up the allowance
-        security.record_login_failure(request)
+            submit_login("user", "nope")
         assert locked_out(request) is True
 
-    def test_cooldown_expires(self):
-        request = login_post()
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(request)
-        assert locked_out(request) is True
+        # Even the correct credentials are refused now
+        response = submit_login("user", "pass")
+        assert response.status_code == 429
+        assert b"Too many" in response.body
+        assert 0 < int(response.headers["Retry-After"]) <= security.LOGIN_LOCKOUT_TIME + 1
+        assert session_store.sessions == {}
 
-        # Rewind the cooldown rather than sleeping through it
-        failures, cooldown_expiry = security._login_attempts["127.0.0.1"]
-        security._login_attempts["127.0.0.1"] = (failures, cooldown_expiry - security.LOGIN_LOCKOUT_TIME - 1)
+        # But only for this client
+        assert submit_login("user", "pass", remote_ip="10.11.12.13").status_code == 302
+
+    def test_success_restores_the_allowance(self, session_store):
+        request = self._fail(times=security.LOGIN_MAX_ATTEMPTS - 1)
+        submit_login("user", "pass")
+        self._fail(times=security.LOGIN_MAX_ATTEMPTS - 1)
         assert locked_out(request) is False
 
-    def test_success_restores_the_allowance(self):
-        request = login_post()
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(request)
-        assert locked_out(request) is True
-        security.clear_login_failures(request)
-        assert locked_out(request) is False
-        assert "127.0.0.1" not in security._login_attempts
-
-    def test_lockout_is_per_client(self):
-        attacker = login_post(remote_ip="10.11.12.13")
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(attacker)
-        assert locked_out(attacker) is True
-        assert locked_out(login_post(remote_ip="127.0.0.1")) is False
-
-    def test_stale_entries_are_dropped(self):
-        old = login_post(remote_ip="10.11.12.13")
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(old)
-        failures, cooldown_expiry = security._login_attempts["10.11.12.13"]
-        security._login_attempts["10.11.12.13"] = (failures, cooldown_expiry - security.LOGIN_LOCKOUT_TIME - 1)
-
-        security.record_login_failure(login_post(remote_ip="127.0.0.1"))
-        assert "10.11.12.13" not in security._login_attempts
-
-        # And that address is back to a clean slate, not still one away from a lockout
-        security.record_login_failure(old)
-        assert security._login_attempts["10.11.12.13"][0] == 1
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_correct_credentials_are_refused_while_locked_out(self, session_store):
-        """Answers 429, and must not look at the credentials while the cooldown runs"""
-        request = login_post(username="user", password="pass")
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(request)
-
-        with (
-            patch("sabnzbd.interface.build_header", return_value={}),
-            patch("sabnzbd.interface.template_filtered_response") as render,
-            patch("sabnzbd.security.create_session") as create_session,
-        ):
-            run_async(interface.login_index(request))
-
-        # No session handed out, despite the credentials being exactly right
-        create_session.assert_not_called()
-        assert render.call_args.kwargs["status_code"] == 429
-        assert "Too many" in render.call_args.kwargs["search_list"]["error"]
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_failed_login_is_counted_and_success_clears_it(self, session_store):
-        """Through the handler rather than the helpers, so the wiring is covered too"""
-        wrong = login_post(username="user", password="nope")
-        with (
-            patch("sabnzbd.interface.build_header", return_value={}),
-            patch("sabnzbd.interface.template_filtered_response") as render,
-        ):
-            run_async(interface.login_index(wrong))
-        assert render.call_args.kwargs["status_code"] == 200
-        assert security._login_attempts["127.0.0.1"][0] == 1
-
-        right = login_post(username="user", password="pass")
-        run_async(interface.login_index(right))
-        assert "127.0.0.1" not in security._login_attempts
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_username_whitespace_is_trimmed(self, session_store):
-        with patch("sabnzbd.interface.create_session") as create_session:
-            run_async(interface.login_index(login_post(username="  user\t", password="pass")))
-        create_session.assert_called_once()
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_username_sent_as_a_file_part_is_refused(self, session_store):
-        """A multipart file part has no .strip(), and must fail the login rather than raise"""
-        upload = UploadFile(file=io.BytesIO(b"user"), filename="part.txt")
-        request = mock_request(params={"username": upload, "password": "pass"}, method="POST")
-        with (
-            patch("sabnzbd.interface.build_header", return_value={}),
-            patch("sabnzbd.interface.template_filtered_response") as render,
-            patch("sabnzbd.interface.create_session") as create_session,
-        ):
-            run_async(interface.login_index(request))
-        create_session.assert_not_called()
-        assert render.call_args.kwargs["search_list"]["error"]
-
-    def test_cooldown_remaining_counts_down_and_rounds_up(self):
+    def test_cooldown_counts_down_and_expires(self):
         request = login_post()
         assert security.login_cooldown_remaining(request) == 0
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(request)
-
-        remaining = security.login_cooldown_remaining(request)
+        self._fail()
         # Rounded up, so it is never 0 while the client is still locked out
+        remaining = security.login_cooldown_remaining(request)
         assert 0 < remaining <= security.LOGIN_LOCKOUT_TIME + 1
 
-        # Most of the cooldown served: still non-zero, and smaller than it was
-        failures, cooldown_expiry = security._login_attempts["127.0.0.1"]
-        security._login_attempts["127.0.0.1"] = (failures, cooldown_expiry - security.LOGIN_LOCKOUT_TIME + 2)
+        self._serve_cooldown(security.LOGIN_LOCKOUT_TIME - 2)
         assert 0 < security.login_cooldown_remaining(request) < remaining
+        self._serve_cooldown(3)
+        assert locked_out(request) is False
 
     def test_cooldown_survives_a_wall_clock_jump(self, monkeypatch):
-        request = login_post()
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(request)
-        assert locked_out(request) is True
-
-        # Jump the wall clock a year forward from where it really is; the cooldown is unmoved
+        request = self._fail()
         real_time = time.time
         monkeypatch.setattr(time, "time", lambda: real_time() + 3600 * 24 * 365)
         assert locked_out(request) is True
 
-    def test_stale_entries_are_dropped_on_a_read(self):
-        old = login_post(remote_ip="10.11.12.13")
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(old)
-        failures, cooldown_expiry = security._login_attempts["10.11.12.13"]
-        security._login_attempts["10.11.12.13"] = (failures, cooldown_expiry - security.LOGIN_LOCKOUT_TIME - 1)
-
-        # A read on behalf of some other client is enough
-        assert locked_out(login_post(remote_ip="127.0.0.1")) is False
-        assert "10.11.12.13" not in security._login_attempts
-
-    @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 0})
-    def test_lockout_response_says_how_long_to_wait(self, session_store):
-        request = login_post(username="user", password="pass")
-        for _ in range(security.LOGIN_MAX_ATTEMPTS):
-            security.record_login_failure(request)
-
-        # A real response, so the assertions below read the header the client would actually get
-        with (
-            patch("sabnzbd.interface.build_header", return_value={}),
-            patch(
-                "sabnzbd.interface.template_filtered_response",
-                side_effect=lambda **kwargs: HTMLResponse("", status_code=kwargs["status_code"]),
-            ),
-        ):
-            response = run_async(interface.login_index(request))
-
-        assert response.status_code == 429
-        assert 0 < int(response.headers["Retry-After"]) <= security.LOGIN_LOCKOUT_TIME + 1
+    def test_stale_entries_are_dropped(self):
+        """Both by a failure and by a check of any other client, or the list would keep growing"""
+        for other_client in (security.record_login_failure, locked_out):
+            self._fail("10.11.12.13")
+            self._serve_cooldown(security.LOGIN_LOCKOUT_TIME + 1, "10.11.12.13")
+            other_client(login_post())
+            assert "10.11.12.13" not in security._login_attempts
 
 
+@pytest.mark.config({"username": "user", "password": "pass"})
 class TestSessionAbsoluteDeadline:
     """SESSION_MAX_AGE, counted from the created stamp, caps a session however active it is"""
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_session_past_its_deadline_is_rejected_and_deleted(self, session_store):
         # Idle timeout still in the future, so only the absolute deadline can refuse this
         store_session(
@@ -407,7 +338,6 @@ class TestSessionAbsoluteDeadline:
         assert security.validate_session(mock_request("old-tok")) is False
         assert session_store.get(security.hash_session_token("old-tok")) is None
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_session_just_inside_its_deadline_still_works(self, session_store):
         store_session(
             session_store,
@@ -417,7 +347,6 @@ class TestSessionAbsoluteDeadline:
         )
         assert security.validate_session(mock_request("tok")) is True
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_slide_is_clamped_to_the_deadline(self, session_store):
         # Deadline half a window away, and idle-expiry close enough that the slide fires
         created_offset = -(security.SESSION_MAX_AGE - security.SESSION_DURATION // 2)
@@ -431,7 +360,6 @@ class TestSessionAbsoluteDeadline:
         # ...and it really was clamped, not just left alone
         assert expires < int(time.time()) + security.SESSION_DURATION
 
-    @pytest.mark.config({"username": "user", "password": "pass"})
     def test_pinned_session_stops_being_rewritten(self, session_store):
         # created so that the deadline is an hour away, with expires already pinned to it
         store_session(
@@ -475,14 +403,6 @@ class TestBypassedLoginSession:
         # An external client still needs to log in
         assert security.validate_any_session(mock_request(None, remote_ip="9.8.7.6")) is False
 
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
-    def test_check_apikey_accepts_csrf_without_key_or_cookie(self):
-        assert interface.check_apikey(api_request(None)) is None
-
-    @pytest.mark.config({"username": "", "password": "", "inet_exposure": 0})
-    def test_check_apikey_rejects_without_csrf(self):
-        assert interface.check_apikey(api_request(None, with_token=False)) is not None
-
     @pytest.mark.config({"username": "user", "password": "pass", "inet_exposure": 5})
     def test_check_apikey_accepts_waived_local_with_csrf(self, session_store):
         assert interface.check_apikey(api_request(None)) is None
@@ -511,6 +431,149 @@ class TestCsrfIdentity:
         request = mock_request(csrf=security.csrf_token_for(""))
         assert security.csrf_identity(request) == ""
         assert security.csrf_token_matches(request) is False
+
+
+class TestCheckAccess:
+    @pytest.mark.parametrize(
+        "remote_ip, local_ranges, xff_header, allowed",
+        [
+            ("10.11.12.13", None, None, True),
+            ("10.11.12.13", None, "127.0.0.1", True),
+            ("10.11.12.13", None, "127.1.2.3", True),
+            ("10.11.12.13", None, "127.0.0.1:8080", True),  # Port stripped from XFF, leaving loopback
+            ("10.11.12.13", None, "::1", True),
+            ("10.11.12.13", None, "[::1]", True),
+            ("10.11.12.13", None, "[::1]:8080", True),  # Port stripped from XFF, leaving loopback
+            ("10.11.12.13", None, "localhost", False),  # Hostname in XFF
+            ("10.11.12.13", None, "example.org", False),  # Hostname in XFF
+            ("10.11.12.13", None, "192.168.1.1", True),
+            ("10.11.12.13", None, "10.11.12.99", True),
+            ("10.11.12.13", None, "8.7.6.5", False),  # XFF IP isn't local
+            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13", True),
+            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13, 9.8.7.6", False),  # Last XFF IP isn't local
+            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13, ::1", True),
+            ("10.11.12.13", None, "192.168.1.1, 10.11.12.13, sabrules.example.org", False),  # Hostname in XFF
+            ("10.11.12.13", "192.168.1.0/24", None, False),  # Remote IP not part of local ranges
+            ("10.11.12.13", "192.168.1.0/24", "192.168.1.23", False),
+            ("10.11.12.13", "192.168.1.0/24", "192.168.1.23, 10.11.12.1", False),
+            ("10.11.12.13", "192.168.1.0/24, 10.0.0.0/8", "192.168.1.23", True),
+            ("10.11.12.13", "192.168.2.0/24, 10.0.0.0/8", "192.168.1.23", False),
+            ("10.11.12.13", "192.168.1.0/24, 10.0.0.0/24", "192.168.1.23", False),
+            ("10.11.12.13", "10.11.12.0/24", "192.168.1.23", False),
+            ("10.11.12.13", "2001:ffff::/64", None, False),
+            ("10.11.12.13", "2001:ffff::/64, 192.168.1.0/24", None, False),
+            ("13.12.11.10", None, None, False),  # Public, so the header is ignored
+            ("13.12.11.10", None, "127.0.0.1", False),
+            ("13.12.11.10", None, "192.168.1.1", False),
+            ("13.12.11.10", "13.12.11.10", None, True),  # Local ranges include a public IP
+            ("13.12.11.10", "13.12.11.10, 192.168.255.0/24", None, True),
+            ("13.12.11.10", "13.12.11.10", "192.168.1.1", False),  # XFF not in local ranges
+            ("13.12.11.10", "13.12.11.10, 192.168.255.0/24", "192.168.1.1", False),
+            ("13.12.11.10", "13.0.0.0/12", None, True),
+            ("13.12.11.10", "13.0.0.0/12, 192.168.255.0/24", None, True),
+            ("13.12.11.10", "13.0.0.0/12", "192.168.1.1", False),  # XFF not in local ranges
+            ("13.12.11.10", "13.0.0.0/12, 192.168.255.0/24", "192.168.1.1", False),
+            ("127.6.6.6", None, None, True),
+            ("127.6.6.6", None, "127.0.0.1", True),
+            ("127.6.6.6", None, "8.7.6.5", False),  # XFF IP isn't local
+            ("127.6.6.6", "192.168.1.0/24", None, True),  # Remote IP is loopback, local ranges be damned
+            ("127.6.6.6", "192.168.1.0/24", "192.168.1.23", True),
+            ("127.6.6.6", "192.168.1.0/24", "192.168.1.23, 127.0.0.1", True),
+            ("127.6.6.6", "192.168.1.0/24, 127.0.0.0/8", "192.168.1.23", True),
+            ("127.6.6.6", "192.168.2.0/24, 127.0.0.0/8", "192.168.1.23", False),  # Access denied by XFF
+            ("127.6.6.6", "192.168.2.0/24, 127.0.0.0/8", "5.6.7.8", False),  # Idem
+            ("127.6.6.6", "192.168.1.0/24, 127.0.0.0/8", "192.168.1.23, 5.6.7.8", False),  # Idem
+            ("127.6.6.6", "192.168.1.0/24, 10.0.0.0/24", "::1", True),
+            ("127.6.6.6", "127.6.6.0/24", "192.168.1.23", False),  # Access denied by XFF
+            ("127.6.6.6", "2001:ffff::/32", None, True),
+            ("127.6.6.6", "2001:ffff::/32, 192.168.1.0/24", None, True),
+            ("127.6.6.6", "2001:ffff::/32", "2001:ffff:a:b:c:d:e:f", True),
+            ("127.6.6.6", "2001:ffff::/32, 192.168.1.0/24", "2001:ffff:a:b:c:d:e:f, 192.168.1.1", True),
+            ("127.6.6.6", "2001:ffff::/32", "666:ffff:a:b:c:d:e:f", False),  # Access denied by XFF
+            ("127.6.6.6", "2001:ffff::/32, 192.168.1.0/24", "666:ffff:a:b:c:d:e:f, 192.168.1.1", False),  # Idem
+            ("DEAD:BEEF:2023:007::1", None, None, False),
+            ("DEAD:BEEF:2023:007::1", None, "127.0.0.1", False),
+            ("DEAD:BEEF:2023:007::1", None, "192.168.1.1", False),
+            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", None, True),  # Local ranges include a public IPv6
+            # Local, but not a local network, so not trusted to send a header
+            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "127.0.0.1", False),
+            ("DEAD:BEEF:2023:007::1", "dead:beef::/32", "192.168.1.1", False),
+            # IPv4 addresses on a dual-stack listener
+            ("::ffff:192.168.0.10", None, None, True),
+            ("::ffff:192.168.0.10", "132.10.", None, False),
+            ("::ffff:132.10.0.10", "132.10.", None, True),
+        ],
+    )
+    @pytest.mark.config(lambda params: {"local_ranges": params["local_ranges"]})
+    def test_check_access(self, remote_ip, local_ranges, xff_header, allowed):
+        # Not as parameters, because thousands of separate tests are slow
+        for verify_xff_header in (False, True):
+            cfg.verify_xff_header.set(verify_xff_header)
+            request = proxied_request(remote_ip, xff_header=xff_header)
+            # An unverified header leaves us with no client to grant access to
+            is_local = allowed and (verify_xff_header or not xff_header)
+            for inet_exposure in range(6):
+                cfg.inet_exposure.set(inet_exposure)
+                for access_type in range(1, 7):
+                    assert security.check_access(request, access_type) is (
+                        access_type <= inet_exposure or is_local
+                    ), f"{access_type=} {inet_exposure=} {verify_xff_header=}"
+
+    @pytest.mark.parametrize(
+        "local_ranges, xff_ips, expected_result",
+        [
+            ([], "4.3.2.1", "4.3.2.1"),
+            ([], "4.3.2.1:56789", "4.3.2.1"),
+            ([], "42:1b5::beef", "42:1b5::beef"),
+            # Only local addresses, so the first one
+            ([], "10.10.10.10, 192.168.0.1, ::1", "10.10.10.10"),
+            # Otherwise the last one that is not a trusted proxy
+            ([], "127.0.0.1, 4.3.2.1, 666::1, 10.10.10.10, 127.0.0.1", "666::1"),
+            # A public local range is not a trusted proxy
+            (["192.168.0.0/16", "4.3.2.0/24"], "10.10.10.10, 4.3.2.1", "4.3.2.1"),
+            (["192.168.0.0/16", "4.3.2.0/24"], "4.3.2.1, 192.168.0.1", "4.3.2.1"),
+            # Neither is a private address outside the local ranges, but loopback always is
+            (["192.168.0.0/16", "4.3.2.0/24"], "4.3.2.1, 10.10.10.10", "10.10.10.10"),
+            (["8.8.8.8"], "4.3.2.1, 192.168.0.1, 10.10.10.10, 127.0.0.1", "10.10.10.10"),
+            (["666::/48"], "4.3.2.1, 192.168.0.1, 10.10.10.10, ::1", "10.10.10.10"),
+        ],
+    )
+    @pytest.mark.config(lambda params: {"local_ranges": params["local_ranges"]})
+    def test_effective_client_from_xff(self, local_ranges, xff_ips, expected_result):
+        assert proxied_request("127.0.0.1", xff_ips).client.host == expected_result
+
+    @pytest.mark.config({"api_warnings": True})
+    def test_check_access_without_client(self):
+        """request.client can be None on unix sockets, which should not raise while logging either"""
+        request = mock_request()
+        request.client = None
+        for inet_exposure in (0, 2, 4):
+            cfg.inet_exposure.set(inet_exposure)
+            for access_type in range(1, 7):
+                allowed = security.check_access(request, access_type, warn_user=True)
+                assert allowed is (access_type <= inet_exposure), f"{access_type=} {inet_exposure=}"
+        interface.log_warning_and_ip(request, "txt")
+
+    @pytest.mark.parametrize(
+        "local_ranges, expected_networks, unexpected_networks",
+        [
+            # Without local_ranges: loopback plus all private address space
+            (None, ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "192.168.0.0/16", "::ffff:10.0.0.0/104"], []),
+            # With local_ranges: loopback plus the configured ranges only
+            (
+                "192.168.1.0/24",
+                ["127.0.0.0/8", "::1/128", "192.168.1.0/24", "::ffff:192.168.1.0/120"],
+                ["10.0.0.0/8", "172.16.0.0/12"],
+            ),
+        ],
+    )
+    @pytest.mark.config(lambda params: {"local_ranges": params["local_ranges"]})
+    def test_xff_trusted_networks(self, local_ranges, expected_networks, unexpected_networks):
+        networks = xff_trusted_networks()
+        for network in expected_networks:
+            assert network in networks
+        for network in unexpected_networks:
+            assert network not in networks
 
 
 class TestForwardedHeaderTrust:
@@ -641,10 +704,7 @@ class TestForwardedHeaderTrust:
         them as a local network handed such clients local access, and at inet_exposure 5
         entry without a password."""
 
-        def _func():
-            assert security.check_access(mock_request(remote_ip=remote_ip), access_type=4) is False
-
-        _func()
+        assert security.check_access(mock_request(remote_ip=remote_ip), access_type=4) is False
 
     @pytest.mark.parametrize(
         "xff_header",
@@ -685,3 +745,126 @@ class TestForwardedHeaderTrust:
         entry without a password."""
 
         assert security.login_bypassed(proxied_request("127.0.0.1", xff_header=["", "8.8.8.8"])) is False
+
+
+class TestClientAddressInfo:
+    """The client address goes into log lines as host:port, so an IPv6 address has to
+    be bracketed: ::ffff:127.0.0.1:55170 gives no clue where the address stops."""
+
+    @pytest.mark.config({"verify_xff_header": False})
+    @pytest.mark.parametrize(
+        "remote_ip, expected",
+        [
+            ("127.0.0.1", "127.0.0.1:55170 [-]"),
+            ("10.11.12.13", "10.11.12.13:55170 [-]"),
+            ("::1", "[::1]:55170 [-]"),
+            # Dual-stack listener reporting an IPv4 client
+            ("::ffff:127.0.0.1", "[::ffff:127.0.0.1]:55170 [-]"),
+            ("2001:470:1:332::152", "[2001:470:1:332::152]:55170 [-]"),
+            # Unknown client, request.client was None
+            ("", ":55170 [-]"),
+        ],
+    )
+    def test_brackets_ipv6(self, remote_ip, expected):
+        request = mock_request(remote_ip=remote_ip, remote_port=55170)
+        assert security.client_address_info(request) == expected
+
+    @pytest.mark.parametrize("user_agent", ["curl/8.0", None, ""])
+    @pytest.mark.config({"verify_xff_header": False})
+    def test_always_ends_with_a_user_agent(self, user_agent):
+        """sanitize_line() only recognises a remote label that ends in a bracketed
+        user-agent, and a label it does not recognise is not redacted at all. The brackets
+        therefore have to hold something even when the request sent no user-agent."""
+        headers = {"User-Agent": user_agent} if user_agent is not None else None
+        request = mock_request(remote_ip="8.8.8.8", remote_port=55170, headers=headers)
+        info = security.client_address_info(request)
+        assert info.endswith(f" [{user_agent or '-'}]")
+        assert api.sanitize_line(f"Refused connection from: {info}".encode()).count(b"<REMOVED>") == 1
+
+    @pytest.mark.config({"verify_xff_header": True})
+    def test_includes_forwarded_chain(self):
+        request = mock_request(remote_ip="::1", remote_port=55170, headers={"X-Forwarded-For": "8.7.6.5, ::1"})
+        assert security.client_address_info(request) == "[::1]:55170 (X-Forwarded-For: 8.7.6.5, ::1) [-]"
+
+    @pytest.mark.config({"verify_xff_header": False})
+    def test_omits_forwarded_chain_when_not_verified(self):
+        """Without verify_xff_header the header is not trusted, so it is not reported"""
+        request = mock_request(remote_ip="::1", remote_port=55170, headers={"X-Forwarded-For": "8.7.6.5"})
+        assert security.client_address_info(request) == "[::1]:55170 [-]"
+
+
+class TestUseSecureCookies:
+    """The Secure attribute must follow the connection the request actually arrived on,
+    including TLS terminated by a trusted reverse proxy in front of SABnzbd."""
+
+    @staticmethod
+    def make_request(scheme: str, host: str | None = "sab.example.com", server=("127.0.0.1", 8080)) -> Request:
+        headers = [(b"host", host.encode())] if host is not None else []
+        return Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "query_string": b"",
+                "scheme": scheme,
+                "headers": headers,
+                "client": ("127.0.0.1", 12345),
+                "server": server,
+            }
+        )
+
+    @pytest.mark.config({"enable_https": False})
+    @pytest.mark.parametrize(
+        "scheme, host, server, expected",
+        [
+            ("http", "sab.example.com", ("127.0.0.1", 8080), False),
+            ("https", "sab.example.com", ("127.0.0.1", 8080), True),
+            # No Host header: the scheme must still decide the flag
+            ("https", None, ("127.0.0.1", 8080), True),
+            # An IPv6 listen address leaves the URL unparseable, the scheme is unaffected
+            ("https", None, ("::ffff:127.0.0.1", 8080), True),
+            ("https", "1234:5678::1:8080", ("::1", 8080), True),
+            # Neither a Host header nor an address: the URL is relative and has no
+            # scheme at all, which must not silently drop the Secure attribute
+            ("https", None, None, True),
+            ("http", None, None, False),
+        ],
+    )
+    def test_follows_request_scheme(self, scheme, host, server, expected):
+        assert security.use_secure_cookies(self.make_request(scheme, host, server)) is expected
+
+    @pytest.mark.config({"enable_https": True, "https_port": "9090"})
+    def test_https_enabled_follows_request_scheme(self):
+        """HTTP stays available next to a separate HTTPS port, a Secure cookie would never be stored there"""
+        assert security.use_secure_cookies(self.make_request("http")) is False
+        assert security.use_secure_cookies(self.make_request("https")) is True
+
+    @pytest.mark.config({"enable_https": False})
+    def test_scheme_from_trusted_proxy(self):
+        """X-Forwarded-Proto from a trusted proxy is resolved into the scope by
+        uvicorn, so a proxy terminating TLS still gets the Secure attribute."""
+
+        captured = {}
+
+        async def asgi_app(scope, receive, send):
+            captured["secure"] = security.use_secure_cookies(Request(scope))
+
+        def run(remote_ip: str):
+            middleware = ProxyHeadersMiddleware(asgi_app, trusted_hosts=xff_trusted_networks())
+            scope = {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "query_string": b"",
+                "scheme": "http",
+                "client": (remote_ip, 12345),
+                "server": ("127.0.0.1", 8080),
+                "headers": [(b"host", b"sab.example.com"), (b"x-forwarded-proto", b"https")],
+            }
+            run_async(middleware(scope, None, None))
+            return captured["secure"]
+
+        # Trusted proxy: the forwarded scheme is honoured
+        assert run("127.0.0.1") is True
+        # Untrusted peer: the header must be ignored, so no Secure on a plain connection
+        assert run("8.7.6.5") is False

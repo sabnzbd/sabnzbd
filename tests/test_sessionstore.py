@@ -19,6 +19,7 @@
 tests.test_sessionstore - Testing the web-UI session store
 """
 
+import sys
 import threading
 import time
 from unittest import mock
@@ -32,6 +33,12 @@ import sabnzbd.sessionstore as sessionstore
 def fp() -> str:
     """The fingerprint sessions created in this test's (default, blank) config match"""
     return sessionstore.credential_fingerprint()
+
+
+def stored_sessions() -> dict:
+    """The sessions in the file"""
+    _version, sessions = sessionstore.load_admin(sessionstore.SESSIONS_FILE_NAME)
+    return sessions
 
 
 class TestSessionStore:
@@ -48,14 +55,18 @@ class TestSessionStore:
         }
 
         session_store.touch("hash1", now + 5000, now + 100, "5.6.7.8", "other")
-        session = session_store.get("hash1")
-        assert session["expires"] == now + 5000
-        assert session["last_seen"] == now + 100
-        assert session["ip"] == "5.6.7.8"
-        assert session["user_agent"] == "other"
+        assert stored_sessions()["hash1"] == {
+            "created": now,
+            "expires": now + 5000,
+            "last_seen": now + 100,
+            "cred_fingerprint": fp,
+            "ip": "5.6.7.8",
+            "user_agent": "other",
+        }
 
         session_store.delete("hash1")
         assert session_store.get("hash1") is None
+        assert stored_sessions() == {}
 
     def test_mark_seen_updates_in_memory_only(self, session_store, fp):
         now = int(time.time())
@@ -66,25 +77,23 @@ class TestSessionStore:
         assert session["last_seen"] == now + 100
         assert session["ip"] == "5.6.7.8"
         assert session["user_agent"] == "other"
-        # Not persisted: a fresh instance reading the file back sees the old values
-        reopened = sessionstore.SessionStore()
-        assert reopened.get("hash1")["ip"] == "1.2.3.4"
+        # Writing it at every request would be too much
+        assert stored_sessions()["hash1"]["ip"] == "1.2.3.4"
 
     def test_mark_seen_unknown_token_is_a_noop(self, session_store):
         assert session_store.mark_seen("does-not-exist", int(time.time()), "1.2.3.4", "agent") is None
 
-    def test_flush_persists_mark_seen(self, session_store, fp):
+    def test_flush_persists_and_prunes(self, session_store, fp):
         now = int(time.time())
-        session_store.add("hash1", now, now + 2000, fp, "1.2.3.4", "agent")
-        session_store.mark_seen("hash1", now + 100, "5.6.7.8", "other")
+        session_store.add("live", now, now + 2000, fp, "1.2.3.4", "agent")
+        session_store.add("dead", now, now + 2000, fp, "1.2.3.4", "agent")
+        session_store.mark_seen("live", now + 100, "5.6.7.8", "other")
+        session_store.get("dead")["expires"] = now - 10
 
         session_store.flush()
 
-        reopened = sessionstore.SessionStore()
-        session = reopened.get("hash1")
-        assert session["ip"] == "5.6.7.8"
-        assert session["user_agent"] == "other"
-        assert session["last_seen"] == now + 100
+        (session,) = stored_sessions().values()
+        assert (session["ip"], session["user_agent"], session["last_seen"]) == ("5.6.7.8", "other", now + 100)
 
     def test_flush_is_a_noop_when_never_loaded(self, session_store):
         # Never touched this instance, so it must not load the file purely to write it
@@ -97,22 +106,25 @@ class TestSessionStore:
     def test_user_agent_is_capped(self, session_store, fp):
         now = int(time.time())
         session_store.add("hash1", now, now + 2000, fp, "1.2.3.4", "u" * 5000)
-        assert len(session_store.get("hash1")["user_agent"]) == sessionstore.MAX_USER_AGENT_LENGTH
+        assert session_store.get("hash1")["user_agent"] == "u" * 200
+        session_store.mark_seen("hash1", now, "1.2.3.4", "v" * 5000)
+        assert session_store.get("hash1")["user_agent"] == "v" * 200
 
     def test_sessions_survive_a_restart(self, session_store, fp):
         now = int(time.time())
         session_store.add("hash1", now, now + 2000, fp, "1.2.3.4", "agent")
         assert sessionstore.SessionStore().get("hash1") is not None
 
-    def test_expired_sessions_are_dropped_on_load(self, session_store, fp):
+    def test_expired_sessions_are_dropped(self, session_store, fp):
+        """Also from the file, or the IP and user-agent would stay on disk"""
         now = int(time.time())
-        session_store.add("fresh", now, now + 10000, fp, "1.2.3.4", "agent")
-        # Adding purges before it inserts, so this one is still there to be dropped on load
+        # Adding purges before it inserts, so this one is still there to be dropped
         session_store.add("old", 0, now - 100, fp, "1.2.3.4", "agent")
+        assert sessionstore.SessionStore().get("old") is None
+        assert stored_sessions() == {}
 
-        reopened = sessionstore.SessionStore()
-        assert reopened.get("fresh") is not None
-        assert reopened.get("old") is None
+        session_store.add("new", now, now + 2000, fp, "1.2.3.4", "agent")
+        assert list(session_store.sessions) == ["new"]
 
     def test_generation_bump_drops_the_contents(self, session_store, monkeypatch, fp):
         now = int(time.time())
@@ -122,7 +134,9 @@ class TestSessionStore:
 
     def test_unreadable_file_starts_empty(self, session_store, tmp_path):
         (tmp_path / sessionstore.SESSIONS_FILE_NAME).write_bytes(b"not a pickle" * 42)
-        assert sessionstore.SessionStore().get("hash1") is None
+        assert sessionstore.SessionStore().sessions == {}
+        sessionstore.save_admin("not sessions", sessionstore.SESSIONS_FILE_NAME)
+        assert sessionstore.SessionStore().sessions == {}
 
     def test_public_list_hides_the_hash_and_sorts_by_last_seen(self, session_store, fp):
         now = int(time.time())
@@ -137,60 +151,17 @@ class TestSessionStore:
         assert all("hash" not in s and len(s["id"]) == sessionstore.SESSION_ID_LENGTH for s in listed)
         assert stale not in [s["id"] for s in listed]
 
-    def test_public_list_excludes_expired(self, session_store, fp):
+    def test_public_list_drops_invalid_sessions(self, session_store, fp):
+        """Expired, or from before a password change. Also from the file, like when loading."""
         now = int(time.time())
-        session_store.add("f" * 64, now, now + 2000, fp, "1.1.1.1", "live")
-        session_store._sessions["e" * 64] = sessionstore.Session(
-            created=0, expires=now - 10, last_seen=0, cred_fingerprint=fp, ip="9.9.9.9", user_agent="dead"
-        )
+        session_store.add("live", now, now + 2000, fp, "1.1.1.1", "agent")
+        session_store.add("expired", now, now + 2000, fp, "2.2.2.2", "agent")
+        session_store.add("old-password", now, now + 2000, "stale-fingerprint", "3.3.3.3", "agent")
+        session_store.get("expired")["expires"] = now - 10
+
         assert [s["ip"] for s in session_store.public_list()] == ["1.1.1.1"]
-
-    def test_public_list_excludes_a_stale_credential_fingerprint(self, session_store, fp):
-        """A session from before a password change (however it changed - a save, or
-        the ini edited directly) must not be listed as though it were still valid,
-        and must not linger in memory or on disk with its IP/user-agent either"""
-        now = int(time.time())
-        session_store.add("f" * 64, now, now + 2000, fp, "1.1.1.1", "live")
-        session_store.add("e" * 64, now, now + 2000, "stale-fingerprint", "9.9.9.9", "dead")
-        assert [s["ip"] for s in session_store.public_list()] == ["1.1.1.1"]
-        assert session_store.get("e" * 64) is None
-
-        _, persisted = sessionstore.load_admin(sessionstore.SESSIONS_FILE_NAME, silent=True)
-        assert "e" * 64 not in persisted
-        assert "f" * 64 in persisted
-
-    def test_public_list_purges_expired_from_disk(self, session_store, fp):
-        """A session that expires while nothing else writes must not linger on disk"""
-        now = int(time.time())
-        live, dead = "1" * 64, "2" * 64
-        session_store.add(live, now, now + 2000, fp, "1.1.1.1", "agent")
-        session_store.add(dead, now, now + 50, fp, "2.2.2.2", "agent")  # persisted while still valid
-        session_store._sessions[dead]["expires"] = now - 10  # time passes, nothing else writes
-
-        session_store.public_list()
-
-        _, persisted = sessionstore.load_admin(sessionstore.SESSIONS_FILE_NAME, silent=True)
-        assert dead not in persisted
-        assert live in persisted
-
-    def test_load_purges_a_stale_file(self, session_store, fp):
-        """A record left over from a previous run, expired by the time it is next
-        loaded, must be dropped from the file too - not just filtered in memory"""
-        now = int(time.time())
-        live, dead = "3" * 64, "4" * 64
-        session_store.add(live, now, now + 2000, fp, "1.1.1.1", "agent")
-        # Write the stale record straight to disk, bypassing the store's own pruning
-        raw = dict(session_store.sessions)
-        raw[dead] = sessionstore.Session(
-            created=0, expires=now - 10, last_seen=0, cred_fingerprint=fp, ip="9.9.9.9", user_agent="dead"
-        )
-        sessionstore.save_admin((sessionstore.SESSIONS_VERSION, raw), sessionstore.SESSIONS_FILE_NAME)
-
-        sessionstore.SessionStore().get(live)  # a fresh instance, loading that file
-
-        _, persisted = sessionstore.load_admin(sessionstore.SESSIONS_FILE_NAME, silent=True)
-        assert dead not in persisted
-        assert live in persisted
+        assert list(session_store.sessions) == ["live"]
+        assert list(stored_sessions()) == ["live"]
 
     def test_delete_by_id(self, session_store, fp):
         now = int(time.time())
@@ -201,6 +172,7 @@ class TestSessionStore:
         assert session_store.delete_by_id("does-not-exist") is False
         assert session_store.delete_by_id(session_id) is True
         assert session_store.get(token_hash) is None
+        assert stored_sessions() == {}
 
     def test_delete_all(self, session_store, fp):
         now = int(time.time())
@@ -210,49 +182,38 @@ class TestSessionStore:
         assert session_store.public_list() == []
         assert sessionstore.SessionStore().public_list() == []
 
-    def test_concurrent_flush_and_add_does_not_raise(self, session_store, fp):
-        """flush() runs on the PostProcessor thread (via save_state()) while add()/
-        touch()/delete() run on the web server's event loop - without a lock this
-        raced on the same dict and crashed with RuntimeError: dictionary changed
-        size during iteration"""
+    def test_concurrent_changes(self, session_store, fp):
+        """The post-processor saves the sessions while the web server adds them. Without a lock
+        this lost sessions, or failed because the dictionary changed during the iteration."""
         now = int(time.time())
         errors = []
 
-        def adder():
-            for i in range(300):
-                try:
-                    session_store.add(f"concurrent-{i}", now, now + 2000, fp, "1.1.1.1", "agent")
-                except Exception as exc:
-                    errors.append(exc)
+        def add_sessions(thread_id):
+            for i in range(25):
+                session_store.add(f"{thread_id}-{i}", now, now + 2000, fp, "1.1.1.1", "agent")
 
-        def flusher():
-            for _ in range(300):
-                try:
-                    session_store.flush()
-                except Exception as exc:
-                    errors.append(exc)
+        def flush_sessions(_):
+            for _ in range(50):
+                session_store.flush()
 
-        threads = [threading.Thread(target=adder), threading.Thread(target=flusher)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        def run(target, thread_id):
+            try:
+                target(thread_id)
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=run, args=(add_sessions, i)) for i in range(8)]
+        threads.append(threading.Thread(target=run, args=(flush_sessions, None)))
+        # The threads have to interrupt each other, normally they are done too quickly for that
+        switch_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            sys.setswitchinterval(switch_interval)
 
         assert errors == []
-
-    def test_concurrent_adds_do_not_lose_sessions(self, session_store, fp):
-        """A read-rebuild-reassign that is not atomic drops any session add() installs
-        between another thread's read and reassignment"""
-        now = int(time.time())
-        session_count = 200
-
-        def adder(i):
-            session_store.add(f"session-{i}", now, now + 2000, fp, "1.1.1.1", "agent")
-
-        threads = [threading.Thread(target=adder, args=(i,)) for i in range(session_count)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-
-        assert len(session_store.sessions) == session_count
+        assert len(session_store.sessions) == 200
