@@ -35,16 +35,18 @@ from tests.testhelper import (
     SAB_BASE_DIR,
     SAB_CACHE_DIR,
     SAB_DATA_DIR,
+    SAB_HOST,
     SAB_INCOMPLETE_DIR,
-    SABnzbdBaseTest,
     create_and_read_nzb_fp,
+    find_free_port,
     get_api_result,
     post_url_result,
     wait_for,
 )
 
 
-class TestShowLogging(SABnzbdBaseTest):
+@pytest.mark.usefixtures("run_sabnzbd")
+class TestShowLogging:
     def _assert_is_the_log(self, log_result: str):
         # Make sure it has basic log stuff
         assert "The log" in log_result
@@ -64,7 +66,8 @@ class TestShowLogging(SABnzbdBaseTest):
         self._assert_is_the_log(post_url_result("log"))
 
 
-class TestQueueRepair(SABnzbdBaseTest):
+@pytest.mark.usefixtures("run_sabnzbd")
+class TestQueueRepair:
     def test_queue_repair(self):
         """Test full queue repair by manually adding an orphaned job"""
         nzb_fp = create_and_read_nzb_fp("basic_rar5")
@@ -133,47 +136,39 @@ class TestSamplePostProc:
 
 
 class TestExtractPot:
-    def test_extract_pot(self):
-        """Simple test if translation extraction still works"""
-        script_call = [sys.executable, "tools/extract_pot.py"]
+    def test_extract_pot(self, tmp_path):
+        """Extract the texts from a copy, so the real translation files are left alone"""
+        root_dir = os.path.dirname(SAB_BASE_DIR)
+        shutil.copy(os.path.join(root_dir, "SABnzbd.py"), tmp_path)
+        for folder in ("builder", "email", "sabnzbd", "tools"):
+            shutil.copytree(
+                os.path.join(root_dir, folder), tmp_path / folder, ignore=shutil.ignore_patterns("__pycache__")
+            )
 
-        # Run script and check output
-        script_call = subprocess.Popen(script_call, stdout=subprocess.PIPE, text=True)
-        script_output, _errs = script_call.communicate(timeout=15)
+        subprocess.run([sys.executable, "tools/extract_pot.py"], cwd=tmp_path, check=True, timeout=60)
 
-        # Success message?
-        assert "Creating POT file" in script_output
-        assert "Finished creating POT file" in script_output
-        assert "Post-process POT file" in script_output
-        assert "Finished post-process POT file" in script_output
-        assert "Creating email POT file" in script_output
-        assert "Finished creating email POT file" in script_output
-
-        # Check if the file was modified less than 30 seconds ago
-        cur_time = time.time()
-        assert (cur_time - os.path.getmtime("po/main/SABnzbd.pot")) < 30
-        assert (cur_time - os.path.getmtime("po/email/SABemail.pot")) < 30
-
-        # Reset the translation updates
-        try:
-            lang_command = "git checkout @ -- %s/../po/main/SABnzbd.pot" % SAB_BASE_DIR
-            subprocess.Popen(lang_command.split()).communicate(timeout=30)
-            lang_command = "git checkout @ -- %s/../po/email/SABemail.pot" % SAB_BASE_DIR
-            subprocess.Popen(lang_command.split()).communicate(timeout=30)
-        except Exception:
-            pass
+        # The context comes from a comment in the source, or from how the text is used
+        main_pot = (tmp_path / "po/main/SABnzbd.pot").read_text()
+        assert '#. Notification\n#: SABnzbd.py, sabnzbd/notifier.py\nmsgid "Error"\nmsgstr ""' in main_pot
+        assert '#. Error message\n#: sabnzbd/postproc.py\nmsgid "Cannot create final folder %s"' in main_pot
+        email_pot = (tmp_path / "po/email/SABemail.pot").read_text()
+        for template in ("email", "rss", "badfetch"):
+            assert "#: email/%s.tmpl:1" % template in email_pot
+        assert (
+            '#: builder/win/NSIS_Installer.nsi\nmsgid "Run SABnzbd"' in (tmp_path / "po/nsis/SABnsis.pot").read_text()
+        )
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="Skipping on Windows")
 @pytest.mark.skipif(sys.platform.startswith("darwin"), reason="Fails for now due to PyObjC problem")
-class TestDaemonizing(SABnzbdBaseTest):
+@pytest.mark.usefixtures("clean_cache_dir")
+class TestDaemonizing:
     def test_daemonizing(self):
         """Simple test to see if daemon-mode still works.
         Also test removal of large "sabnzbd.error.log"
-        We inherit from SABnzbdBaseTest so we can use it's clean-up logic!
         """
-        daemon_host = "localhost"
-        daemon_port = 23456
+        daemon_host = SAB_HOST
+        daemon_port = find_free_port()
         ini_location = os.path.join(SAB_CACHE_DIR, "daemon_test")
 
         # Create large output-file
@@ -201,12 +196,12 @@ class TestDaemonizing(SABnzbdBaseTest):
         ]
 
         # Run script and check output
-        script_call = subprocess.Popen(script_call, stdout=subprocess.PIPE)
-        script_output, errs = script_call.communicate(timeout=15)
+        main_process = subprocess.run(script_call, capture_output=True, text=True, timeout=15)
 
         # No error or output should be thrown by main process
-        assert not script_output
-        assert not errs
+        assert main_process.returncode == 0
+        assert not main_process.stdout
+        assert not main_process.stderr
 
         # It should be online after 3 seconds
         wait_for(

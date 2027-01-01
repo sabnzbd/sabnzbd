@@ -22,7 +22,6 @@ tests.test_functional_adding_nzbs - Tests for settings interaction when adding N
 import os
 import stat
 import sys
-from functools import cached_property
 from random import choice, randint, sample
 
 import pytest
@@ -146,9 +145,8 @@ def pause_and_clear():
 
 @pytest.mark.usefixtures("run_sabnzbd", "pause_and_clear")
 class TestAddingNZBs(AddingNZBsTestBase):
-    @cached_property
-    def config(self):
-        return ModuleVars()
+    # Shared by all tests, so the preparation is only done once
+    config = ModuleVars()
 
     def _setup_script_dir(self):
         self.config.SCRIPT_DIR = os.path.join(SAB_CACHE_DIR, "scripts" + SCRIPT_RANDOM)

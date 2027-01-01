@@ -23,7 +23,6 @@ import os
 
 import pytest
 
-import sabnzbd
 import sabnzbd.config as config
 from sabnzbd.constants import DEF_INI_FILE
 from tests.testhelper import DownloadFlowBasics, SAB_CACHE_DIR
@@ -33,7 +32,6 @@ from tests.testhelper import DownloadFlowBasics, SAB_CACHE_DIR
 INI_FILE = "sabnzbd.sorting.ini"
 
 
-@pytest.mark.usefixtures("run_sabnzbd")
 class TestDownloadSorting(DownloadFlowBasics):
     def test_sorter_settings_conversion(self):
         """Read the ini file after the sabnzbd test instance completed startup
@@ -105,10 +103,6 @@ class TestDownloadSorting(DownloadFlowBasics):
                         ["Single-Ep.Sort.S06E66.1." + ext for ext in ("avi", "srt")],
                     ),  # Repeat to verify unique filenames are applied
                 ],
-                marks=pytest.mark.xfail(
-                    sabnzbd.MACOS or sabnzbd.WINDOWS,
-                    reason="Unreliable on macOS and Windows",
-                ),
                 id="single-ep_sort_s06e66_4k_uhd-SABnzbd",
             ),
         ],

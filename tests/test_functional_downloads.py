@@ -98,8 +98,6 @@ class TestRetryAbortedJob(DownloadFlowBasics):
     @pytest.mark.parametrize("available", [True, False])
     @pytest.mark.parametrize("par2", [True, False])
     def test_retry_aborted_job(self, tmp_path, par2, available):
-        self.is_server_configured()
-
         # The file this par2 set describes, which is only there in parts
         data_dir = os.path.join(SAB_DATA_DIR, "par2repair", "filejoin")
         data_file = str(tmp_path / "par2test.bin")

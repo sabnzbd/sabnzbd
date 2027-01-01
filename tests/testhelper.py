@@ -34,7 +34,6 @@ from typing import BinaryIO, Optional, Callable
 import pytest
 from random import choice, randint
 import requests
-from playwright.sync_api import Page, expect
 from string import ascii_lowercase, digits
 from unittest import mock
 import xmltodict
@@ -46,7 +45,6 @@ from starlette.datastructures import Headers, Address, QueryParams, State
 import sabnzbd.security as security
 from sabnzbd import interface
 from sabnzbd.constants import (
-    DEF_INI_FILE,
     JOB_ADMIN,
     Status,
     PP_LOOKUP,
@@ -459,7 +457,7 @@ class FakeHistoryDB(db.HistoryDB):
             bytes_downloaded=randint(1024, 1024**4),
             md5sum="".join(choice("abcdef" + digits) for i in range(32)),
             nzo_info={"download_time": randint(1, 10**4)},
-            unpack_info={"unpack_info": "placeholder unpack_info line\r\n" * 3},
+            unpack_info={"unpack_info": ["placeholder unpack_info line"] * 3},
             duplicate_key="show/season/episode",
             time_added=int(time.time()),
             futuretype=futuretype,  # for "report", only True when fetching an URL
@@ -547,95 +545,16 @@ class AddingNZBsTestBase:
             pytest.fail("Failed to erase nzb_backup_dir %s" % backup_dir)
 
 
-@pytest.mark.usefixtures("run_sabnzbd")
-class SABnzbdBaseTest:
+@pytest.mark.usefixtures("run_sabnzbd", "run_sabnews")
+class DownloadFlowBasics:
     @pytest.fixture(autouse=True)
-    def _setup_page(self, run_sabnews, page: Page):
-        self.page = page
-
-    def no_page_crash(self):
-        # Do a base test if CherryPy did not report test
-        assert "500 Internal Server Error" not in self.page.title()
-
-    def open_page(self, url):
-        # Open a page and test for crash
-        self.page.goto(url)
-        self.no_page_crash()
-
-    def click_expecting_dialog(self, locator, accept: bool = False, timeout: int = 15):
-        """Click something that raises a JS confirm()/alert and answer it.
-
-        The handler is registered before the click: a confirm() raised synchronously from
-        the click handler blocks the page, so click() only returns once it is answered.
-        """
-        answered = []
-
-        def handle_dialog(dialog):
-            answered.append(dialog.message)
-            if accept:
-                dialog.accept()
-            else:
-                dialog.dismiss()
-
-        self.page.once("dialog", handle_dialog)
-        locator.click()
-
-        # Wait through Playwright, which is what dispatches the event
-        deadline = time.time() + timeout
-        while not answered and time.time() < deadline:
-            self.page.wait_for_timeout(100)
-
-        if not answered:
-            pytest.fail("No dialog was raised within %s seconds" % timeout)
-
-
-class DownloadFlowBasics(SABnzbdBaseTest):
-    def is_server_configured(self):
-        """Check if the wizard was already performed.
-        If not: run the wizard!
-        """
-        with open(os.path.join(SAB_CACHE_DIR, DEF_INI_FILE), "r") as config_file:
-            if f"[[{SAB_NEWSSERVER_HOST}]]" not in config_file.read():
-                self.start_wizard()
-
-    def start_wizard(self):
-        # Language-selection
-        self.open_page("http://%s:%s/wizard/" % (SAB_HOST, SAB_PORT))
-        self.page.locator("#en").click()
-        self.page.locator("button.btn.btn-default").click()
-
-        # Fill server-info
-        self.no_page_crash()
-        self.page.locator("[name='host']").fill(SAB_NEWSSERVER_HOST)
-
-        # Disable SSL for testing
-        self.page.locator("[name='ssl']").click()
-
-        # This will fail if the translations failed to compile!
-        self.page.locator("a:has-text('Advanced Settings')").click()
-
-        # Change port
-        port_inp = self.page.locator("[name='port']")
-        port_inp.fill(str(SAB_NEWSSERVER_PORT))
-
-        # Test server-check
-        self.page.locator("#serverTest").click()
-        expect(self.page.locator("#serverResponse")).to_contain_text("Connection Successful", timeout=5000)
-
-        # Final page done
-        self.page.locator("#next-button").click()
-        self.no_page_crash()
-        # The first block lists the access URLs; the others are the download folders
-        expect(self.page.locator(".quoteBlock").first).to_contain_text("http://%s:%s" % (SAB_HOST, SAB_PORT))
-
-        # Go to SAB!
-        self.page.locator(".btn.btn-success").click()
-        self.no_page_crash()
+    def _add_server(self):
+        """Download from the test news server"""
+        if not get_api_result("get_config", extra_arguments={"section": "servers"})["config"]:
+            server = {"host": SAB_NEWSSERVER_HOST, "port": SAB_NEWSSERVER_PORT, "ssl": 0, "connections": 8, "enable": 1}
+            get_api_result("set_config", extra_arguments={"section": "servers", "name": SAB_NEWSSERVER_HOST, **server})
 
     def download_nzb(self, nzb_dir: str, file_output: list[str], dir_name_as_job_name: bool = False):
-        # Verify if the server was setup before we start
-        self.is_server_configured()
-
         # Delete all jobs from queue and history
         for mode in ("queue", "history"):
             get_api_result(mode=mode, extra_arguments={"name": "delete", "value": "all", "del_files": 1})

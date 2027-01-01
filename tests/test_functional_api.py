@@ -20,6 +20,7 @@ tests.test_functional_api - Functional tests for the API
 """
 
 import os
+import re
 import shutil
 import stat
 import sys
@@ -27,9 +28,10 @@ import time
 from math import ceil
 from random import choice, randint, sample
 from warnings import warn
+from xml.etree import ElementTree
 
 import pytest
-from tavern.core import run
+import requests
 
 import sabnzbd
 import sabnzbd.interface as interface
@@ -48,13 +50,157 @@ from tests.testhelper import (
     SAB_APIKEY,
     SAB_BASE_DIR,
     SAB_CACHE_DIR,
-    SAB_DATA_DIR,
     SAB_HOST,
     SAB_PORT,
     create_nzb,
     get_api_result,
     random_name,
+    wait_for,
 )
+
+# The expected fields of the output, with the type or pattern of their value
+NUMBER = r"\d+"
+DECIMAL = r"\d+(\.\d+)?"
+SIZE = r"\d+(\.\d+)?( [KMGTP]?B?)?"
+TIME_LEFT = r"(\d+:)?\d+:\d\d:\d\d"
+AGE = r"\d+[mhd]|-"
+VERSION = re.escape(sabnzbd.__version__)
+
+QUEUE_SLOT_FORMAT = {
+    "index": int,
+    "nzo_id": r"[\w-]+",
+    "unpackopts": "[0-3]",
+    "priority": "|".join(INTERFACE_PRIORITIES.values()),
+    "script": str,
+    "filename": ".+",
+    "labels": list,
+    "password": str,
+    "cat": ".+",
+    "mbleft": DECIMAL,
+    "mb": DECIMAL,
+    "size": SIZE,
+    "sizeleft": SIZE,
+    "percentage": NUMBER,
+    "mbmissing": DECIMAL,
+    "direct_unpack": str | None,
+    "status": "Queued|Paused",
+    "timeleft": TIME_LEFT,
+    "avg_age": AGE,
+    "time_added": int,
+}
+QUEUE_FORMAT = {
+    "version": VERSION,
+    "paused": bool,
+    "pause_int": r"\d+(:\d\d)?",
+    "paused_all": bool,
+    "diskspace1": DECIMAL,
+    "diskspace2": DECIMAL,
+    "diskspace1_norm": SIZE,
+    "diskspace2_norm": SIZE,
+    "diskspacetotal1": DECIMAL,
+    "diskspacetotal2": DECIMAL,
+    "speedlimit": NUMBER,
+    "speedlimit_abs": DECIMAL,
+    "have_warnings": NUMBER,
+    "finishaction": str | None,
+    "quota": SIZE,
+    "have_quota": bool,
+    "left_quota": SIZE,
+    "cache_art": NUMBER,
+    "cache_size": SIZE,
+    "kbpersec": DECIMAL,
+    "speed": SIZE,
+    "mbleft": DECIMAL,
+    "mb": DECIMAL,
+    "sizeleft": SIZE,
+    "size": SIZE,
+    "noofslots_total": int,
+    "noofslots": int,
+    "start": int,
+    "limit": int,
+    "finish": int,
+    "status": "Idle|Paused|Downloading",
+    "timeleft": TIME_LEFT,
+    "slots": [QUEUE_SLOT_FORMAT],
+}
+FILE_FORMAT = {
+    "filename": ".+",
+    "mbleft": DECIMAL,
+    "mb": DECIMAL,
+    "bytes": DECIMAL,
+    "age": AGE,
+    "nzf_id": "SABnzbd_nzf_.+",
+    "status": "finished|active|queued",
+}
+HISTORY_SLOT_FORMAT = {
+    "completed": int,
+    "name": ".+",
+    "nzb_name": ".+",
+    "category": ".+",
+    "pp": "[RUD]?",
+    "script": str,
+    "report": str,
+    "url": str,
+    "status": ".+",
+    "nzo_id": r"[\w-]+",
+    "storage": str,
+    "path": str,
+    "script_line": str,
+    "download_time": int,
+    "postproc_time": int,
+    "stage_log": [{"name": ".+", "actions": [str]}],
+    "downloaded": int,
+    "fail_message": str,
+    "url_info": str,
+    "bytes": int,
+    "md5sum": "[0-9a-f]{32}",
+    "password": str | None,
+    "duplicate_key": str | None,
+    "archive": bool,
+    "time_added": int,
+    "size": SIZE,
+    "action_line": str,
+    "loaded": bool,
+    "retry": bool,
+}
+HISTORY_FORMAT = {
+    "total_size": SIZE,
+    "month_size": SIZE,
+    "week_size": SIZE,
+    "day_size": SIZE,
+    "slots": [HISTORY_SLOT_FORMAT],
+    "ppslots": int,
+    "noofslots": int,
+    "last_history_update": int,
+    "version": VERSION,
+}
+
+
+def check_format(value, expected, path="output"):
+    """Check a value against a type, a pattern, or a dict or list of those"""
+    if isinstance(expected, dict):
+        assert set(value) == set(expected), path
+        for key in expected:
+            check_format(value[key], expected[key], f"{path}.{key}")
+    elif isinstance(expected, list):
+        assert bool(value) == bool(expected), path
+        for item in value:
+            check_format(item, expected[0], path)
+    elif isinstance(expected, str):
+        assert isinstance(value, str) and re.fullmatch(expected, value), path
+    else:
+        assert isinstance(value, expected), path
+
+
+def all_keys(data):
+    """All keys of the nested dicts and lists, in order"""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            yield key
+            yield from all_keys(value)
+    elif isinstance(data, list):
+        for item in data:
+            yield from all_keys(item)
 
 
 class ApiTestFunctions:
@@ -107,39 +253,30 @@ class ApiTestFunctions:
             record.append({key: slot[key] for key in keys})
         return record
 
-    def _run_tavern(self, test_name, extra_vars=None):
-        """Run tavern tests in ${test_name}.yaml"""
-        vars = [
-            ("SAB_HOST", SAB_HOST),
-            ("SAB_PORT", SAB_PORT),
-            ("SAB_VERSION", sabnzbd.__version__),
-            ("SAB_APIKEY", SAB_APIKEY),
-        ]
-        if extra_vars:
-            vars.append(extra_vars)
-        if hasattr(self, "history_size"):
-            vars.append(("daemon_history_size", self.history_size))
+    def _check_output(self, mode, expected, **extra):
+        """Check the format of the json output, and that the xml output has the same fields"""
+        url = "http://%s:%s/api" % (SAB_HOST, SAB_PORT)
+        arguments = {"mode": mode, "apikey": SAB_APIKEY, **extra}
+        json_response = requests.get(url, params=arguments)
+        xml_response = requests.get(url, params={**arguments, "output": "xml"})
 
-        result = run(
-            os.path.join(SAB_DATA_DIR, "tavern", test_name + ".yaml"),
-            tavern_global_cfg={"variables": dict(vars)},
-            # A pytest session inside a pytest test: pytest-playwright wraps every test in a
-            # soft-assertion scope, and Playwright refuses to nest those
-            pytest_args=[
-                "--tavern-file-path-regex",
-                "api_.*.yaml",
-                "--ignore-glob",
-                os.path.join(SAB_BASE_DIR, "cache*"),
-                "-p",
-                "no:playwright",
-                # Do not start another set of pytest-xdist workers for a single file
-                "-n0",
-            ],
-        )
-        assert result is result.OK
+        for response, content_type in (json_response, "application/json"), (xml_response, "text/xml"):
+            assert response.status_code == 200
+            assert response.headers["Content-Type"] == content_type + "; charset=utf-8"
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["Access-Control-Allow-Origin"] == "*"
 
-    def _get_api_history(self, extra={}):
+        data = json_response.json()
+        check_format(data, expected)
+
+        # Lists need extra tags around every item in the xml
+        xml_fields = [element.tag for element in ElementTree.fromstring(xml_response.content).iter()]
+        assert [tag for tag in xml_fields if tag not in ("result", "slot", "file", "item")] == list(all_keys(data))
+        return data
+
+    def _get_api_history(self, extra=None):
         """Wrapper for history-related api calls"""
+        extra = dict(extra or {})
         # Set a higher default limit; the default is 10 via cfg(history_limit)
         if "limit" not in extra.keys() and "name" not in extra.keys():
             # History calls that use 'name' don't need the limit parameter
@@ -213,23 +350,11 @@ class ApiTestFunctions:
 class TestOtherApi(ApiTestFunctions):
     """Test API function not directly involving either history or queue"""
 
-    def test_api_version_testhelper(self):
-        """Check the version, testhelper style"""
-        assert "version" in get_api_result("version", SAB_HOST, SAB_PORT)
-
-    def test_api_version_tavern(self):
-        """Same same, tavern style"""
-        self._run_tavern("api_version")
-
-    def test_api_version_json(self):
-        assert self._get_api_json("version")["version"] == sabnzbd.__version__
-
-    def test_api_version_xml(self):
-        assert self._get_api_xml("version")["version"] == sabnzbd.__version__
+    def test_api_version(self):
+        self._check_output("version", {"version": VERSION})
 
     def test_api_server_stats(self):
-        """Verify server stats format"""
-        self._run_tavern("api_server_stats")
+        self._check_output("server_stats", {"total": int, "month": int, "week": int, "day": int, "servers": dict})
 
     @pytest.mark.parametrize("extra_args", [{}, {"name": "change_complete_action", "value": ""}])
     def test_api_nonexistent_mode(self, extra_args):
@@ -369,18 +494,24 @@ class TestOtherApi(ApiTestFunctions):
         assert self._get_api_json("pause_pp")["status"] is True
         assert self._get_api_json("resume_pp")["status"] is True
 
-    @pytest.mark.parametrize("set_watched_dir", [False, True])
-    def test_api_watched_now(self, set_watched_dir):
-        value = SAB_CACHE_DIR if set_watched_dir else ""
-        assert (
-            self._get_api_json(
-                mode="set_config", extra_args={"section": "misc", "keyword": "dirscan_dir", "value": value}
-            )["config"]["misc"]["dirscan_dir"]
-            == value
-        )
+    def test_api_watched_now(self):
+        """Only scan the watched folder when asked"""
+        assert self._get_api_json("pause")["status"] is True
+        watched_dir = os.path.join(SAB_CACHE_DIR, "watched")
+        for keyword, value in (("dirscan_speed", 0), ("dirscan_dir", watched_dir)):
+            self._get_api_json("set_config", extra_args={"section": "misc", "keyword": keyword, "value": value})
 
-        # Returns True even when no watched dir is set...
-        assert self._get_api_json("watched_now")["status"] is True  # is set_watched_dir
+        nzb_file = create_nzb("basic_rar5", output_file=os.path.join(watched_dir, "watched_job.nzb"))
+        assert self._get_api_json("watched_now")["status"] is True
+        wait_for(
+            lambda: [slot["filename"] for slot in self._get_api_json("queue")["queue"]["slots"]] == ["watched_job"],
+            timeout=10,
+            err_msg="The NZB in the watched folder was not added",
+        )
+        wait_for(lambda: not os.path.exists(nzb_file), err_msg="The NZB was not removed from the watched folder")
+
+        self._purge_queue()
+        self._get_api_json("set_config_default", extra_args={"keyword": ["dirscan_speed", "dirscan_dir"]})
 
     @pytest.mark.parametrize("set_quota", [False, True])
     def test_api_reset_quota(self, set_quota):
@@ -396,6 +527,10 @@ class TestOtherApi(ApiTestFunctions):
                 )["config"]["misc"][keyword]
                 == value
             )
+
+        quota = self._get_api_json("queue")["queue"]
+        assert quota["have_quota"] is set_quota
+        assert quota["quota"] == quota["left_quota"] == ("123.0 GB" if set_quota else "0 B")
 
         # Reset the quota and verify the response for all output types
         xml = self._get_api_xml("reset_quota")
@@ -512,7 +647,10 @@ class TestQueueApi(ApiTestFunctions):
     def test_api_queue_empty_format(self):
         """Verify formatting, presence of fields for empty queue"""
         self._purge_queue()
-        self._run_tavern("api_queue_empty")
+        queue = self._check_output("queue", {"queue": {**QUEUE_FORMAT, "slots": []}})["queue"]
+        assert queue["noofslots"] == queue["noofslots_total"] == 0
+        assert queue["size"] == queue["sizeleft"] == "0 B"
+        assert queue["timeleft"] == "0:00:00"
 
     @pytest.mark.parametrize("extra_args", [{"name": "woooooops", "value": "so False"}, {"name": "woooooops"}])
     def test_api_queue_nonexistent_name(self, extra_args):
@@ -639,17 +777,11 @@ class TestQueueApi(ApiTestFunctions):
         # Run the queue complete action api call
         prev_value = self._get_api_json("queue")["queue"]["finishaction"]
         json = self._get_api_json("queue", extra_args={"name": "change_complete_action", "value": value})
-        assert json["status"] is True  # 'is should_work' fails here, because status is always True
+        assert json["status"] is True  # Also for invalid options
 
         # Verify the new setting instead
         new_value = self._get_api_json("queue")["queue"]["finishaction"]
-        if should_work and value == "":
-            assert new_value is None
-        elif should_work:
-            assert new_value == value
-        else:
-            # This assert fails because script values go unchecked, issue #1650
-            assert new_value == prev_value
+        assert new_value == (value if should_work else prev_value)
 
         # Unset the queue completion action
         self._get_api_json("queue", extra_args={"name": "change_complete_action", "value": ""})
@@ -657,7 +789,9 @@ class TestQueueApi(ApiTestFunctions):
     def test_api_queue_single_format(self):
         """Verify formatting, presence of fields for single queue entry"""
         self._create_random_queue(minimum_size=1)
-        self._run_tavern("api_queue_format")
+        queue = self._check_output("queue", {"queue": QUEUE_FORMAT}, limit=1)["queue"]
+        assert queue["status"] == "Paused"
+        assert len(queue["slots"]) == queue["limit"] == 1
 
     @pytest.mark.parametrize(
         "sort_by, slot_name, sort_order",
@@ -947,10 +1081,7 @@ class TestQueueApi(ApiTestFunctions):
         """Verify formatting, presence of fields for mode=get_files"""
         self._create_random_queue(minimum_size=1)
         nzo_id = self._get_api_json("queue")["queue"]["slots"][0]["nzo_id"]
-        # Pass the nzo_id this way rather than fetching it in a tavern stage, as
-        # the latter (while fine with json output) seems buggy when combined
-        # with validation functions (as used for the text and xml outputs).
-        self._run_tavern("api_get_files_format", extra_vars=("nzo_id", nzo_id))
+        self._check_output("get_files", {"files": [FILE_FORMAT]}, value=nzo_id)
 
     def test_api_queue_delete_nzf(self):
         self._create_random_queue(minimum_size=4)
@@ -1054,10 +1185,16 @@ class TestQueueApi(ApiTestFunctions):
 class TestHistoryApi(ApiTestFunctions):
     """Test history-related API responses"""
 
+    def _count_history(self, distro="", category=None):
+        """Number of jobs that match, without using the filters of the API"""
+        slots = self._get_api_history()["history"]["slots"]
+        return len([slot for slot in slots if distro in slot["name"] and category in (None, slot["category"])])
+
     def test_api_history_format(self):
         """Verify formatting, presence of expected history fields"""
-        # Checks all output styles: json, text and xml
-        self._run_tavern("api_history_format")
+        history = self._check_output("history", {"history": HISTORY_FORMAT}, limit=1)["history"]
+        assert len(history["slots"]) == 1
+        assert history["noofslots"] == self.history_size
 
     def test_api_history_slot_count(self):
         slot_limit = randint(1, self.history_size - 1)
@@ -1091,7 +1228,7 @@ class TestHistoryApi(ApiTestFunctions):
         for cat in cats:
             limit = min(randint(1, 5), self.history_size)
             json = self._get_api_history({"category": cat, "limit": limit})
-            assert len(json["history"]["slots"]) <= limit
+            assert len(json["history"]["slots"]) == min(limit, self._count_history(category=cat))
             for slot in json["history"]["slots"]:
                 # All results should be from the correct category
                 assert slot["category"] == cat
@@ -1131,22 +1268,14 @@ class TestHistoryApi(ApiTestFunctions):
 
     def test_api_history_restrict_cat_and_search_and_limit(self):
         """Combine search, category and limits requirements into a single query"""
-        limit_sum = 0
-        slot_sum = 0
-        limits = [randint(1, ceil(self.history_size / 10)) for _ in range(0, len(self.history_distro_names))]
-        for distro, limit in zip(self.history_distro_names, limits):
+        for distro in self.history_distro_names:
             for cat in self.history_category_options:
+                limit = randint(1, 5)
                 json = self._get_api_history({"search": distro, "limit": limit, "category": cat})
-                slot_count = len(json["history"]["slots"])
-                assert slot_count <= limit
-                slot_sum += slot_count
-                limit_sum += min(limit, slot_count)
+                assert len(json["history"]["slots"]) == min(limit, self._count_history(distro, cat))
                 for slot in json["history"]["slots"]:
                     assert slot["category"] == cat
-
-        # Verify the number of results
-        assert slot_sum <= sum(limits) * len(self.history_category_options)
-        assert slot_sum == limit_sum
+                    assert distro in slot["name"]
 
     def test_api_history_limit_failed(self):
         json = self._get_api_history({"failed_only": 1})
@@ -1164,21 +1293,15 @@ class TestHistoryApi(ApiTestFunctions):
     def test_api_history_delete_single(self):
         # Collect a single random nzo_id
         json = self._get_api_history({"start": randint(0, self.history_size - 1), "limit": 1})
-        delete_this = {
-            "nzo_id": str(json["history"]["slots"][0]["nzo_id"]),
-            "name": str(json["history"]["slots"][0]["name"]),
-        }
+        delete_this = json["history"]["slots"][0]["nzo_id"]
 
-        json = self._get_api_history({"name": "delete", "value": delete_this["nzo_id"]})
+        json = self._get_api_history({"name": "delete", "value": delete_this})
         assert json["status"] is True
 
-        # Verify the job is actually gone. Unfortunately, it appears searching
-        # the history by nzo_id isn't possible so we take a detour and search by
-        # name, only to check the nzo_id of the returned entries (if any).
-        json = self._get_api_history({"search": delete_this["name"]})
-        # Searching by name could match other jobs too, so we can't rely on "noofslots" here
-        for slot in json["history"]["slots"]:
-            assert slot["nzo_id"] != delete_this["nzo_id"]
+        # Verify the job is actually gone, and nothing else
+        json = self._get_api_history()
+        assert delete_this not in [slot["nzo_id"] for slot in json["history"]["slots"]]
+        assert json["history"]["noofslots"] == self.history_size - 1
 
         # Try to delete a non-existing one, it just returns true
         json = self._get_api_history({"name": "delete", "value": "fake"})
@@ -1188,20 +1311,16 @@ class TestHistoryApi(ApiTestFunctions):
         # Collect several nzo_ids to delete
         limit = randint(2, 2 + ceil(self.history_size / 10))
         json = self._get_api_history({"start": randint(0, self.history_size - limit - 1), "limit": limit})
-        delete_these = {"nzo_id": [], "name": []}
-        for slot in json["history"]["slots"]:
-            for item in ("nzo_id", "name"):
-                delete_these[item].append(slot[item])
+        delete_these = {slot["nzo_id"] for slot in json["history"]["slots"]}
 
         # Delete 'm all
-        json = self._get_api_history({"name": "delete", "value": ",".join(delete_these["nzo_id"])})
+        json = self._get_api_history({"name": "delete", "value": ",".join(delete_these)})
         assert json["status"] is True
 
         # Verify
-        for name in delete_these["name"]:
-            json = self._get_api_history({"search": name})
-            for slot in json["history"]["slots"]:
-                assert slot["nzo_id"] not in delete_these["nzo_id"]
+        json = self._get_api_history()
+        assert delete_these.isdisjoint(slot["nzo_id"] for slot in json["history"]["slots"])
+        assert json["history"]["noofslots"] == self.history_size - len(delete_these)
 
     def test_api_history_delete_failed(self):
         # Check the number of failed entries currently in the history
@@ -1268,5 +1387,5 @@ class TestHistoryApiPart2(ApiTestFunctions):
 
     def test_api_history_empty_format(self):
         """Verify formatting, presence of fields for empty history"""
-        # Checks all output styles: json, text and xml
-        self._run_tavern("api_history_empty")
+        history = self._check_output("history", {"history": {**HISTORY_FORMAT, "slots": []}})["history"]
+        assert history["noofslots"] == history["ppslots"] == 0
