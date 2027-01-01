@@ -21,11 +21,13 @@ tests.test_security - Testing authentication, sessions and the CSRF token
 
 import io
 import time
+from typing import Optional
+
 import pytest
 from unittest.mock import patch
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
-from starlette.datastructures import UploadFile
+from starlette.datastructures import Headers, UploadFile
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import sabnzbd
@@ -40,10 +42,43 @@ from tests.testhelper import (
     config_save_middleware,
     mock_request,
     page_post,
-    proxied_request,
     store_session,
     run_async,
 )
+
+
+def proxied_request(
+    remote_ip: str,
+    xff_header: Optional[str | list] = None,
+    forwarded_header: Optional[str] = None,
+    remote_port: int = 12345,
+):
+    """A request that really went through ProxyTrustMiddleware, so the headers, the resolved
+    client and the trust verdict all agree with each other, exactly as in a served request.
+
+    xff_header takes a list to send X-Forwarded-For as several header lines, which is what a
+    proxy that appends rather than rewrites produces, and what a dict of headers cannot say."""
+    captured = {}
+
+    async def asgi_app(scope, receive, send):
+        captured.update(scope)
+
+    raw = []
+    if xff_header is not None:
+        for value in xff_header if isinstance(xff_header, list) else [xff_header]:
+            raw.append((b"x-forwarded-for", value.encode("latin1")))
+    if forwarded_header:
+        raw.append((b"forwarded", forwarded_header.encode("latin1")))
+
+    scope = {"type": "http", "client": (remote_ip, remote_port), "headers": raw}
+    run_async(security.ProxyTrustMiddleware(asgi_app)(scope, None, None))
+
+    request = mock_request(remote_ip=captured["client"][0], remote_port=captured["client"][1])
+    request.headers = Headers(raw=raw)
+    request.scope["headers"] = raw
+    request.scope[security.SCOPE_PEER] = captured[security.SCOPE_PEER]
+    request.scope[security.SCOPE_PEER_TRUSTED] = captured[security.SCOPE_PEER_TRUSTED]
+    return request
 
 
 def login_post(username: str = "", password: str = "", remote_ip: str = "127.0.0.1"):

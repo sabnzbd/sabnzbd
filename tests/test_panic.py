@@ -89,10 +89,8 @@ def test_macos_alert(ui, monkeypatch):
     monkeypatch.setattr(sabnzbd, "MACOS", True)
     with mock.patch("sabnzbd.panic.subprocess.run") as run:
         panic.panic("reason")
-    command = run.call_args.args[0]
-    assert command[0] == "osascript"
     # As an argument, so the message can never be run as a script
-    assert command[-1].strip() == "reason"
+    run.assert_called_once_with(["osascript", "-e", panic.MACOS_ALERT, "Fatal error", "reason\n"])
     ui.open.assert_not_called()
 
 

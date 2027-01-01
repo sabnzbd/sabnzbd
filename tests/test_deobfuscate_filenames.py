@@ -24,6 +24,7 @@ import shutil
 from pathlib import Path
 
 from sabnzbd.deobfuscate_filenames import (
+    decode_par2,
     is_probably_obfuscated,
     deobfuscate,
     recover_par2_names,
@@ -129,6 +130,15 @@ class TestDeobfuscateFinalResult:
         folder.mkdir()
         assert deobfuscate(make_mock_nzo(), [str(tmp_path / "notthere.bin"), str(folder)], JOB) == []
         assert folder.is_dir()
+
+    def test_decode_par2_uses_the_first_16k(self, tmp_path):
+        source = os.path.join(SAB_DATA_DIR, "par2repair", "filejoin")
+        with open(tmp_path / OBFUSCATED, "wb") as joined:
+            for part in range(1, 12):
+                with open(os.path.join(source, "par2test.bin.%03d" % part), "rb") as split_file:
+                    joined.write(split_file.read())
+        parfile = shutil.copy(os.path.join(source, "par2test.bin.par2"), tmp_path)
+        assert decode_par2(parfile) == [str(tmp_path / "par2test.bin")]
 
     def test_recover_par2_names(self, tmp_path):
         for case, existing, recovered in (

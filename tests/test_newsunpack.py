@@ -25,6 +25,7 @@ import io
 import json
 import os
 import os.path
+import re
 import shutil
 import stat
 import subprocess
@@ -46,7 +47,7 @@ import sabnzbd.par2repair as par2repair
 from sabnzbd.constants import JOB_ADMIN, Status
 from sabnzbd.par2file import FilePar2Info
 from tests.testhelper import SAB_CACHE_DIR, create_file, make_mock_nzo, needs_symlinks
-from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path
+from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path, is_sevenfile
 
 
 @pytest.fixture(autouse=True)
@@ -159,6 +160,7 @@ class TestNewsUnpackFunctions:
 
     def test_build_filelists_finds_obfuscated_7zip(self, tmp_path):
         """A 7zip file without extension is only found by its signature"""
+        assert not is_sevenfile(str(tmp_path / "missing"))
         obfuscated = str(tmp_path / "k5b6tqrnwofdpx75vv6k")
         shutil.copy("tests/data/test_7zip/testfile.7z", obfuscated)
         shutil.copy("tests/data/basic_rar5/testfile.rar", tmp_path / "x8f2nq0d")
@@ -364,9 +366,15 @@ class TestPar2Repair:
 
         assert newsunpack.par2_repair(nzo=nzo, setname="test") == (False, True)
 
-        # Without the time it took
-        history = [call.args[1].split(" in ")[0] for call in nzo.set_unpack_info.call_args_list]
-        assert history == ["[test] Verified", "[test] Repaired"]
+        # The time it took differs
+        history = [
+            (name, re.sub(r"\d+ sec(onds)?", "TIME", text))
+            for name, text in (call.args for call in nzo.set_unpack_info.call_args_list)
+        ]
+        assert history == [
+            ("Repair", "[test] Verified in TIME, repair is required"),
+            ("Repair", "[test] Repaired in TIME"),
+        ]
         actions = [call.args for call in nzo.set_action_line.call_args_list]
         for action in (
             ("Repair", "Quick Checking"),
@@ -797,10 +805,10 @@ class UnpackJob:
         self.nzo = make_mock_nzo(**settings)
 
     def unpack(self, unpack_function, one_folder=False):
-        """Returns the error and the size of each unpacked file, checks that the new files include all of them"""
+        """Returns the error and the size of each unpacked file, checks that the new files are exactly those"""
         error, new_files = unpack_function(self.nzo, self.complete_path, one_folder, self.archives)
         unpacked = listdir_full(self.complete_path)
-        assert set(unpacked) <= set(new_files)
+        assert {path for path in new_files if not os.path.isdir(path)} == set(unpacked)
         return error, {os.path.relpath(path, self.complete_path): os.path.getsize(path) for path in unpacked}
 
 
@@ -833,6 +841,12 @@ class TestRarUnpack:
                 (
                     "test_passworded{{secret}}",
                     ["wrong", "secret"],
+                    {"testfile.bin": 102400, "My_Test_Download.bin": 102400},
+                ),
+                # Stop after the right password
+                (
+                    "test_passworded{{secret}}",
+                    ["secret", "wrong"],
                     {"testfile.bin": 102400, "My_Test_Download.bin": 102400},
                 ),
                 ("unicode_rar", [], {"我喜欢编程_My_Test_Download.bin": 102400}),
@@ -1320,6 +1334,7 @@ class TestExternalProcessingEnv:
             ("SAB_REPAIR", "1"),
             ("SAB_DUPLICATE", "0"),
             ("SAB_PASSWORD", ""),
+            ("SAB_NZO_ID", "SABnzbd_nzo_abc123"),
         ):
             assert sab_env[env_var] == value, env_var
 

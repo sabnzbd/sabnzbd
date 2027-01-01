@@ -19,6 +19,7 @@
 tests.test_newswrapper - Tests of various functions in newswrapper
 """
 
+import errno
 import contextlib
 import select
 import socket
@@ -373,6 +374,11 @@ class TestNewsWrapper:
             with pytest.raises(ssl.SSLCertVerificationError, match="untrusted certificate"):
                 nntp.connect()
         nntp.close(send_quit=False)
+
+    def test_other_errors_do_not_blame_the_certificate(self):
+        with pytest.raises(OSError, match="reset by peer") as error:
+            make_nntp((TEST_HOST, 119)).error(ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"))
+        assert "certificate" not in str(error.value)
 
     def test_strict_certificate_verification(self):
         """Our own test certificate does not meet the extra requirements"""

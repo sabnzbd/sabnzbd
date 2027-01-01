@@ -417,13 +417,16 @@ class TestSortingFunctions:
         for case, move_works, folder, result, moved, tree in (
             # Only the job file moves, and the folder it was in is removed
             ("moved", True, "DIR", ".", "DIR/FILE", ["./other.file", "DIR/FILE", "TEST/EMPTY", "TEST/other.file"]),
-            (
-                "dvd",
-                True,
-                "VIDEO_TS",
-                "TEST",
-                "TEST/VIDEO_TS/FILE",
-                ["./other.file", "TEST/EMPTY", "TEST/VIDEO_TS/FILE", "TEST/other.file"],
+            *(
+                (
+                    folder,
+                    True,
+                    folder,
+                    "TEST",
+                    f"TEST/{folder}/FILE",
+                    sorted(["./other.file", "TEST/EMPTY", f"TEST/{folder}/FILE", "TEST/other.file"]),
+                )
+                for folder in ("VIDEO_TS", "AUDIO_TS", "BDMV")
             ),
             (
                 "failed",
@@ -578,6 +581,7 @@ class TestSortingSorter:
             (1, "*", [own_type], True),
             (1, "sortme", [*types.values()], False),
             (1, "nosort", [], False),
+            (1, None, [], False),
             (0, "sortme", [], False),
         ):
             case = (is_active, category, sort_types)

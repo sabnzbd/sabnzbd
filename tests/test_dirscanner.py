@@ -39,7 +39,7 @@ class TestDirScanner:
         self.while_waiting = lambda: None
 
         def add_nzbfile(path, catdir, keep):
-            assert not keep
+            assert keep is False
             self.added.append((os.path.relpath(path, tmp_path), catdir))
             return self.add_result, []
 

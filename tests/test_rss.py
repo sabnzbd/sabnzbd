@@ -179,6 +179,8 @@ class TestRSS:
             ([("C", "tv*"), accept_all], {"category": "TV > HD"}, 1, {"category": "Movies > HD"}, 0),
             ([("<", "500 M"), accept_all], {"size": 400 * 1024**2}, 1, {"size": 600 * 1024**2}, 0),
             ([(">", "500 M"), accept_all], {"size": 600 * 1024**2}, 1, {"size": 400 * 1024**2}, 0),
+            # The size is not always known
+            ([(">", "500 M"), accept_all], {"size": 0}, 1, {"size": 400 * 1024**2}, 0),
             ([("F", "S03E08"), accept_all], {"title": "Show.S03E08"}, 1, {"title": "Show.S03E07"}, 0),
             # The episode of the indexer is used before the one in the title
             (
@@ -223,6 +225,8 @@ class TestRSS:
         accept = ("A", "*")
         for settings, rule, category, expected in (
             ({}, ("", "", "", *accept, ""), "", (None, None, None, DEFAULT_PRIORITY)),
+            ({}, ("", "", "", "A", "other", ""), "TV", ("tv", None, None, DEFAULT_PRIORITY)),
+            ({}, ("custom", "", "", *accept, ""), "", ("custom", None, None, DEFAULT_PRIORITY)),
             (feed_options, ("", "", "", *accept, ""), "TV", ("movies", 1, "feed.py", LOW_PRIORITY)),
             (without_cat, ("", "", "", *accept, ""), "TV", ("tv", 1, "feed.py", LOW_PRIORITY)),
             (feed_options, ("custom", "0", "rule.py", *accept, 1), "TV", ("custom", 0, "rule.py", HIGH_PRIORITY)),
@@ -289,7 +293,9 @@ class TestRSS:
         del counts[("A", RSSState.DOWNLOADED)]
         assert repo.count_feed_jobs() == counts
         assert [job.link for job in repo.get_feed_jobs("A")] == ["http://example.test/2"]
-        assert [job.link for job in repo.get_feed_jobs("A", archive=True)] == ["http://example.test/1"]
+        (archived,) = repo.get_feed_jobs("A", archive=True)
+        assert archived.link == "http://example.test/1"
+        assert archived.archived_at is not None
         assert repo.find_job_by_url("A", "http://example.test/1").is_downloaded
 
         repo.clear_feed("A")
@@ -311,10 +317,10 @@ class TestRSS:
         for link, state, days in (
             ("listed", RSSState.GOOD, 8),
             ("old-good", RSSState.GOOD, 8),
-            ("old-expired", RSSState.EXPIRED, 8),
+            ("old-expired", RSSState.EXPIRED, 7.01),
             ("old-downloaded", RSSState.DOWNLOADED, 8),
             ("recent-bad", RSSState.BAD, 1),
-            ("recent-expired", RSSState.EXPIRED, 1),
+            ("recent-expired", RSSState.EXPIRED, 6.99),
             ("recent-downloaded", RSSState.DOWNLOADED, 1),
         ):
             repo.upsert(make_entry("Feed", link, state=state, seen_at=NOW - timedelta(days=days)))
@@ -400,7 +406,12 @@ class TestRSS:
             httpserver.url_for("/error"),
             httpserver.url_for("/login"),
             serve_feed(httpserver, "/good", {}),
+            httpserver.url_for("/truncated"),
         ]
+        truncated = feed_xml({"title": "Truncated", "link": "http://example.test/truncated"}).removesuffix(
+            "</channel></rss>"
+        )
+        httpserver.expect_request("/truncated").respond_with_data(truncated, content_type="application/rss+xml")
         add_feed("Feed", *uris)
         old_link = "http://example.test/old"
         repo.upsert(make_entry("Feed", old_link, state=RSSState.DOWNLOADED, seen_at=NOW - timedelta(days=30)))
@@ -410,7 +421,8 @@ class TestRSS:
             f"Server side error (server code 500); could not get Feed on {uris[1]}",
             f"Do not have valid authentication for feed {uris[2]}",
         ]
-        assert {job.link for job in repo.get_feed_jobs("Feed")} == {LINK, old_link}
+        # Everything that could be read is used
+        assert {job.link for job in repo.get_feed_jobs("Feed")} == {LINK, old_link, "http://example.test/truncated"}
 
     def test_expired_jobs(self, httpserver: HTTPServer, tmp_rss):
         """Only a readout can purge expired jobs, or restore them if they are listed again"""

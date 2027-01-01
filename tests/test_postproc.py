@@ -286,6 +286,11 @@ class TestCancelPP:
         first.abort_direct_unpacker.assert_not_called()
         assert not post_processor.cancel_pp(["unknown"])
 
+        # Still waiting, so there is nothing to cancel yet
+        assert first.rar_cancellation is None
+        assert post_processor.cancel_pp(["first"])
+        post_processor.external_process.kill.assert_called_once()
+
 
 class TestGetLastLine:
     def test_get_last_line(self):

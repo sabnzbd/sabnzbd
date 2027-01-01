@@ -57,6 +57,8 @@ class TestWriteMonitor:
             for _ in range(20):
                 self.sample(monitor, clock, 4 * MEBI)
             assert monitor.allow_direct_decode is direct_decode, rotational
+            # Exactly enough was written to tell
+            assert monitor.throughput == 4 * MEBI / SAMPLE_INTERVAL
 
     def test_throughput(self, clock):
         monitor = self.monitor(False)

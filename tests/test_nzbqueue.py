@@ -684,9 +684,9 @@ class TestNzbQueue:
 
     def test_change_script_only_when_valid(self, queue, monkeypatch):
         ids = [nzo.nzo_id for nzo in add_jobs(queue, NORMAL_PRIORITY, NORMAL_PRIORITY)]
+        monkeypatch.setattr("sabnzbd.nzbqueue.is_valid_script", lambda script: script == "myscript.py")
         # An invalid script changes nothing
-        for valid, script, changed in ((True, "myscript.py", 2), (False, "other.py", 0)):
-            monkeypatch.setattr("sabnzbd.nzbqueue.is_valid_script", lambda _, valid=valid: valid)
+        for script, changed in (("myscript.py", 2), ("other.py", 0)):
             assert queue.change_script(ids, script=script) == changed
             assert [queue.get_nzo(nzo_id).script for nzo_id in ids] == ["myscript.py"] * 2
 
@@ -865,6 +865,13 @@ class TestNzbQueue:
             assert queue_order(queue) == ["d", *order], field
             queue.sort_queue(field, "desc")
             assert queue_order(queue) == ["d", *reversed(order)], field
+
+        # A job without a size is not done yet
+        empty = make_dummy_nzo("empty")
+        empty.bytes = empty.bytes_tried = 0
+        queue.add(empty, save=False, quiet=True)
+        queue.sort_queue("remaining", "asc")
+        assert queue_order(queue) == ["d", "c", "a", "B", "empty"]
 
     @pytest.mark.parametrize(
         "auto_sort, order", [("name desc", "aBc"), ("remaining asc", "caB"), ("remaining_bytes asc", "cBa")]

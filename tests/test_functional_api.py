@@ -192,15 +192,18 @@ def check_format(value, expected, path="output"):
         assert isinstance(value, expected), path
 
 
-def all_keys(data):
-    """All keys of the nested dicts and lists, in order"""
+def xml_fields(data):
+    """The fields that the nested dicts and lists have in the xml output, in order, with their text"""
     if isinstance(data, dict):
         for key, value in data.items():
-            yield key
-            yield from all_keys(value)
+            if value is None or isinstance(value, (dict, list)):
+                yield key, ""
+            else:
+                yield key, str(value)
+            yield from xml_fields(value)
     elif isinstance(data, list):
         for item in data:
-            yield from all_keys(item)
+            yield from xml_fields(item)
 
 
 class ApiTestFunctions:
@@ -254,7 +257,7 @@ class ApiTestFunctions:
         return record
 
     def _check_output(self, mode, expected, **extra):
-        """Check the format of the json output, and that the xml output has the same fields"""
+        """Check the format of the json output, and that the xml output has the same content"""
         url = "http://%s:%s/api" % (SAB_HOST, SAB_PORT)
         arguments = {"mode": mode, "apikey": SAB_APIKEY, **extra}
         json_response = requests.get(url, params=arguments)
@@ -264,14 +267,20 @@ class ApiTestFunctions:
             assert response.status_code == 200
             assert response.headers["Content-Type"] == content_type + "; charset=utf-8"
             assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["Pragma"] == "no-cache"
             assert response.headers["Access-Control-Allow-Origin"] == "*"
 
         data = json_response.json()
         check_format(data, expected)
 
         # Lists need extra tags around every item in the xml
-        xml_fields = [element.tag for element in ElementTree.fromstring(xml_response.content).iter()]
-        assert [tag for tag in xml_fields if tag not in ("result", "slot", "file", "item")] == list(all_keys(data))
+        elements = ElementTree.fromstring(xml_response.content).iter()
+        fields = [(element.tag, (element.text or "").strip()) for element in elements]
+        fields = [field for field in fields if field[0] not in ("result", "slot", "file", "item")]
+        # The free space can change in between
+        assert [field for field in fields if "diskspace" not in field[0]] == [
+            field for field in xml_fields(data) if "diskspace" not in field[0]
+        ]
         return data
 
     def _get_api_history(self, extra=None):
@@ -352,7 +361,6 @@ class TestOtherApi(ApiTestFunctions):
 
     def test_api_version(self):
         self._check_output("version", {"version": VERSION})
-        assert self._get_api_xml("version") == {"version": sabnzbd.__version__}
 
     def test_api_server_stats(self):
         self._check_output("server_stats", {"total": int, "month": int, "week": int, "day": int, "servers": dict})
@@ -498,6 +506,8 @@ class TestOtherApi(ApiTestFunctions):
     def test_api_watched_now(self):
         """Only scan the watched folder when asked"""
         assert self._get_api_json("pause")["status"] is True
+        # Nothing to do without a watched folder
+        assert self._get_api_json("watched_now")["status"] is True
         watched_dir = os.path.join(SAB_CACHE_DIR, "watched")
         for keyword, value in (("dirscan_speed", 0), ("dirscan_dir", watched_dir)):
             self._get_api_json("set_config", extra_args={"section": "misc", "keyword": keyword, "value": value})
@@ -648,7 +658,11 @@ class TestQueueApi(ApiTestFunctions):
     def test_api_queue_empty_format(self):
         """Verify formatting, presence of fields for empty queue"""
         self._purge_queue()
+        self._get_api_json("resume")
         queue = self._check_output("queue", {"queue": {**QUEUE_FORMAT, "slots": []}})["queue"]
+        assert queue["status"] == "Idle"
+        assert queue["finishaction"] is None
+        assert queue["start"] == queue["limit"] == queue["finish"] == 0
         assert queue["noofslots"] == queue["noofslots_total"] == 0
         assert queue["size"] == queue["sizeleft"] == "0 B"
         assert queue["timeleft"] == "0:00:00"
