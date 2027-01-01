@@ -112,3 +112,32 @@ class TestArticleCache:
         assert cache.cache_info() == (0, 0, LIMIT)
         assert os.listdir(tmp_path) == []
         assert not nzo.saved_articles
+
+    def test_size_is_correct_if_an_article_is_saved_during_a_flush(self, cache, nzo):
+        self._save(cache, nzo, b"hello")
+
+        def save_another(*_):
+            sabnzbd.Assembler.assemble_article.side_effect = None
+            self._save(cache, nzo, b"world!")
+            return False
+
+        sabnzbd.Assembler.assemble_article.side_effect = save_another
+        cache.flush_articles()
+        assert cache.cache_info() == (0, 0, LIMIT)
+
+    def test_nothing_is_left_if_the_job_is_deleted_during_a_save(self, cache, nzo):
+        def purge():
+            with nzo.lock:
+                cache.purge_articles(nzo.saved_articles)
+
+        def delete_job(_):
+            deleting.start()
+            # Has to wait for the save to finish
+            deleting.join(timeout=0.2)
+
+        deleting = threading.Thread(target=purge)
+        nzf = mock.Mock(nzo=nzo, type="yenc", file_size=100)
+        nzf.change_ready_bytes.side_effect = delete_job
+        self._save(cache, nzo, b"hello", nzf)
+        deleting.join()
+        assert cache.cache_info() == (0, 0, LIMIT)
