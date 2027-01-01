@@ -1382,8 +1382,11 @@ def sfv_check(sfvs: list[str], nzo: NzbObject) -> bool:
                     result = False
                 break
 
-            # Now lets do obfuscation check
-            if calculated_crc32.get(nzf.filename, "") == sfv_parse_results[file]:
+            # Now lets do obfuscation check, files that are listed already have the right name
+            if (
+                nzf.filename not in sfv_parse_results
+                and calculated_crc32.get(nzf.filename, "") == sfv_parse_results[file]
+            ):
                 try:
                     logging.debug("SFV-check will rename %s to %s", nzf.filename, file)
                     # Untrusted sfv name: normalize separators and contain
