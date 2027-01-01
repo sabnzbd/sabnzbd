@@ -872,6 +872,14 @@ msgstr "Feed"
 msgid "Daily"
 msgstr "Dagelijks"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Maandag"
@@ -1923,11 +1931,6 @@ msgstr "Foutieve taak %s om %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Onbekende actie: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Taak voor niet bestaande server %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

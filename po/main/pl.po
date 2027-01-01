@@ -805,6 +805,14 @@ msgstr "Kanał"
 msgid "Daily"
 msgstr "Codziennie"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Poniedziałek"
@@ -1846,11 +1854,6 @@ msgstr "Zły harmonogram %s o %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Nieznane działanie: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Harmonogram dla nieistniejącego serwera %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

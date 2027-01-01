@@ -875,6 +875,14 @@ msgstr "Flux RSS"
 msgid "Daily"
 msgstr "Quotidien"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Lundi"
@@ -1950,11 +1958,6 @@ msgstr "Mauvaise planification %s à %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Action inconnue : %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Planification pour un serveur non existant %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

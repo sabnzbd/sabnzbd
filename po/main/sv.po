@@ -799,6 +799,14 @@ msgstr "Flöde"
 msgid "Daily"
 msgstr "Dagligen"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Måndag"
@@ -1829,11 +1837,6 @@ msgstr "Fel schema %s vid %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Okänd åtgärd: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Schema för icke existerande server %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

@@ -860,6 +860,14 @@ msgstr "Besleme"
 msgid "Daily"
 msgstr "Günlük"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Pazartesi"
@@ -1911,11 +1919,6 @@ msgstr "%s kötü zamanlaması, %s:%s üzerinde"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Bilinmeyen eylem: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Mevcut olmayan %s sunucu için zamanlama"
 
 #. Warning message
 #: sabnzbd/scheduler.py

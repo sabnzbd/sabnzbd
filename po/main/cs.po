@@ -848,6 +848,14 @@ msgstr "Kanál"
 msgid "Daily"
 msgstr "Denně"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Pondělí"
@@ -1903,11 +1911,6 @@ msgstr "Chybný rozvrh %s v %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Neznámá akce: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Plán pro neexistující server %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

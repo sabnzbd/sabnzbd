@@ -802,6 +802,14 @@ msgstr "RSS-kilde"
 msgid "Daily"
 msgstr "Daglig"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Mandag"
@@ -1831,11 +1839,6 @@ msgstr "Feil skjema %s ved %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Ukjent handling: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Skjema for ikke eksisterende server %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

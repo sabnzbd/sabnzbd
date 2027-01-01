@@ -858,6 +858,14 @@ msgstr "Feed"
 msgid "Daily"
 msgstr "Giornaliero"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Lunedì"
@@ -1907,11 +1915,6 @@ msgstr "Pianificazione errata %s alle %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Azione sconosciuta: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Pianificazione per server inesistente %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

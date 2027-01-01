@@ -799,6 +799,14 @@ msgstr "Feed"
 msgid "Daily"
 msgstr "每天"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "周一"
@@ -1823,11 +1831,6 @@ msgstr "定时任务 %s 存在问题，时间为 %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "未知操作: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "定时任务的服务器不存在 %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

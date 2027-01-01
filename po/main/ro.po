@@ -823,6 +823,14 @@ msgstr "Flux"
 msgid "Daily"
 msgstr "Zilnic"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Luni"
@@ -1865,11 +1873,6 @@ msgstr "Programator Greşit %s la %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Acţiune necunoscută: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Planificare pentru un server inexistent %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

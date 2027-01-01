@@ -798,6 +798,14 @@ msgstr "Лента"
 msgid "Daily"
 msgstr "ежедневно"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "понедельник"
@@ -1835,11 +1843,6 @@ msgstr "Недопустимое расписание %s в %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Неизвестное действие: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Расписание для несуществующего сервера %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

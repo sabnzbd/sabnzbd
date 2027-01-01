@@ -840,6 +840,14 @@ msgstr "Feed"
 msgid "Daily"
 msgstr "Dagligt"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Mandag"
@@ -1883,11 +1891,6 @@ msgstr "Forkert tidsplan %s ved %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Ukendt handling: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Tidsplan for ikke-eksisterende server %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

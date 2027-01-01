@@ -820,6 +820,14 @@ msgstr "הזנה"
 msgid "Daily"
 msgstr "יומי"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "יום שני"
@@ -1862,11 +1870,6 @@ msgstr "תזמון גרוע %s ב־%s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "פעולה בלתי ידועה: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "תזמן עבור שרת בלתי קיים %s"
 
 #. Warning message
 #: sabnzbd/scheduler.py

@@ -877,6 +877,14 @@ msgstr "Feed"
 msgid "Daily"
 msgstr "Täglich"
 
+#: sabnzbd/interface.py
+msgid "Weekdays"
+msgstr ""
+
+#: sabnzbd/interface.py
+msgid "Weekends"
+msgstr ""
+
 #: sabnzbd/interface.py, sabnzbd/skintext.py
 msgid "Monday"
 msgstr "Montag"
@@ -1936,11 +1944,6 @@ msgstr "Ungültige Regel %s um %s:%s"
 #: sabnzbd/scheduler.py
 msgid "Unknown action: %s"
 msgstr "Unbekannte Aktion: %s"
-
-#. Warning message
-#: sabnzbd/scheduler.py
-msgid "Schedule for non-existing server %s"
-msgstr "Regel für nicht existierenden Server %s."
 
 #. Warning message
 #: sabnzbd/scheduler.py
