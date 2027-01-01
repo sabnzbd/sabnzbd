@@ -588,19 +588,19 @@ class FeedConfig:
         # PP resolution
         if last_rule and last_rule.pp is not None:
             resolved_pp = last_rule.pp
-        elif not (rule_has_category or entry_cat):
+        elif resolved_pp is None and not (rule_has_category or entry_cat):
             resolved_pp = cat_pp
 
         # Script resolution
         if last_rule and last_rule.script is not None:
             resolved_script = last_rule.script
-        elif not (rule_has_category or entry_cat):
+        elif resolved_script is None and not (rule_has_category or entry_cat):
             resolved_script = cat_script
 
         # Priority resolution
         if last_rule and last_rule.priority not in (DEFAULT_PRIORITY, None):
             resolved_priority = last_rule.priority
-        elif not ((last_rule and last_rule.priority != DEFAULT_PRIORITY) or entry_cat):
+        elif resolved_priority is None and not ((last_rule and last_rule.priority != DEFAULT_PRIORITY) or entry_cat):
             resolved_priority = cat_prio
 
         return FeedEvaluation(
