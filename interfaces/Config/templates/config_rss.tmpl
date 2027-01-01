@@ -93,9 +93,7 @@
                             <th>$T('rss-order')</th>
                             <th>$T('rss-type')</th>
                             <th>$T('rss-filter')</th>
-                            <!--#if $rss[$feed]['pick_cat']#-->
                             <th>$T('category')</th>
-                            <!--#end if#-->
                             <th>$T('priority')</th>
                             <th>$T('mode')</th>
                             <!--#if $rss[$feed]['pick_script']#-->
@@ -129,7 +127,6 @@
                             <td>
                                 <input type="text" disabled="disabled" value="" class="hidden" />
                             </td>
-                            <!--#if $rss[$feed]['pick_cat']#-->
                             <td>
                                 <select name="cat">
                                     <!--#for $ct in $categories#-->
@@ -137,7 +134,6 @@
                                     <!--#end for#-->
                                 </select>
                             </td>
-                            <!--#end if#-->
                             <td>
                                 <select name="priority">
                                     <option value="-100" <!--#if $rss[$feed]['priority']==- 100 then 'selected="selected"' else ''#-->>$T('default')</option>
@@ -203,7 +199,6 @@
                             <td>
                                 <input type="text" name="filter_text" value="" />
                             </td>
-                            <!--#if $rss[$feed]['pick_cat']#-->
                             <td>
                                 <select name="cat">
                                     <!--#for $ct in $categories#-->
@@ -211,7 +206,6 @@
                                     <!--#end for#-->
                                 </select>
                             </td>
-                            <!--#end if#-->
                             <td>
                                 <select name="priority">
                                     <option value="-100" selected="selected">$T('default')</option>
@@ -279,7 +273,6 @@
                                 <td>
                                     <input type="text" name="filter_text" value="$filter[4]" />
                                 </td>
-                                <!--#if $rss[$feed]['pick_cat']#-->
                                 <td>
                                     <select name="cat">
                                         <!--#for $ct in $categories#-->
@@ -287,7 +280,6 @@
                                         <!--#end for#-->
                                     </select>
                                 </td>
-                                <!--#end if#-->
                                 <td>
                                     <select name="priority">
                                         <option value="-100" <!--#if $filter[5]=="-100" then 'selected="selected"' else ""#-->>$T('default')</option>

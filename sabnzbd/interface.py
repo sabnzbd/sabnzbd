@@ -147,8 +147,7 @@ INTERFACE_ROUTES: list[Route | Mount] = []
 
 
 def secured_expose(
-    wrap_func: Optional[Callable] = None,
-    route: Optional[str] = None,
+    route: str,
     check_configlock: bool = False,
     check_for_login: bool = True,
     check_api_key: bool = False,
@@ -157,19 +156,8 @@ def secured_expose(
     methods: Collection = ("GET", "POST"),
 ) -> Callable:
     """Register a handler as a Starlette route and attach its access controls"""
-    if not wrap_func:
-        return functools.partial(
-            secured_expose,
-            route=route,
-            check_configlock=check_configlock,
-            check_for_login=check_for_login,
-            check_api_key=check_api_key,
-            check_csrf=check_csrf,
-            access_type=access_type,
-            methods=methods,
-        )
 
-    if route:
+    def register(wrap_func: Callable) -> Callable:
         INTERFACE_ROUTES.append(
             Route(
                 route,
@@ -188,8 +176,9 @@ def secured_expose(
                 ],
             )
         )
+        return wrap_func
 
-    return wrap_func
+    return register
 
 
 def check_hostname(request: Request) -> bool:
@@ -312,6 +301,19 @@ def template_filtered_response(file: str, search_list: dict[str, Any], status_co
         Template(file=file, searchList=[search_list_copy], compilerSettings=CHEETAH_DIRECTIVES).respond(),
         status_code=status_code,
     )
+
+
+def config_page_response(template: str, conf: dict[str, Any]) -> HTMLResponse:
+    """Render one of the Config templates"""
+    return template_filtered_response(file=os.path.join(sabnzbd.WEB_DIR_CONFIG, template), search_list=conf)
+
+
+def set_options(params: MultiDict, options: Collection[str], section: str = "misc") -> Optional[str]:
+    """Set the options to the submitted values, stops at the first error and returns it"""
+    for option in options:
+        if error := config.get_config(section, option).set(params.get(option)):
+            return error
+    return None
 
 
 def log_warning_and_ip(request: Request, txt: str):
@@ -609,26 +611,21 @@ def wizard_page_one(request: Request):
         info["ssl_verify"] = 2
         info["pipelining_requests"] = sabnzbd.constants.DEF_PIPELINING_REQUESTS
     else:
-        # Sort servers to get the first enabled one
-        server_names = sorted(
+        # Show the first server, enabled ones go first
+        server = min(
             servers,
-            key=lambda svr: "%d%02d%s"
-            % (int(not servers[svr].enable()), servers[svr].priority(), servers[svr].displayname().lower()),
+            key=lambda svr: (not servers[svr].enable(), servers[svr].priority(), servers[svr].displayname().lower()),
         )
-        for server in server_names:
-            # If there are multiple servers, just use the first enabled one
-            s = servers[server]
-            info["server"] = server
-            info["host"] = s.host()
-            info["port"] = s.port()
-            info["username"] = s.username()
-            info["password"] = s.password.get_stars()
-            info["connections"] = s.connections()
-            info["ssl"] = s.ssl()
-            info["ssl_verify"] = s.ssl_verify()
-            info["pipelining_requests"] = s.pipelining_requests()
-            if s.enable():
-                break
+        s = servers[server]
+        info["server"] = server
+        info["host"] = s.host()
+        info["port"] = s.port()
+        info["username"] = s.username()
+        info["password"] = s.password.get_stars()
+        info["connections"] = s.connections()
+        info["ssl"] = s.ssl()
+        info["ssl_verify"] = s.ssl_verify()
+        info["pipelining_requests"] = s.pipelining_requests()
     return template_filtered_response(file=os.path.join(sabnzbd.WIZARD_DIR, "one.html"), search_list=info)
 
 
@@ -808,10 +805,7 @@ def config_general_index(request: Request):
     conf["have_sabctools"] = sabnzbd.decoder.SABCTOOLS_ENABLED
     conf["ssl_version"] = ssl.OPENSSL_VERSION
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config.tmpl", conf)
 
 
 ##############################################################################
@@ -844,20 +838,17 @@ def index_config_folders(request: Request):
     for kw in LIST_DIRPAGE + LIST_BOOL_DIRPAGE:
         conf[kw] = config.get_config("misc", kw)()
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_folders.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_folders.tmpl", conf)
 
 
 @secured_expose(route="/config/folders/save", check_configlock=True, methods=["POST"])
 def config_folder_save(request: Request):
-    for kw in LIST_DIRPAGE + LIST_BOOL_DIRPAGE:
-        if msg := config.get_config("misc", kw).set(request_params(request).get(kw)):
-            return report(request_params(request), error=msg)
+    params = request_params(request)
+    if error := set_options(params, LIST_DIRPAGE + LIST_BOOL_DIRPAGE):
+        return report(params, error=error)
 
     config.save_config()
-    return report(request_params(request))
+    return report(params)
 
 
 ##############################################################################
@@ -921,20 +912,17 @@ def index_config_switches(request: Request):
 
     conf["scripts"] = list_scripts() or ["None"]
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_switches.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_switches.tmpl", conf)
 
 
 @secured_expose(route="/config/switches/save", check_configlock=True, methods=["POST"])
 def config_switches_save(request: Request):
-    for kw in SWITCH_LIST:
-        if msg := config.get_config("misc", kw).set(request_params(request).get(kw)):
-            return report(request_params(request), error=msg)
+    params = request_params(request)
+    if error := set_options(params, SWITCH_LIST):
+        return report(params, error=error)
 
     config.save_config()
-    return report(request_params(request))
+    return report(params)
 
 
 ##############################################################################
@@ -1023,20 +1011,17 @@ def index_config_special(request: Request):
         ]
     )
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_special.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_special.tmpl", conf)
 
 
 @secured_expose(route="/config/special/save", check_configlock=True, methods=["POST"])
 def config_special_save(request: Request):
-    for kw in SPECIAL_BOOL_LIST + SPECIAL_VALUE_LIST + SPECIAL_LIST_LIST:
-        if msg := config.get_config("misc", kw).set(request_params(request).get(kw)):
-            return report(request_params(request), error=msg)
+    params = request_params(request)
+    if error := set_options(params, SPECIAL_BOOL_LIST + SPECIAL_VALUE_LIST + SPECIAL_LIST_LIST):
+        return report(params, error=error)
 
     config.save_config()
-    return report(request_params(request))
+    return report(params)
 
 
 ##############################################################################
@@ -1079,28 +1064,24 @@ def index_config_general(request: Request):
     conf["nzb_key"] = cfg.nzb_key()
     conf["apikey"] = cfg.api_key()
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_general.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_general.tmpl", conf)
 
 
 @secured_expose(route="/config/general/save", check_configlock=True, methods=["POST"])
 def config_general_save(request: Request):
+    params = request_params(request)
     credentials = credential_fingerprint()
 
-    # Handle general options
-    for kw in GENERAL_LIST:
-        if msg := config.get_config("misc", kw).set(request_params(request).get(kw)):
-            return report(request_params(request), error=msg)
+    if error := set_options(params, GENERAL_LIST):
+        return report(params, error=error)
 
     # Only change credentials once every general option has been accepted
-    cfg.username.set(request_params(request).get("username"))
-    cfg.password.set(request_params(request).get("password"))
+    cfg.username.set(params.get("username"))
+    cfg.password.set(params.get("password"))
 
     config.save_config()
     return report(
-        request_params(request),
+        params,
         data={
             "success": True,
             "restart_req": sabnzbd.RESTART_REQ,
@@ -1160,10 +1141,7 @@ def index_config_server(request: Request):
     conf["servers"] = new
     conf["cats"] = list_cats(default=True)
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_server.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_server.tmpl", conf)
 
 
 @secured_expose(route="/config/server/add_server", check_configlock=True, methods=["POST"])
@@ -1226,8 +1204,7 @@ def handle_server(params, new_svr=False):
             return report(params, error=T('Server address "%s:%s" is not valid.') % (host, port))
 
     for kw in ("ssl", "enable", "required", "optional"):
-        if kw not in params.keys():
-            params[kw] = None
+        params.setdefault(kw, None)
 
     if not new_svr and params.get("server"):
         # An existing server always keeps its name, the BPSMeter and Downloader use it as key
@@ -1327,7 +1304,6 @@ def config_rss_index(request: Request):
     pick_script = conf["scripts"] != []
 
     conf["categories"] = list_cats(default=True)
-    pick_cat = conf["categories"] != []
 
     conf["rss_rate"] = cfg.rss_rate()
     conf["duplicate_detection"] = bool(cfg.no_dupes() or cfg.no_smart_dupes())
@@ -1347,7 +1323,6 @@ def config_rss_index(request: Request):
         rss[feed]["filter_states"] = [bool(sabnzbd.rss.convert_filter(f[4])) for f in filters]
         rss[feed]["filtercount"] = len(filters)
 
-        rss[feed]["pick_cat"] = pick_cat
         rss[feed]["pick_script"] = pick_script
         rss[feed]["link"] = urllib.parse.quote_plus(feed)
         rss[feed]["baselink"] = [get_base_url(uri) for uri in rss[feed]["uri"]]
@@ -1373,10 +1348,7 @@ def config_rss_index(request: Request):
         unum += 1
     conf["feed"] = txt + str(unum)
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_rss.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_rss.tmpl", conf)
 
 
 @secured_expose(route="/config/rss/save_rss_rate", check_configlock=True, methods=["POST"])
@@ -1420,7 +1392,7 @@ def config_rss_save_rss_feed(request: Request):
 
         config.save_config()
 
-    return base_redirect_response(_RSS_ROOT, feed=feed_name) if feed_name else base_redirect_response(_RSS_ROOT)
+    return _rss_redirect(feed_name)
 
 
 @secured_expose(route="/config/rss/toggle_rss_feed", check_configlock=True, methods=["POST"])
@@ -1430,11 +1402,7 @@ def config_rss_toggle_rss_feed(request: Request):
     if item := config.get_rss().get(params.get("feed")):
         item.toggle()
         config.save_config()
-    if params.get("table"):
-        return base_redirect_response(_RSS_ROOT)
-    else:
-        feed = params.get("feed")
-        return base_redirect_response(_RSS_ROOT, feed=feed) if feed else base_redirect_response(_RSS_ROOT)
+    return _rss_redirect("" if params.get("table") else params.get("feed"))
 
 
 @secured_expose(route="/config/rss/add_rss_feed", check_configlock=True, methods=["POST"])
@@ -1693,10 +1661,7 @@ def config_scheduling_index(request: Request):
     conf["actions_lng"] = actions_lng
     conf["categories"] = categories
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_scheduling.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_scheduling.tmpl", conf)
 
 
 @secured_expose(route="/config/scheduling/add_schedule", check_configlock=True, methods=["POST"])
@@ -1806,10 +1771,7 @@ def index_config_categories(request: Request):
     categories.insert(1, empty)
     conf["slotinfo"] = categories
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_cat.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_cat.tmpl", conf)
 
 
 @secured_expose(route="/config/categories/delete", check_configlock=True, methods=["POST"])
@@ -1872,10 +1834,7 @@ def config_sorting_index(request: Request):
     )
     conf["sort_types"] = GUESSIT_SORT_TYPES
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_sorting.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_sorting.tmpl", conf)
 
 
 @secured_expose(route="/config/sorting/delete", check_configlock=True, methods=["POST"])
@@ -1929,10 +1888,7 @@ def config_nzbsearch_index(request: Request):
     conf["indexers"] = indexers
     conf["enable_nzbsearch"] = cfg.enable_nzbsearch()
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_nzbsearch.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_nzbsearch.tmpl", conf)
 
 
 @secured_expose(route="/config/nzbsearch/add_indexer", check_configlock=True, methods=["POST"])
@@ -2003,18 +1959,9 @@ def GetRssLog(feed):
             "cat": entry.cat or T("Default"),
             "size": entry.size,
             "infourl": entry.infourl,
+            "baselink": get_base_url(entry.link),
+            "nzbname": entry.nzbname or "",
         }
-
-        # Auto-fetched jobs didn't have these fields set
-        if entry.link:
-            job["baselink"] = get_base_url(entry.link)
-            if entry.is_special_rss_site:
-                job["nzbname"] = ""
-            else:
-                job["nzbname"] = entry.title
-        else:
-            job["baselink"] = ""
-            job["nzbname"] = entry.title
 
         if entry.size:
             job["size_units"] = to_units(entry.size)
@@ -2070,7 +2017,6 @@ NOTIFY_OPTIONS = {
         "ncenter_prio_startup",
         "ncenter_prio_download",
         "ncenter_prio_pause_resume",
-        "ncenter_prio_pp",
         "ncenter_prio_pp",
         "ncenter_prio_complete",
         "ncenter_prio_failed",
@@ -2249,20 +2195,18 @@ def index_config_notify(request: Request):
     # Use get_string to make sure lists are displayed correctly
     conf["email_to"] = cfg.email_to.get_string()
 
-    return template_filtered_response(
-        file=os.path.join(sabnzbd.WEB_DIR_CONFIG, "config_notify.tmpl"),
-        search_list=conf,
-    )
+    return config_page_response("config_notify.tmpl", conf)
 
 
 @secured_expose(route="/config/notify/save", check_configlock=True, methods=["POST"])
 def config_notify_save(request: Request):
-    for section in NOTIFY_OPTIONS:
-        for option in NOTIFY_OPTIONS[section]:
-            if msg := config.get_config(section, option).set(request_params(request).get(option)):
-                return report(request_params(request), error=msg)
+    params = request_params(request)
+    for section, options in NOTIFY_OPTIONS.items():
+        if error := set_options(params, options, section):
+            return report(params, error=error)
+
     config.save_config()
-    return report(request_params(request))
+    return report(params)
 
 
 ##############################################################################
