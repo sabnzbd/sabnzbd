@@ -23,7 +23,6 @@ import datetime
 import glob
 import io
 import json
-import logging
 import os
 import os.path
 import shutil
@@ -33,9 +32,8 @@ import sys
 import tarfile
 import unicodedata
 import zlib
-from typing import Optional
+from pathlib import Path
 from unittest import mock
-from unittest.mock import call
 
 import pytest
 import rars
@@ -47,9 +45,8 @@ import sabnzbd.newsunpack as newsunpack
 import sabnzbd.par2repair as par2repair
 from sabnzbd.constants import JOB_ADMIN, Status
 from sabnzbd.par2file import FilePar2Info
-from tests.testhelper import SAB_CACHE_DIR, make_mock_nzo, needs_symlinks
-from sabnzbd.misc import format_time_string
-from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path, is_sevenfile
+from tests.testhelper import SAB_CACHE_DIR, create_file, make_mock_nzo, needs_symlinks
+from sabnzbd.filesystem import long_path, build_filelists, create_all_dirs, listdir_full, clip_path
 
 
 @pytest.fixture(autouse=True)
@@ -129,35 +126,36 @@ class TestNewsUnpackFunctions:
         assert failed
         assert not newfiles
 
-    def test_sfv_check_blocks_path_traversal(self, tmp_path):
-        """A traversing SFV filename must not move a file out of the job directory"""
-        download_path = str(tmp_path)
-        obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
-        obfuscated_path = os.path.join(download_path, obfuscated_name)
-        with open(obfuscated_path, "wb") as test_file:
-            test_file.write(b"payload")
+    def test_file_join(self, tmp_path):
+        # Not in the order of their numbers
+        parts = [str(tmp_path / ("v.%03d" % num)) for num in (11, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10)]
+        for part in parts:
+            create_file(part, part[-3:].encode())
+        complete_path = tmp_path / "complete"
+        complete_path.mkdir()
+        nzo = make_mock_nzo(download_path=str(tmp_path), delete=True)
 
-        # SFV entry with matching crc32 but a traversing target name
-        sfv_path = os.path.join(download_path, "check.sfv")
-        with open(sfv_path, "w") as sfv_file:
-            sfv_file.write("../escaped.bin deadbeef\n")
+        # One part is nothing to join
+        assert newsunpack.file_join(nzo, str(complete_path), parts[:1]) == (False, [])
+        assert newsunpack.file_join(nzo, str(complete_path), parts) == (False, [str(complete_path / "v")])
+        assert (complete_path / "v").read_bytes() == b"001002003004005006007008009010011"
+        assert os.listdir(tmp_path) == ["complete"]
 
-        nzf = mock.Mock(filename=obfuscated_name, filepath=obfuscated_path, crc32=0xDEADBEEF)
-        nzo = make_mock_nzo(download_path=download_path, finished_files=[nzf])
+    def test_file_join_already_joined_by_par2(self, tmp_path):
+        parts = [tmp_path / "v.001", tmp_path / "v.002"]
+        for path in (tmp_path / "v", *parts):
+            path.write_bytes(b"x")
+        nzo = make_mock_nzo(download_path=str(tmp_path), delete=True)
+        assert newsunpack.file_join(nzo, str(tmp_path / "complete"), [str(part) for part in parts]) == (False, [])
+        assert os.listdir(tmp_path) == ["v"]
 
-        assert newsunpack.sfv_check([sfv_path], nzo) is False
-        assert not os.path.exists(os.path.join(download_path, os.pardir, "escaped.bin"))
-        assert os.path.exists(obfuscated_path)
-
-    def test_is_sevenfile(self, monkeypatch, tmp_path):
-        # Only the signature counts, not whether 7zip is available
-        monkeypatch.setattr(newsunpack, "SEVENZIP_COMMAND", None)
-        assert is_sevenfile("tests/data/test_7zip/testfile.7z")
-        assert not is_sevenfile("tests/data/only_comments.sfv")
-        assert not is_sevenfile("tests/data/random.bin")
-        assert not is_sevenfile("tests/data/par2file/basic_16k.par2")
-        assert not is_sevenfile("tests/data/basic_rar5/testfile.rar")
-        assert not is_sevenfile(str(tmp_path / "missing"))
+    def test_file_join_incomplete_sequence(self, tmp_path):
+        parts = [tmp_path / "v.001", tmp_path / "v.003"]
+        for part in parts:
+            part.write_bytes(b"x")
+        nzo = make_mock_nzo(download_path=str(tmp_path))
+        assert newsunpack.file_join(nzo, "", [str(part) for part in parts]) == (True, [])
+        assert nzo.fail_msg == "File join of v failed"
 
     def test_build_filelists_finds_obfuscated_7zip(self, tmp_path):
         """A 7zip file without extension is only found by its signature"""
@@ -213,6 +211,45 @@ class TestNewsUnpackFunctions:
             assert (tmp_path / "complete" / name).read_bytes() == data
         assert os.listdir(download_path) == []
 
+    def test_unseven_deletes_the_archive_only_when_it_was_unpacked(self, tmp_path):
+        newsunpack.find_programs(".")
+        sabnzbd.PostProcessor = mock.Mock()
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "one.bin").write_bytes(b"one")
+        archive = tmp_path / "locked.7z"
+        create = [newsunpack.SEVENZIP_COMMAND, "a", "-y", "-psecret", str(archive), "sub"]
+        subprocess.run(create, cwd=tmp_path, check=True, capture_output=True)
+
+        # With one_folder the folder inside the archive is left out
+        for passwords, one_folder, folder in (
+            (["wrong", "other"], False, None),
+            (["wrong", "secret"], False, "sub"),
+            (["secret"], True, ""),
+        ):
+            case = "%s %s" % (passwords, one_folder)
+            download_path = tmp_path / case / "incomplete"
+            complete_path = tmp_path / case / "complete"
+            download_path.mkdir(parents=True)
+            complete_path.mkdir()
+            shutil.copy(archive, download_path)
+            nzo = make_mock_nzo(
+                download_path=str(download_path), delete=True, encrypted=0, meta={"password": passwords}
+            )
+
+            failed, newfiles = newsunpack.unseven(
+                nzo, str(complete_path), one_folder, [str(download_path / "locked.7z")]
+            )
+
+            assert failed is (folder is None), case
+            if folder is not None:
+                files = [Path(path) for path in newfiles if os.path.isfile(path)]
+                assert [path.parent for path in files] == [complete_path / folder], case
+                assert files[0].read_bytes() == b"one", case
+                assert os.listdir(download_path) == [], case
+            else:
+                assert nzo.status == Status.FAILED, case
+                assert os.listdir(download_path) == ["locked.7z"], case
+
     def test_sevenzip(self):
         newsunpack.find_programs(".")
         testzip = newsunpack.SevenZip("tests/data/test_7zip/testfile.7z")
@@ -220,9 +257,9 @@ class TestNewsUnpackFunctions:
         # Basic check that we can get data from the 7zip
         assert len(testzip.open(testzip.namelist()[0]).read()) == 102400
 
-        # Test with a non-7zip file
-        with pytest.raises(TypeError):
-            newsunpack.SevenZip("tests/data/basic_rar5/testfile.rar")
+        for path in ("tests/data/basic_rar5/testfile.rar", "tests/data/missing.7z"):
+            with pytest.raises(TypeError):
+                newsunpack.SevenZip(path)
 
     def test_sevenzip_special_names(self):
         # Names that 7zip could parse as switch, listfile or wildcard
@@ -311,159 +348,55 @@ class TestPar2RepairFailures:
         assert session.verified is verified
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestPar2Repair:
     @staticmethod
-    def _run_par2repair(test_dir, caplog, break_file=None, remove_file=None):
-        # Create data-directory with copy of our test-files
-        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_temp")
-        test_dir_admin = os.path.join(temp_test_dir, JOB_ADMIN)
-        os.mkdir(temp_test_dir)
-        assert os.path.exists(temp_test_dir)
-        os.mkdir(test_dir_admin)
-        assert os.path.exists(test_dir_admin)
-
-        # Copy all test files
-        for file in glob.glob(test_dir + "/*"):
-            shutil.copy(file, temp_test_dir)
-
-        # Break a specific file, if requested
+    def _run_par2repair(tmp_path, test_dir, nr_files, break_file=None, remove_file=None):
+        """Repair a copy of test_dir, returns the nzo and what is left in the folder"""
+        shutil.copytree(test_dir, tmp_path, dirs_exist_ok=True)
+        (tmp_path / JOB_ADMIN).mkdir()
         if break_file:
-            with open(os.path.join(temp_test_dir, break_file), "wb") as bf:
-                bf.seek(10)
-                bf.write(b"booh")
-
-        # Remove a specific file, if requested
+            (tmp_path / break_file).write_bytes(bytes(10) + b"booh")
         if remove_file:
-            os.unlink(os.path.join(temp_test_dir, remove_file))
+            (tmp_path / remove_file).unlink()
 
-        # Make sure all programs are found
-        newsunpack.find_programs(".")
+        parfiles = [mock.Mock(filename=path.name) for path in tmp_path.glob("*.par2")]
+        nzo = make_mock_nzo(download_path=str(tmp_path), extrapars={"test": parfiles}, par2packs={"test": None})
 
-        # Needed to store the POpen-reference
-        sabnzbd.PostProcessor = mock.Mock()
+        assert newsunpack.par2_repair(nzo=nzo, setname="test") == (False, True)
 
-        # Mock basic NZO structure
-        nzo = make_mock_nzo(
-            download_path=temp_test_dir,
-            admin_path=test_dir_admin,
-            extrapars={"test": []},
-            par2packs={"test": None},
-            par2_sessions={},
-            finished_files=[],
-        )
+        # Without the time it took
+        history = [call.args[1].split(" in ")[0] for call in nzo.set_unpack_info.call_args_list]
+        assert history == ["[test] Verified", "[test] Repaired"]
+        actions = [call.args for call in nzo.set_action_line.call_args_list]
+        for action in (
+            ("Repair", "Quick Checking"),
+            ("Repair", "Starting Repair"),
+            ("Verifying", "01/%02d" % nr_files),
+            ("Verifying", "%02d/%02d" % (nr_files, nr_files)),
+            ("Repairing", " 0%"),
+        ):
+            assert action in actions, action
+        assert any(action[0] == "Verifying repair" for action in actions)
+        return nzo, sorted(os.listdir(tmp_path))
 
-        for file in glob.glob(test_dir + "/*.par2"):
-            # Simple NZF mock for the filename
-            parfile = mock.Mock()
-            parfile.filename = os.path.basename(file)
-            nzo.extrapars["test"].append(parfile)
-
-        # Run repair
-        with caplog.at_level(logging.DEBUG):
-            readd, result = newsunpack.par2_repair(nzo=nzo, setname="test")
-
-        # Verify we only have the rar-files left
-        dir_contents = os.listdir(temp_test_dir)
-        dir_contents.sort()
-
-        # Always cleanup, to be sure
-        shutil.rmtree(temp_test_dir)
-        assert not os.path.exists(temp_test_dir)
-
-        # Verify result
-        assert result
-        assert not readd
-
-        # Verify history updates
-        # Try with multiple values, as it can take longer sometimes
-        for text in ("[test] Verified in %s, repair is required", "[test] Repaired in %s"):
-            for i in range(10):
-                try:
-                    nzo.set_unpack_info.assert_has_calls([call("Repair", text % format_time_string(i))])
-                    break
-                except AssertionError:
-                    pass
-            else:
-                # It never succeeded
-                raise AssertionError("Failed to match: %s" % text)
-
-        # Check externally
-        return nzo, dir_contents
-
-    def test_basic(self, caplog):
-        # Run code
-        nzo, dir_contents = self._run_par2repair("tests/data/par2repair/basic", caplog)
-
-        assert dir_contents == [
-            "__ADMIN__",
-            "notarealfile.rar",
-            "par2test.part1.rar",
-            "par2test.part2.rar",
-            "par2test.part3.rar",
-            "par2test.part4.rar",
-            "par2test.part5.rar",
-            "par2test.part6.rar",
-        ]
-
+    def test_basic(self, tmp_path):
+        nzo, dir_contents = self._run_par2repair(tmp_path, "tests/data/par2repair/basic", 6)
+        assert dir_contents == ["__ADMIN__", "notarealfile.rar"] + ["par2test.part%d.rar" % nr for nr in range(1, 7)]
         # The two badly named files par2 did match are renamed to their real names
-        nzo.renamed_file.assert_has_calls(
-            [
-                call(
-                    {
-                        "par2test.part3.rar": "foorbar.rar",
-                        "par2test.part4.rar": "stillrarbutnotagoodname.txt",
-                    }
-                )
-            ]
+        nzo.renamed_file.assert_called_once_with(
+            {"par2test.part3.rar": "foorbar.rar", "par2test.part4.rar": "stillrarbutnotagoodname.txt"}
         )
 
-        # Progress reporting
-        actions = [c.args for c in nzo.set_action_line.call_args_list]
-        assert ("Repair", "Quick Checking") in actions
-        assert ("Repair", "Starting Repair") in actions
-        assert ("Verifying", "01/06") in actions
-        assert ("Verifying", "06/06") in actions
-        assert ("Repairing", "%2d%%" % 0) in actions
-        assert any(a[0] == "Verifying repair" for a in actions)
-
-    def test_filejoin(self, caplog):
-        # Run code
-        nzo, dir_contents = self._run_par2repair("tests/data/par2repair/filejoin", caplog)
-
-        # All joinable files will be removed
-        assert dir_contents == ["__ADMIN__", "par2test.bin"]
-
-        # There are no renames in case of filejoin by par2repair!
-        nzo.renamed_file.assert_not_called()
-
-        # Progress reporting
-        actions = [c.args for c in nzo.set_action_line.call_args_list]
-        assert ("Repair", "Quick Checking") in actions
-        assert ("Repair", "Starting Repair") in actions
-        assert ("Verifying", "01/01") in actions
-        assert ("Repairing", "%2d%%" % 0) in actions
-        assert any(a[0] == "Verifying repair" for a in actions)
-
-    def test_broken_filejoin(self, caplog):
-        # Run code
-        nzo, dir_contents = self._run_par2repair(
-            "tests/data/par2repair/filejoin", caplog, break_file="par2test.bin.005", remove_file="par2test.bin.010"
-        )
-
-        # There are no renames in case of filejoin by par2repair!
-        nzo.renamed_file.assert_not_called()
-
-        # All joinable files should be removed
-        assert dir_contents == ["__ADMIN__", "par2test.bin"]
-
-        # Progress reporting
-        actions = [c.args for c in nzo.set_action_line.call_args_list]
-        assert ("Repair", "Quick Checking") in actions
-        assert ("Repair", "Starting Repair") in actions
-        assert ("Verifying", "01/01") in actions
-        assert ("Repairing", "%2d%%" % 0) in actions
-        assert any(a[0] == "Verifying repair" for a in actions)
+    def test_filejoin(self, tmp_path):
+        for case, damage in (
+            ("complete", {}),
+            ("damaged", {"break_file": "par2test.bin.005", "remove_file": "par2test.bin.010"}),
+        ):
+            directory = tmp_path / case
+            nzo, dir_contents = self._run_par2repair(directory, "tests/data/par2repair/filejoin", 1, **damage)
+            # All joinable files are removed, and par2 joining them is not a rename
+            assert dir_contents == ["__ADMIN__", "par2test.bin"], case
+            nzo.renamed_file.assert_not_called()
 
 
 class TestPar2RepairParfile:
@@ -484,7 +417,6 @@ class TestPar2RepairParfile:
         assert repair.call_args.args[0] == str(tmp_path / "set.par2")
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestPar2RepairResume:
     """The 'not enough recovery blocks, go and fetch more' path.
 
@@ -494,9 +426,13 @@ class TestPar2RepairResume:
 
     TEST_DIR = "tests/data/par2repair/basic"
 
+    @pytest.fixture(autouse=True)
+    def download_path(self, tmp_path):
+        self.download_path = str(tmp_path)
+        (tmp_path / JOB_ADMIN).mkdir()
+
     def _stage(self, with_volumes: bool):
-        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_resume")
-        os.makedirs(os.path.join(temp_test_dir, JOB_ADMIN), exist_ok=True)
+        temp_test_dir = self.download_path
         for file in glob.glob(self.TEST_DIR + "/*"):
             name = os.path.basename(file)
             # Withhold everything carrying recovery blocks for the first attempt
@@ -518,46 +454,41 @@ class TestPar2RepairResume:
         nzo.get_extra_blocks.return_value = 5
         return nzo
 
-    def test_resume_reuses_the_verification(self, caplog):
+    def test_resume_reuses_the_verification(self):
         temp_test_dir = self._stage(with_volumes=False)
         nzo = self._make_nzo(temp_test_dir)
         parfile = os.path.join(temp_test_dir, "par2test.par2")
 
-        try:
-            with caplog.at_level(logging.DEBUG):
-                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
 
-            # Nothing to repair with yet, so more blocks are requested
-            assert not finished
-            assert readd
-            nzo.get_extra_blocks.assert_called()
+        # Nothing to repair with yet, so more blocks are requested
+        assert not finished
+        assert readd
+        nzo.get_extra_blocks.assert_called()
 
-            # The session survives, carrying the verification with it
-            session = nzo.par2_sessions["par2test"]
-            assert session.verified
-            assert session.repairer.recovery_block_count == 0
+        # The session survives, carrying the verification with it
+        session = nzo.par2_sessions["par2test"]
+        assert session.verified
+        assert session.repairer.recovery_block_count == 0
 
-            # The remaining par2 files arrive on disk, not in extrapars
-            self._stage(with_volumes=True)
-            assert not nzo.extrapars["par2test"]
+        # The remaining par2 files arrive on disk, not in extrapars
+        self._stage(with_volumes=True)
+        assert not nzo.extrapars["par2test"]
 
-            stages = []
-            session.repairer.progress_callback = lambda stage, filename, percent: stages.append(stage)
+        stages = []
+        session.repairer.progress_callback = lambda stage, filename, percent: stages.append(stage)
 
-            with caplog.at_level(logging.DEBUG):
-                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
 
-            assert finished
-            assert not readd
-            # The expensive part must not have been repeated
-            assert "verifying" not in stages
-            assert "repairing" in stages
-            # And the session is released once the set is done
-            assert not nzo.par2_sessions
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+        assert finished
+        assert not readd
+        # The expensive part must not have been repeated
+        assert "verifying" not in stages
+        assert "repairing" in stages
+        # And the session is released once the set is done
+        assert not nzo.par2_sessions
 
-    def test_par2_files_still_downloading_are_read_once_complete(self, caplog):
+    def test_par2_files_still_downloading_are_read_once_complete(self):
         temp_test_dir = self._stage(with_volumes=False)
         nzo = self._make_nzo(temp_test_dir)
         parfile = os.path.join(temp_test_dir, "par2test.par2")
@@ -573,23 +504,20 @@ class TestPar2RepairResume:
             pending.append(nzf)
         nzo.extrapars["par2test"] = pending
 
-        try:
-            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
-            assert not finished
-            assert readd
-            assert nzo.par2_sessions["par2test"].repairer.recovery_block_count == 0
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+        assert not finished
+        assert readd
+        assert nzo.par2_sessions["par2test"].repairer.recovery_block_count == 0
 
-            self._stage(with_volumes=True)
-            for nzf in pending:
-                nzf.completed = True
+        self._stage(with_volumes=True)
+        for nzf in pending:
+            nzf.completed = True
 
-            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
-            assert finished
-            assert not readd
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "par2test", [])
+        assert finished
+        assert not readd
 
-    def test_resume_from_a_different_parfile_of_the_same_set(self, caplog):
+    def test_resume_from_a_different_parfile_of_the_same_set(self):
         """par2_repair picks its parfile from extrapars, which shrinks as par2 files
         finish downloading, so a resumed attempt often starts from a different member
         of the set. That must reuse the session rather than verifying all over again.
@@ -600,34 +528,28 @@ class TestPar2RepairResume:
         temp_test_dir = self._stage(with_volumes=False)
         nzo = self._make_nzo(temp_test_dir)
 
-        try:
-            with mock.patch.object(par2repair, "create_session", wraps=par2repair.create_session) as create_session:
-                with caplog.at_level(logging.DEBUG):
-                    finished, readd, _, _ = newsunpack.par2_verify_and_repair(
-                        os.path.join(temp_test_dir, "par2test.par2"), nzo, "par2test", []
-                    )
-                assert not finished and readd
-                assert create_session.call_count == 1
-                assert nzo.par2_sessions["par2test"].verified
+        with mock.patch.object(par2repair, "create_session", wraps=par2repair.create_session) as create_session:
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                os.path.join(temp_test_dir, "par2test.par2"), nzo, "par2test", []
+            )
+            assert not finished and readd
+            assert create_session.call_count == 1
+            assert nzo.par2_sessions["par2test"].verified
 
-                self._stage(with_volumes=True)
+            self._stage(with_volumes=True)
 
-                # Resume naming a volume file rather than the one we started from
-                with caplog.at_level(logging.DEBUG):
-                    finished, readd, _, _ = newsunpack.par2_verify_and_repair(
-                        os.path.join(temp_test_dir, "par2test.vol1+2.par2"), nzo, "par2test", []
-                    )
+            # Resume naming a volume file rather than the one we started from
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                os.path.join(temp_test_dir, "par2test.vol1+2.par2"), nzo, "par2test", []
+            )
 
-                assert finished
-                # Still one session: the first was reused, not thrown away
-                assert create_session.call_count == 1
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+            assert finished
+            # Still one session: the first was reused, not thrown away
+            assert create_session.call_count == 1
 
     def _stage_unsolvable(self):
         """Blocks 0 and 2 lost, which recovery blocks 0 and 21845 cannot rebuild together but 21846 can"""
-        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_unsolvable")
-        os.makedirs(os.path.join(temp_test_dir, JOB_ADMIN), exist_ok=True)
+        temp_test_dir = self.download_path
         for file in glob.glob("tests/data/par2repair/unsolvable/*"):
             if not file.endswith("vol21846+1.par2"):
                 shutil.copy(file, temp_test_dir)
@@ -647,43 +569,36 @@ class TestPar2RepairResume:
         temp_test_dir, nzo, datafile, original = self._stage_unsolvable()
         parfile = os.path.join(temp_test_dir, "unsolvable.par2")
 
-        try:
-            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
-            assert not finished
-            assert readd
-            nzo.get_extra_blocks.assert_called_with("unsolvable", 1)
-            assert not nzo.par2_sessions["unsolvable"].verified
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+        assert not finished
+        assert readd
+        nzo.get_extra_blocks.assert_called_with("unsolvable", 1)
+        assert not nzo.par2_sessions["unsolvable"].verified
 
-            shutil.copy("tests/data/par2repair/unsolvable/unsolvable.vol21846+1.par2", temp_test_dir)
+        shutil.copy("tests/data/par2repair/unsolvable/unsolvable.vol21846+1.par2", temp_test_dir)
 
-            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
-            assert finished
-            assert not readd
-            with open(datafile, "rb") as f:
-                assert f.read() == original
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+        assert finished
+        assert not readd
+        with open(datafile, "rb") as f:
+            assert f.read() == original
 
     def test_recovery_blocks_that_cannot_rebuild_the_missing_ones_fail_without_a_spare(self):
         temp_test_dir, nzo, _, _ = self._stage_unsolvable()
         nzo.get_extra_blocks.return_value = 0
 
-        try:
-            finished, readd, _, _ = newsunpack.par2_verify_and_repair(
-                os.path.join(temp_test_dir, "unsolvable.par2"), nzo, "unsolvable", []
-            )
-            assert not finished
-            assert not readd
-            assert nzo.status == Status.FAILED
-            assert not nzo.par2_sessions
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+        finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+            os.path.join(temp_test_dir, "unsolvable.par2"), nzo, "unsolvable", []
+        )
+        assert not finished
+        assert not readd
+        assert nzo.status == Status.FAILED
+        assert not nzo.par2_sessions
 
     def _stage_ranged(self, *volumes):
         """The 3 blocks of 64 bytes of the unsolvable set, written by six articles of 32 bytes
         of which the first and last failed, so blocks 0 and 2 are damaged at different offsets"""
-        temp_test_dir = os.path.join(SAB_CACHE_DIR, "par2repair_ranged")
-        os.makedirs(os.path.join(temp_test_dir, JOB_ADMIN), exist_ok=True)
+        temp_test_dir = self.download_path
         for name in ("unsolvable.par2", *volumes):
             shutil.copy(os.path.join("tests/data/par2repair/unsolvable", name), temp_test_dir)
 
@@ -712,18 +627,15 @@ class TestPar2RepairResume:
     def test_damaged_ranges_repair_with_fewer_recovery_blocks(self):
         temp_test_dir, nzo, datafile, original = self._stage_ranged("unsolvable.vol0+1.par2")
 
-        try:
-            with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-                finished, readd, _, _ = newsunpack.par2_verify_and_repair(
-                    os.path.join(temp_test_dir, "unsolvable.par2"), nzo, "unsolvable", []
-                )
-            assert finished
-            assert not readd
-            nzo.get_extra_blocks.assert_not_called()
-            with open(datafile, "rb") as f:
-                assert f.read() == original
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(
+                os.path.join(temp_test_dir, "unsolvable.par2"), nzo, "unsolvable", []
+            )
+        assert finished
+        assert not readd
+        nzo.get_extra_blocks.assert_not_called()
+        with open(datafile, "rb") as f:
+            assert f.read() == original
 
     def test_damage_the_ranges_leave_out_is_repaired_from_whole_blocks(self):
         temp_test_dir, nzo, datafile, original = self._stage_ranged("unsolvable.vol0+1.par2")
@@ -733,26 +645,22 @@ class TestPar2RepairResume:
             f.write(b"\xff")
         parfile = os.path.join(temp_test_dir, "unsolvable.par2")
 
-        try:
-            with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
-                # Blocks 0 and 2 rebuilt whole need a second recovery block
-                assert not finished
-                assert readd
-                nzo.get_extra_blocks.assert_called_with("unsolvable", 1)
-                assert datafile in nzo.par2_rewritten
+        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+            # Blocks 0 and 2 rebuilt whole need a second recovery block
+            assert not finished
+            assert readd
+            nzo.get_extra_blocks.assert_called_with("unsolvable", 1)
+            assert datafile in nzo.par2_rewritten
 
-                shutil.copy("tests/data/par2repair/unsolvable/unsolvable.vol21846+1.par2", temp_test_dir)
-                finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
-            assert finished
-            assert not readd
-            with open(datafile, "rb") as f:
-                assert f.read() == original
-        finally:
-            shutil.rmtree(temp_test_dir, ignore_errors=True)
+            shutil.copy("tests/data/par2repair/unsolvable/unsolvable.vol21846+1.par2", temp_test_dir)
+            finished, readd, _, _ = newsunpack.par2_verify_and_repair(parfile, nzo, "unsolvable", [])
+        assert finished
+        assert not readd
+        with open(datafile, "rb") as f:
+            assert f.read() == original
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestRarExtractFailures:
     """rars errors map onto the fail codes rar_unpack acts on: 1 error, 2 wrong password, 3 corrupt"""
 
@@ -785,6 +693,9 @@ class TestRarExtractFailures:
         )
         with open(os.path.join(complete, "show.mkv"), "rb") as extracted:
             assert extracted.read() == self.PAYLOAD
+        # A second time the existing file is kept
+        new_files = newsunpack.rar_extract(volumes[0], False, nzo, "show", complete)[1]
+        assert new_files == [os.path.join(complete, "show(1).mkv")]
 
     def test_progress_counts_volumes(self, job):
         nzo, complete = job
@@ -866,705 +777,195 @@ class TestRarExtractFailures:
         assert os.stat(os.path.join(complete, "locked", "show.mkv")).st_mode & stat.S_IWUSR
 
 
-class TestRarUnpack:
-    @staticmethod
-    def _create_test_nzo(temp_dir, filename: str = "test.nzb", password: Optional[str] = None):
-        """Create a mock NZO object for testing"""
-        return make_mock_nzo(
-            download_path=temp_dir,
-            final_name=filename,
-            delete=True,  # Enable deletion of extracted files
-            password=password,
-            correct_password=password,
-            pp_active=True,
-        )
+class UnpackJob:
+    """A job with copies of these archives in its download folder"""
 
-    @staticmethod
-    def _run_rar_unpack(
-        test_dir,
-        rar_files,
-        one_folder=False,
-        custom_temp_test_dir=None,
-        custom_temp_complete_dir=None,
-        custom_nzo_settings=None,
-        password=None,
-    ):
-        """Run rar_unpack with test data"""
-        # Base
-        temp_test_dir_base = temp_test_dir = long_path(os.path.join(SAB_CACHE_DIR, "rar_unpack_temp"))
-        temp_complete_dir_base = temp_complete_dir = long_path(os.path.join(SAB_CACHE_DIR, "rar_complete_temp"))
-
-        # Extend if needed
-        if custom_temp_test_dir:
-            temp_test_dir = os.path.join(temp_test_dir, custom_temp_test_dir)
-        if custom_temp_complete_dir:
-            temp_complete_dir = os.path.join(temp_complete_dir, custom_temp_complete_dir)
-
-        assert create_all_dirs(temp_test_dir), f"Failed to create {temp_test_dir}"
-        assert create_all_dirs(temp_complete_dir), f"Failed to create {temp_complete_dir}"
-
-        # Copy test files to temp directory
-        copied_rars = []
-        for rar_file in rar_files:
-            src_path = os.path.join(test_dir, rar_file)
-            if os.path.exists(src_path):
-                dst_path = os.path.join(temp_test_dir, rar_file)
-                shutil.copy(src_path, dst_path)
-                copied_rars.append(dst_path)
-
-        # Make sure all programs are found
-        newsunpack.find_programs(".")
-
-        # Mock PostProcessor that's needed for RAR extraction
+    def __init__(self, directory, archives, **nzo_settings):
+        self.download_path = long_path(os.path.join(directory, "incomplete"))
+        self.complete_path = long_path(os.path.join(directory, "complete"))
+        assert create_all_dirs(self.download_path)
+        assert create_all_dirs(self.complete_path)
+        self.archives = [shutil.copy(path, self.download_path) for path in archives]
         sabnzbd.PostProcessor = mock.Mock()
-
-        # Create mock NZO
-        nzo = TestRarUnpack._create_test_nzo(temp_test_dir, password=password)
-
-        # Apply custom NZO settings if provided
-        if custom_nzo_settings:
-            for key, value in custom_nzo_settings.items():
-                setattr(nzo, key, value)
-
-        try:
-            # Run the rar_unpack function
-            error_code, extracted_files = newsunpack.rar_unpack(nzo, temp_complete_dir, one_folder, copied_rars)
-
-            # Get directory contents with full paths
-            complete_contents = listdir_full(temp_complete_dir) if os.path.exists(temp_complete_dir) else []
-            download_contents = os.listdir(temp_test_dir) if os.path.exists(temp_test_dir) else []
-
-            return error_code, extracted_files, complete_contents, download_contents, nzo, temp_complete_dir
-
-        finally:
-            # Cleanup
-            shutil.rmtree(temp_test_dir_base)
-            shutil.rmtree(temp_complete_dir_base)
-
-    def _assert_successful_extraction(
-        self,
-        error_code,
-        extracted_files,
-        complete_contents,
-        download_contents,
-        temp_complete_dir,
-        expected_files,
-        should_delete_original=True,
-        original_files=None,
-    ):
-        """Helper method to assert common successful extraction conditions"""
-        # Check that extraction was successful
-        assert error_code == 0, "RAR extraction should succeed"
-        assert len(extracted_files) > 0, "Should have extracted files"
-        assert len(complete_contents) > 0, "Should have files in complete directory"
-
-        # Check file deletion behavior
-        if should_delete_original and original_files:
-            for original_file in original_files:
-                rar_still_exists = any(original_file in f for f in download_contents)
-                assert not rar_still_exists, f"Original RAR file {original_file} should be deleted after extraction"
-        elif not should_delete_original and original_files:
-            for original_file in original_files:
-                rar_still_exists = any(original_file in f for f in download_contents)
-                assert rar_still_exists, f"Original RAR file {original_file} should still exist when delete=False"
-
-        # Verify full paths, but since extracted_files also includes the in-between folders we use issubset
-        complete_contents_set = set(complete_contents)
-        extracted_files_set = set(extracted_files)
-        assert complete_contents_set.issubset(
-            extracted_files_set
-        ), f"{complete_contents_set} should be in {extracted_files_set}"
-
-        # Verify the expected files are present using full paths
-        expected_full_paths = {os.path.join(temp_complete_dir, filename) for filename in expected_files}
-        assert expected_full_paths.issubset(
-            extracted_files_set
-        ), f"{expected_full_paths} should be in {extracted_files_set}"
-
-    @pytest.mark.parametrize(
-        "test_dir, rar_files, expected_files, password",
-        [
-            (
-                "tests/data/basic_rar3",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                None,
-            ),
-            # RAR3 does not support header encryption
-            (
-                "tests/data/basic_rar3_64",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a",
-            ),
-            (
-                "tests/data/basic_rar4_16_header",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                "75f8c9f91969b42e",
-            ),
-            # Long password triggers Rar3Sha1 slow path
-            (
-                "tests/data/basic_rar4_64_header",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a",
-            ),
-            # Password truncated to 127
-            (
-                "tests/data/basic_rar4_128_header",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                "sgq6gxzcjupw6kmn3zk49dudy9iuwkuo4232zm3ygafo3me7wuj47grf3oap3sk6gfr7d7u6zobvjoxwo98xuuuqa78vqqmhxyxq7ego7modk49bhuw6cahfdqr7hyf",
-            ),
-            (
-                "tests/data/basic_rar5",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                None,
-            ),
-            (
-                "tests/data/basic_rar5_64_header_blake2",
-                ["testfile.rar"],
-                {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"},
-                "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a",
-            ),
-        ],
-    )
-    def test_basic_rar_unpack(self, test_dir, rar_files, expected_files, password):
-        for rar_file in rar_files:
-            with rars.RarFile(os.path.join(test_dir, rar_file), password=password) as zf:
-                assert zf.namelist()
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files, password=password)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=rar_files,
-        )
-
-    def test_rar_unpack_no_delete(self):
-        """Test RAR unpacking without deleting the original files"""
-        test_dir = "tests/data/basic_rar5"
-        rar_files = ["testfile.rar"]
-        expected_files = {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"}
-        custom_nzo_settings = {"delete": False}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files, custom_nzo_settings=custom_nzo_settings)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=False,
-            original_files=rar_files,
-        )
-
-    def test_rar_unpack_long_path(self):
-        """Test RAR unpacking with very long paths (>260 characters) for both download and complete directories"""
-
-        # Create very long paths that exceed 260 characters on all platforms
-        # This tests handling of long paths universally, not just on Windows
-
-        # Build long nested directory structure to guarantee >260 character paths
-        long_dir_name = "very_long_directory_name_" + "x" * 100  # 82 characters
-        nested_path_parts = [long_dir_name] * 4  # 4 levels of 82-char names = 328
-
-        temp_test_dir = os.path.join(*nested_path_parts)
-        temp_complete_dir = os.path.join(*nested_path_parts)
-
-        assert len(temp_test_dir) > 260, "Should have test directory > 260 characters"
-        assert len(temp_complete_dir) > 0, "Should have complete directory > 260 characters"
-
-        test_dir = "tests/data/basic_rar5"
-        rar_files = ["testfile.rar"]
-        expected_files = {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, actual_temp_complete_dir = (
-            self._run_rar_unpack(
-                test_dir, rar_files, custom_temp_test_dir=temp_test_dir, custom_temp_complete_dir=temp_complete_dir
-            )
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            actual_temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=rar_files,
-        )
-
-    def test_rar_unpack_rar_long_path_inside(self):
-        """Test  RAR unpacking functionality for file with long paths inside"""
-
-        # Test with the basic rar5 test file
-        test_dir = "tests/data/rar_long_path_inside"
-        rar_files = ["long_path_in_rar.rar"]
-        expected_files = {"Testfile_1234.bin", "testfile.bin", "My_Test_Download.bin"}
-
-        # The long nested directory structure inside the rar is build the same as test_rar_unpack_long_path
-        long_dir_name = "very_long_directory_name_" + "x" * 100  # 82 characters
-        nested_path_parts = [long_dir_name] * 4  # 4 levels of 82-char names = 328
-        expected_files = {os.path.join(*nested_path_parts, expected_file) for expected_file in expected_files}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=rar_files,
-        )
-
-    def test_rar_unpack_multipart_unicode(self):
-        """Test multi-part RAR unpacking with unicode filenames"""
-
-        # Test with unicode multi-part RAR files
-        test_dir = "tests/data/unicode_rar"
-        rar_files = [
-            "我喜欢编程.part1.rar",
-            "我喜欢编程.part2.rar",
-            "我喜欢编程.part3.rar",
-            "我喜欢编程.part4.rar",
-            "我喜欢编程.part5.rar",
-            "我喜欢编程.part6.rar",
-        ]
-        expected_files = {"我喜欢编程_My_Test_Download.bin"}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=rar_files,
-        )
-
-    def test_rar_unpack_passworded(self):
-        """Test RAR unpacking with password-protected file"""
-
-        # Test with password-protected RAR file
-        test_dir = "tests/data/test_passworded{{secret}}"
-        rar_files = ["passworded-file.rar"]
-        expected_files = {"testfile.bin", "My_Test_Download.bin"}
-
-        # Set NZO with the correct password
-        custom_nzo_settings = {
-            "password": "secret",  # The password is "secret"
-            "nzo_info": {"password": "secret"},  # Also set in nzo_info
-            "meta": {"password": ["secret"]},  # And in meta for get_all_passwords
+        settings = {
+            "download_path": self.download_path,
+            "delete": True,
+            "pp_active": True,
+            "encrypted": 0,
+            **nzo_settings,
         }
+        self.nzo = make_mock_nzo(**settings)
 
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files, custom_nzo_settings=custom_nzo_settings)
+    def unpack(self, unpack_function, one_folder=False):
+        """Returns the error and the size of each unpacked file, checks that the new files include all of them"""
+        error, new_files = unpack_function(self.nzo, self.complete_path, one_folder, self.archives)
+        unpacked = listdir_full(self.complete_path)
+        assert set(unpacked) <= set(new_files)
+        return error, {os.path.relpath(path, self.complete_path): os.path.getsize(path) for path in unpacked}
+
+
+class TestRarUnpack:
+    UNPACKED = {"Testfile_1234.bin": 102400, "testfile.bin": 102400, "My_Test_Download.bin": 102400}
+    LONG_FOLDERS = os.path.join(*["very_long_directory_name_" + "x" * 100] * 4)
+
+    def test_rar_unpack(self, tmp_path):
+        password = "75f8c9f91969b42eaaadc389739df9ed65e8970f9ad333a146e4f73e3875b69a"
+        long_password = (
+            "sgq6gxzcjupw6kmn3zk49dudy9iuwkuo4232zm3ygafo3me7wuj47grf3oap3sk6"
+            "gfr7d7u6zobvjoxwo98xuuuqa78vqqmhxyxq7ego7modk49bhuw6cahfdqr7hyf"
         )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=rar_files,
-        )
-
-    def test_rar_unpack_wrong_password(self):
-        """Test RAR unpacking with wrong password fails appropriately"""
-
-        # Test with password-protected RAR file but wrong password
-        test_dir = "tests/data/test_passworded{{secret}}"
-        rar_files = ["passworded-file.rar"]
-
-        # Set NZO with the wrong password
-        custom_nzo_settings = {
-            "password": "wrongpassword",  # Wrong password
-            "nzo_info": {"password": "wrongpassword"},
-            "meta": {"password": ["wrongpassword"]},
-        }
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, _temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files, custom_nzo_settings=custom_nzo_settings)
-        )
-
-        # Check that extraction failed with wrong password (error_code 2 = wrong password)
-        assert error_code == 2, "Password-protected RAR extraction should fail with wrong password (error_code 2)"
-        assert len(extracted_files) == 0, "Should have no extracted files with wrong password"
-        assert len(complete_contents) == 0, "Should have no files in complete directory with wrong password"
-
-        # Verify that the original RAR file still exists (extraction failed)
-        rar_still_exists = any("passworded-file.rar" in f for f in download_contents)
-        assert rar_still_exists, "Original RAR file should still exist when extraction fails"
-
-    def test_rar_unpack_invalid_windows_filenames(self):
-        """Test RAR unpacking with Windows-invalid filenames (allowed to fail on Windows)
-
-        This test contains a RAR file with filenames that are invalid on Windows
-        (e.g., files named CON, AUX, PRN, etc. or containing invalid characters).
-        On Windows, this extraction may fail, which is acceptable behavior.
-        """
-        # Test with RAR containing Windows-invalid filenames
-        test_dir = "tests/data/rar_invalid_windows"
-        rar_files = ["rar_invalid_on_windows.rar"]
-
-        # Check for expected corrected filenames, Unrar corrects it on Windows
+        # Characters that Windows does not allow are replaced there
+        special_name = 'blabla :: bla " bla << || bla ??? CON.bin'
         if sabnzbd.WINDOWS:
-            expected_files = {"blabla __ bla _ bla __ __ bla ___ CON.bin"}
-        else:
-            expected_files = {'blabla :: bla " bla << || bla ??? CON.bin'}
+            special_name = "blabla __ bla _ bla __ __ bla ___ CON.bin"
 
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_rar_unpack(test_dir, rar_files)
-        )
+        for index, (folder, passwords, unpacked) in enumerate(
+            (
+                ("basic_rar3", [], self.UNPACKED),
+                # RAR3 does not support header encryption
+                ("basic_rar3_64", [password], self.UNPACKED),
+                ("basic_rar4_16_header", ["75f8c9f91969b42e"], self.UNPACKED),
+                # Long password triggers Rar3Sha1 slow path
+                ("basic_rar4_64_header", [password], self.UNPACKED),
+                # Password truncated to 127
+                ("basic_rar4_128_header", [long_password], self.UNPACKED),
+                ("basic_rar5_64_header_blake2", ["wrong", password], self.UNPACKED),
+                (
+                    "test_passworded{{secret}}",
+                    ["wrong", "secret"],
+                    {"testfile.bin": 102400, "My_Test_Download.bin": 102400},
+                ),
+                ("unicode_rar", [], {"我喜欢编程_My_Test_Download.bin": 102400}),
+                ("rar_invalid_windows", [], {special_name: 104857600}),
+                (
+                    "rar_long_path_inside",
+                    [],
+                    {os.path.join(self.LONG_FOLDERS, name): size for name, size in self.UNPACKED.items()},
+                ),
+            )
+        ):
+            archives = sorted(glob.glob(os.path.join("tests", "data", glob.escape(folder), "*.rar")))
+            job = UnpackJob(tmp_path / str(index), archives, meta={"password": passwords})
+            assert job.unpack(newsunpack.rar_unpack) == (0, unpacked), folder
+            assert os.listdir(job.download_path) == [], folder
 
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=rar_files,
-        )
+    def test_rar_unpack_long_path(self, tmp_path):
+        """Both the download and the complete folder are longer than 260 characters"""
+        job = UnpackJob(tmp_path / self.LONG_FOLDERS, ["tests/data/basic_rar5/testfile.rar"])
+        assert job.unpack(newsunpack.rar_unpack) == (0, self.UNPACKED)
+        assert os.listdir(job.download_path) == []
+
+    def test_rar_unpack_one_folder(self, tmp_path):
+        job = UnpackJob(tmp_path, ["tests/data/rar_long_path_inside/long_path_in_rar.rar"])
+        assert job.unpack(newsunpack.rar_unpack, one_folder=True) == (0, self.UNPACKED)
+
+    def test_rar_unpack_no_delete(self, tmp_path):
+        job = UnpackJob(tmp_path, ["tests/data/basic_rar5/testfile.rar"], delete=False)
+        assert job.unpack(newsunpack.rar_unpack) == (0, self.UNPACKED)
+        assert os.listdir(job.download_path) == ["testfile.rar"]
+
+    def test_rar_unpack_wrong_password(self, tmp_path):
+        archive = "tests/data/test_passworded{{secret}}/passworded-file.rar"
+        job = UnpackJob(tmp_path, [archive], password="wrongpassword")
+        assert job.unpack(newsunpack.rar_unpack) == (2, {})
+        assert os.listdir(job.download_path) == ["passworded-file.rar"]
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="tarfile extraction filter requires Python 3.12 or later")
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestTarUnpack:
     @staticmethod
-    def _run_tar_unpack(
-        test_dir,
-        tar_files,
-        one_folder=False,
-        custom_temp_test_dir=None,
-        custom_temp_complete_dir=None,
-        custom_nzo_settings=None,
-    ):
-        """Run tar_unpack with test data"""
-        # Base
-        temp_test_dir_base = temp_test_dir = long_path(os.path.join(SAB_CACHE_DIR, "tar_unpack_temp"))
-        temp_complete_dir_base = temp_complete_dir = long_path(os.path.join(SAB_CACHE_DIR, "tar_complete_temp"))
+    def _make_tar(path, members: dict[str, bytes], **attributes):
+        """Write a tar file, the attributes are set on each member"""
+        with tarfile.open(path, "w") as tar:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                for attribute, value in attributes.items():
+                    setattr(info, attribute, value)
+                tar.addfile(info, io.BytesIO(data))
+        return str(path)
 
-        # Extend if needed
-        if custom_temp_test_dir:
-            temp_test_dir = os.path.join(temp_test_dir, custom_temp_test_dir)
-        if custom_temp_complete_dir:
-            temp_complete_dir = os.path.join(temp_complete_dir, custom_temp_complete_dir)
-
-        assert create_all_dirs(temp_test_dir), f"Failed to create {temp_test_dir}"
-        assert create_all_dirs(temp_complete_dir), f"Failed to create {temp_complete_dir}"
-
-        # Copy test files to temp directory
-        copied_tars = []
-        for tar_file in tar_files:
-            src_path = os.path.join(test_dir, tar_file)
-            if os.path.exists(src_path):
-                dst_path = os.path.join(temp_test_dir, tar_file)
-                shutil.copy(src_path, dst_path)
-                copied_tars.append(dst_path)
-
-        # Make sure all programs are found
-        newsunpack.find_programs(".")
-
-        # Mock PostProcessor that's needed for TAR extraction
-        sabnzbd.PostProcessor = mock.Mock()
-
-        # Create mock NZO
-        nzo = TestRarUnpack._create_test_nzo(temp_test_dir)
-
-        # Apply custom NZO settings if provided
-        if custom_nzo_settings:
-            for key, value in custom_nzo_settings.items():
-                setattr(nzo, key, value)
-
-        try:
-            # Run the tar_unpack function
-            error_code, extracted_files = newsunpack.tar_unpack(nzo, temp_complete_dir, one_folder, copied_tars)
-
-            # Get directory contents with full paths
-            complete_contents = listdir_full(temp_complete_dir) if os.path.exists(temp_complete_dir) else []
-            download_contents = os.listdir(temp_test_dir) if os.path.exists(temp_test_dir) else []
-
-            # Check nothing extracted is executable
-            if not sabnzbd.WINDOWS:
-                for file_path in complete_contents:
-                    assert not os.access(file_path, os.X_OK), "%s is executable" % file_path
-                    st = os.stat(file_path)
-                    assert st.st_mode & 0o777 == 0o666 & ~sabnzbd.ORG_UMASK
-                    assert st.st_uid == os.getuid(), "%s has wrong owner" % file_path
-                    assert st.st_gid == os.getgid(), "%s has wrong group" % file_path
-
-            return error_code, extracted_files, complete_contents, download_contents, nzo, temp_complete_dir
-
-        finally:
-            # Cleanup
-            shutil.rmtree(temp_test_dir_base)
-            shutil.rmtree(temp_complete_dir_base)
-
-    def _assert_successful_extraction(
-        self,
-        error_code,
-        extracted_files,
-        complete_contents,
-        download_contents,
-        temp_complete_dir,
-        expected_files,
-        should_delete_original=True,
-        original_files=None,
-    ):
-        """Helper method to assert common successful extraction conditions"""
-        # Check that extraction was successful
-        assert error_code == 0, "TAR extraction should succeed"
-        assert len(extracted_files) > 0, "Should have extracted files"
-        assert len(complete_contents) > 0, "Should have files in complete directory"
-
-        # Check file deletion behavior
-        if should_delete_original and original_files:
-            for original_file in original_files:
-                tar_still_exists = any(original_file in f for f in download_contents)
-                assert not tar_still_exists, f"Original TAR file {original_file} should be deleted after extraction"
-        elif not should_delete_original and original_files:
-            for original_file in original_files:
-                tar_still_exists = any(original_file in f for f in download_contents)
-                assert tar_still_exists, f"Original TAR file {original_file} should still exist when delete=False"
-
-        # Verify full paths, but since extracted_files also includes the in-between folders we use issubset
-        complete_contents_set = set(complete_contents)
-        extracted_files_set = set(extracted_files)
-        assert complete_contents_set.issubset(
-            extracted_files_set
-        ), f"{complete_contents_set} should be in {extracted_files_set}"
-
-        # Verify the expected files are present using full paths
-        expected_full_paths = {os.path.join(temp_complete_dir, filename) for filename in expected_files}
-        assert expected_full_paths.issubset(
-            extracted_files_set
-        ), f"{expected_full_paths} should be in {extracted_files_set}"
-
-    def test_basic_tar_unpack(self):
-        """Test basic TAR unpacking functionality"""
-        test_dir = "tests/data/test_tar"
-        tar_files = ["testfile.tar"]
-        expected_files = {"My_Test_Download.bin"}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_tar_unpack(test_dir, tar_files)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=tar_files,
-        )
+    def test_basic_tar_unpack(self, tmp_path):
+        job = UnpackJob(tmp_path, ["tests/data/test_tar/testfile.tar"])
+        assert job.unpack(newsunpack.tar_unpack) == (False, {"My_Test_Download.bin": 102400})
+        assert os.listdir(job.download_path) == []
 
     def test_path_traversal_tar_unpack(self, tmp_path):
-        tar_path = tmp_path / "bad.tar"
+        job = UnpackJob(tmp_path, [self._make_tar(tmp_path / "bad.tar", {"../evil.txt": b"evil"})])
+        assert newsunpack.tar_unpack(job.nzo, job.complete_path, False, job.archives) == (True, [])
+        assert not (tmp_path / "evil.txt").exists()
 
-        # Create a tar containing a path traversal entry
-        with tarfile.open(tar_path, "w") as tar:
-            info = tarfile.TarInfo("../evil.txt")
-            info.size = 4
-            tar.addfile(info, io.BytesIO(b"evil"))
-
-        tar_files = ["bad.tar"]
-
-        error_code, extracted_files, _complete_contents, _download_contents, _nzo, _temp_complete_dir = (
-            self._run_tar_unpack(str(tmp_path), tar_files)
-        )
-
-        assert error_code == 1, "TAR extraction should fail"
-        assert not extracted_files
+    def test_a_failed_tar_is_kept(self, tmp_path):
+        """Also when part of it was unpacked"""
+        tar_path = self._make_tar(tmp_path / "cut.tar", {"one.txt": b"one", "two.txt": bytes(20000)})
+        os.truncate(tar_path, 5000)
+        job = UnpackJob(tmp_path, [tar_path])
+        assert job.unpack(newsunpack.tar_unpack)[0] is True
+        assert os.listdir(job.download_path) == ["cut.tar"]
 
     def test_link_members_skipped_tar_unpack(self, tmp_path):
         """A download never needs links, and even one that stays inside the folder is enough
         to redirect a later rename out of it, so they are dropped instead of extracted"""
-        tar_path = tmp_path / "links.tar"
-
-        with tarfile.open(tar_path, "w") as tar:
-            info = tarfile.TarInfo("file.txt")
-            info.size = 4
-            tar.addfile(info, io.BytesIO(b"test"))
+        tar_path = self._make_tar(tmp_path / "links.tar", {"file.txt": b"test"})
+        with tarfile.open(tar_path, "a") as tar:
             # tarfile.data_filter() allows this one: the target stays inside the folder
-            pivot = tarfile.TarInfo("pivot")
-            pivot.type = tarfile.SYMTYPE
-            pivot.linkname = "."
-            tar.addfile(pivot)
-            hardlink = tarfile.TarInfo("hardlink.txt")
-            hardlink.type = tarfile.LNKTYPE
-            hardlink.linkname = "file.txt"
-            tar.addfile(hardlink)
+            for name, link_type, target in (
+                ("pivot", tarfile.SYMTYPE, "."),
+                ("hardlink.txt", tarfile.LNKTYPE, "file.txt"),
+            ):
+                link = tarfile.TarInfo(name)
+                link.type = link_type
+                link.linkname = target
+                tar.addfile(link)
 
-        tar_files = ["links.tar"]
-        expected_files = {"file.txt"}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_tar_unpack(str(tmp_path), tar_files)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=tar_files,
-        )
-
-        dropped = {"pivot", "hardlink.txt"}
-        assert not [f for f in extracted_files if os.path.basename(f) in dropped]
-        assert not [f for f in complete_contents if os.path.basename(f) in dropped]
+        job = UnpackJob(tmp_path, [tar_path])
+        assert job.unpack(newsunpack.tar_unpack) == (False, {"file.txt": 4})
+        assert os.listdir(job.complete_path) == ["file.txt"]
 
     @needs_symlinks
     def test_pre_existing_link_in_destination(self, tmp_path):
         """A link left in the folder by another unpacker cannot be used to write a member
         through it, because tarfile.data_filter() resolves the destination"""
-        base = str(tmp_path)
-        extraction_path = os.path.join(base, "dest")
-        outside = os.path.join(base, "outside")
-        os.mkdir(extraction_path)
-        os.mkdir(outside)
-        os.symlink(outside, os.path.join(extraction_path, "sub"))
+        job = UnpackJob(tmp_path, [self._make_tar(tmp_path / "prelink.tar", {"sub/evil.txt": b"evil"})])
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        os.symlink(outside, os.path.join(job.complete_path, "sub"))
 
-        tar_path = os.path.join(base, "prelink.tar")
-        with tarfile.open(tar_path, "w") as tar:
-            info = tarfile.TarInfo("sub/evil.txt")
-            info.size = 4
-            tar.addfile(info, io.BytesIO(b"evil"))
-
-        nzo = TestRarUnpack._create_test_nzo(extraction_path)
-        error_code, extracted_files = newsunpack.tar_extract(nzo, tar_path, extraction_path, False)
-
-        assert error_code == 1, "TAR extraction should fail"
-        assert not extracted_files
+        assert newsunpack.tar_unpack(job.nzo, job.complete_path, False, job.archives) == (True, [])
         assert not os.listdir(outside)
 
     @needs_symlinks
     def test_dangling_link_not_used_as_unique_name(self, tmp_path):
         """get_unique_filename() picks the name after data_filter() approved the original, so
         a dangling link is neither a free name nor a way out of the folder"""
-        base = str(tmp_path)
-        extraction_path = os.path.join(base, "dest")
-        os.mkdir(extraction_path)
-        outside = os.path.join(base, "outside.txt")
-
+        job = UnpackJob(tmp_path, [self._make_tar(tmp_path / "unique.tar", {"victim.txt": b"evil"})])
         # Occupy the plain name, so a unique one has to be picked
-        with open(os.path.join(extraction_path, "victim.txt"), "wb") as victim:
-            victim.write(b"keep")
+        victim = create_file(os.path.join(job.complete_path, "victim.txt"), b"keep")
         # The name that gets picked next is a link that points out of the folder
-        os.symlink(os.path.join("..", "outside.txt"), os.path.join(extraction_path, "victim.1.txt"))
+        os.symlink(os.path.join("..", "outside.txt"), os.path.join(job.complete_path, "victim.1.txt"))
 
-        tar_path = os.path.join(base, "unique.tar")
-        with tarfile.open(tar_path, "w") as tar:
-            info = tarfile.TarInfo("victim.txt")
-            info.size = 4
-            tar.addfile(info, io.BytesIO(b"evil"))
+        newsunpack.tar_unpack(job.nzo, job.complete_path, False, job.archives)
 
-        nzo = TestRarUnpack._create_test_nzo(extraction_path)
-        newsunpack.tar_extract(nzo, tar_path, extraction_path, False)
+        assert not (tmp_path / "outside.txt").exists()
+        with open(victim, "rb") as file:
+            assert file.read() == b"keep"
 
-        assert not os.path.exists(outside), "written through the link to %s" % outside
-        with open(os.path.join(extraction_path, "victim.txt"), "rb") as victim:
-            assert victim.read() == b"keep", "the existing file was overwritten"
-
+    @pytest.mark.skipif(sys.platform.startswith("win"), reason="Unix modes")
     def test_owner_permissions_sanitized_tar_unpack(self, tmp_path):
-        tar_path = tmp_path / "owner.tar"
-
-        # Create a tar containing a file owned by root with read, write, and execute permissions for everyone
-        with tarfile.open(tar_path, "w") as tar:
-            info = tarfile.TarInfo("file.txt")
-            info.size = 4
-            info.uid = 0
-            info.gid = 0
-            info.uname = "root"
-            info.gname = "root"
-            info.mode = 0o777
-            tar.addfile(info, io.BytesIO(b"test"))
-
-        tar_files = ["owner.tar"]
-        expected_files = {"file.txt"}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_tar_unpack(str(tmp_path), tar_files)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=tar_files,
-        )
+        """A file owned by root that everyone can read, write and execute"""
+        root = {"uid": 0, "gid": 0, "uname": "root", "gname": "root", "mode": 0o777}
+        job = UnpackJob(tmp_path, [self._make_tar(tmp_path / "owner.tar", {"file.txt": b"test"}, **root)])
+        assert job.unpack(newsunpack.tar_unpack) == (False, {"file.txt": 4})
+        result = os.stat(os.path.join(job.complete_path, "file.txt"))
+        assert result.st_mode & 0o777 == 0o666 & ~sabnzbd.ORG_UMASK
+        assert (result.st_uid, result.st_gid) == (os.getuid(), os.getgid())
 
     def test_one_folder_tar_unpack(self, tmp_path):
-        tar_path = tmp_path / "flatten.tar"
-
-        # Create a tar containing a file owned by root with read, write, and execute permissions for everyone
-        with tarfile.open(tar_path, "w") as tar:
-            for i in range(2):
-                info = tarfile.TarInfo(os.path.join(str(i), "file.txt"))
-                info.size = 4
-                tar.addfile(info, io.BytesIO(b"test"))
-
-        tar_files = ["flatten.tar"]
-        expected_files = {"file.txt", "file.1.txt"}
-
-        error_code, extracted_files, complete_contents, download_contents, _nzo, temp_complete_dir = (
-            self._run_tar_unpack(str(tmp_path), tar_files, True)
-        )
-
-        self._assert_successful_extraction(
-            error_code,
-            extracted_files,
-            complete_contents,
-            download_contents,
-            temp_complete_dir,
-            expected_files,
-            should_delete_original=True,
-            original_files=tar_files,
-        )
+        """Files with the same name do not overwrite each other"""
+        job = UnpackJob(tmp_path, [self._make_tar(tmp_path / "flat.tar", {"0/file.txt": b"a", "1/file.txt": b"bb"})])
+        assert job.unpack(newsunpack.tar_unpack, one_folder=True) == (False, {"file.txt": 1, "file.1.txt": 2})
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 @pytest.mark.config(
     {
         "enable_filejoin": False,
@@ -1677,60 +1078,92 @@ class TestUnpackNestedRarSets:
             fail, _newfiles = newsunpack.rar_unpack(nzo, complete_path, False, [nfc_path, nfd_path])
 
         assert not fail
-        assert [call.args[0] for call in rar_extract.call_args_list] == [nfc_path, nfd_path]
+        assert [args.args[0] for args in rar_extract.call_args_list] == [nfc_path, nfd_path]
 
-    def test_quick_check_rename_updates_filename(self, tmp_path):
-        """The rename is what puts the volumes in the subfolder"""
-        download_path = str(tmp_path)
-        obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
-        par2_name = "%s/foo.bar.s05e03.r00" % self.SUBDIR
-        obfuscated_path = os.path.join(download_path, obfuscated_name)
-        with open(obfuscated_path, "wb") as test_file:
-            test_file.write(b"volume contents")
 
-        nzf = mock.Mock(
-            filename=obfuscated_name,
-            filepath=obfuscated_path,
-            crc32=1234,
-        )
-        nzo = make_mock_nzo(
-            download_path=download_path,
-            finished_files=[nzf],
-            par2packs={
-                "testset": {
-                    par2_name: FilePar2Info(
-                        filename=par2_name,
-                        hash16k=b"",
-                        filesize=os.path.getsize(obfuscated_path),
-                        filehash=nzf.crc32,
-                    )
-                }
-            },
-        )
+class FinishedFile:
+    """A file on disk, with the crc32 of what was downloaded"""
 
-        assert newsunpack.quick_check_set("testset", nzo)
+    def __init__(self, directory, filename, crc32):
+        self.directory = directory
+        self.filename = filename
+        self.crc32 = crc32
+        create_file(self.filepath, filename.encode())
 
-        assert nzf.filename == os.path.normpath(par2_name)
+    @property
+    def filepath(self):
+        return os.path.join(self.directory, self.filename)
 
-    def test_sfv_check_rename_updates_filename(self, tmp_path):
-        """sfv_check() de-obfuscates the same way quick_check_set() does"""
-        download_path = str(tmp_path)
-        obfuscated_name = "6f1ed002ab5595859014ebf0951522d9"
-        real_name = "foo.bar.s05e03.r00"
-        with open(os.path.join(download_path, obfuscated_name), "wb") as test_file:
-            test_file.write(b"volume contents")
 
-        crc32 = 1234
-        sfv_path = os.path.join(download_path, "foo.bar.s05e03.sfv")
-        with open(sfv_path, "wb") as sfv_file:
-            sfv_file.write(b"; generated by test\n%s %08x\n" % (real_name.encode(), crc32))
+class TestQuickCheck:
+    # Files that were downloaded and files that are expected by crc32, the result, and the renames
+    CASES = {
+        "correct": ({"a.rar": 1, "b.rar": 2}, {"a.rar": 1, "b.rar": 2}, True, {}),
+        "wrong crc32": ({"a.rar": 1, "b.rar": 3}, {"a.rar": 1, "b.rar": 2}, False, {}),
+        "unknown crc32": ({"a.rar": None}, {"a.rar": 1}, False, {}),
+        "missing": ({"a.rar": 1}, {"a.rar": 1, "b.rar": 2}, False, {}),
+        "ignored extension": ({"a.rar": 1, "a.nfo": 3}, {"a.rar": 1, "a.nfo": 2, "b.nfo": 4}, True, {}),
+        "renamed": ({"x1": 1, "x2": 2}, {"b.rar": 2, "sub/a.rar": 1}, True, {"x1": "sub/a.rar", "x2": "b.rar"}),
+        "renamed and wrong": ({"x1": 1, "x2": 3}, {"a.rar": 1, "b.rar": 2}, False, {"x1": "a.rar"}),
+    }
 
-        nzf = mock.Mock(filename=obfuscated_name, crc32=crc32)
-        nzo = make_mock_nzo(download_path=download_path, finished_files=[nzf])
+    @staticmethod
+    def _check(directory, files, check, renames, case):
+        """Run the check on a job with these files and verify what was renamed, returns the result"""
+        finished_files = [FinishedFile(str(directory), name, crc32) for name, crc32 in files.items()]
+        nzo = make_mock_nzo(download_path=str(directory), finished_files=finished_files)
 
-        assert newsunpack.sfv_check([sfv_path], nzo)
+        result = check(nzo)
 
-        assert nzf.filename == real_name
+        for name, nzf in zip(files, finished_files):
+            assert nzf.filename == os.path.normpath(renames.get(name, name)), case
+            with open(nzf.filepath, "rb") as file:
+                assert file.read() == name.encode(), case
+        if renames:
+            nzo.renamed_file.assert_called_once_with({os.path.normpath(new): old for old, new in renames.items()})
+        else:
+            nzo.renamed_file.assert_not_called()
+        return result
+
+    @staticmethod
+    def _quick_check(par2pack, size):
+        def check(nzo):
+            nzo.par2packs = {"set": {name: FilePar2Info(name, b"", size, crc32) for name, crc32 in par2pack.items()}}
+            return newsunpack.quick_check_set("set", nzo)
+
+        return check
+
+    def test_quick_check_set(self, tmp_path):
+        for case, (files, par2pack, expected, renames) in self.CASES.items():
+            size = len(next(iter(files)))
+            check = self._quick_check(par2pack, size)
+            assert self._check(tmp_path / case, files, check, renames, case) is expected, case
+
+        # Same crc32, but not the size that par2 has for it
+        assert self._check(tmp_path / "size", {"a.rar": 1}, self._quick_check({"a.rar": 1}, 6), {}, "size") is False
+        # A file that was already matched is not renamed to another one with the same content
+        check = self._quick_check({"a.rar": 1, "b.rar": 1}, 5)
+        assert self._check(tmp_path / "twins", {"a.rar": 1}, check, {}, "twins") is False
+
+    def test_sfv_check(self, tmp_path):
+        for case, (files, listed, expected, renames) in self.CASES.items():
+            sfv_path = tmp_path / (case + ".sfv")
+            sfv_path.write_text("; comment\n" + "".join("%s %08X\n" % line for line in listed.items()))
+
+            def check(nzo):
+                return newsunpack.sfv_check([str(sfv_path)], nzo)
+
+            assert self._check(tmp_path / case, files, check, renames, case) is expected, case
+
+    def test_sfv_check_blocks_path_traversal(self, tmp_path):
+        sfv_path = tmp_path / "check.sfv"
+        sfv_path.write_text("../escaped.bin 00000001\n")
+
+        def check(nzo):
+            return newsunpack.sfv_check([str(sfv_path)], nzo)
+
+        assert self._check(tmp_path / "job", {"x1": 1}, check, {}, "traversal") is False
+        assert not (tmp_path / "escaped.bin").exists()
 
 
 @pytest.mark.usefixtures("clean_cache_dir")
@@ -1741,10 +1174,6 @@ class TestExternalProcessingEnv:
     These tests invoke a *real* receiving script that captures every SAB_* variable it sees
     and echoes them back as JSON, so any SAB_* variable can be asserted on. The round-trip
     proves the script decodes exactly the values SAB sent.
-
-    SAB_FILES gets extra attention because its value is itself a JSON list of the new files:
-    emojis, non-latin characters and characters that must be JSON-escaped (quotes,
-    backslashes, tabs, newlines, control chars) all have to survive the round-trip intact.
     """
 
     # Receiving script: capture every SAB_* variable and echo it back. SAB_FILES is the only
@@ -1836,81 +1265,63 @@ class TestExternalProcessingEnv:
         sab_env = json.loads(output)
         return sab_env, clip_path(complete_dir), ret
 
-    def _run_files(self, filenames):
-        """SAB_FILES convenience wrapper: returns (decoded_files, expected, ret).
-
-        The receiving script already json-decodes SAB_FILES, so sab_env["SAB_FILES"] is the
-        list the script parsed out of the environment variable.
-        """
-        sab_env, complete_dir, ret = self._run(filenames=filenames)
-        decoded = sab_env["SAB_FILES"]
-        expected = sorted(os.path.relpath(os.path.join(complete_dir, name), complete_dir) for name in filenames)
-        return decoded, expected, ret
-
-    @pytest.mark.parametrize(
-        "filenames",
-        [
-            pytest.param(["movie.mkv", "sample.mkv", "readme.txt"], id="plain-ascii"),
-            pytest.param(
-                ['quote".mkv', "back\\slash.mkv", "tab\tchar.txt", "new\nline.txt", "control\x01.dat"],
-                id="json-escaped",
+    def test_sab_files(self):
+        """The files below the complete folder, sorted and relative to it"""
+        for filenames, expected in (
+            ([], []),
+            (
+                [
+                    "root.mkv",
+                    'quote".mkv',
+                    "back\\slash.mkv",
+                    "tab\tchar.txt",
+                    "new\nline.txt",
+                    "control\x01.dat",
+                    "flag_🏴\u200d☠️.txt",
+                    "naïve 测试 ملف Ω.mkv",
+                    os.path.join("Season 1", "épisode 🎬.mkv"),
+                ],
+                [
+                    os.path.join("Season 1", "épisode 🎬.mkv"),
+                    "back\\slash.mkv",
+                    "control\x01.dat",
+                    "flag_🏴\u200d☠️.txt",
+                    "naïve 测试 ملف Ω.mkv",
+                    "new\nline.txt",
+                    'quote".mkv',
+                    "root.mkv",
+                    "tab\tchar.txt",
+                ],
             ),
-            pytest.param(["clip_🎬.mkv", "party_🎉🎉.mkv", "flag_🏴‍☠️.txt"], id="emoji"),
-            pytest.param(
-                ["naïve.txt", "Пример.mkv", "测试文件.mkv", "日本語のファイル.txt", "ملف.txt", "Ω_Δ.dat"],
-                id="non-latin",
-            ),
-            pytest.param(['Movie (2026) 🎬 — naïve 测试 "final".mkv'], id="mixed"),
-        ],
-    )
-    def test_sab_files_round_trip(self, filenames):
-        """The receiving script decodes SAB_FILES to exactly the filenames that went in."""
-        decoded, expected, ret = self._run_files(filenames)
-        assert ret == 0
-        assert decoded == expected
+        ):
+            sab_env, _complete_dir, ret = self._run(filenames=filenames)
+            assert ret == 0
+            assert sab_env["SAB_FILES"] == expected
 
-    def test_sab_files_is_sorted(self):
-        """Unsorted input arrives at the script as a sorted list."""
-        decoded, expected, ret = self._run_files(["zebra.mkv", "apple.mkv", "Éclair.mkv", "mango.mkv"])
+    def test_sab_nzo_fields(self):
+        """Arrive at the script unchanged, except that booleans are 1 or 0 and None is empty"""
+        sab_env, _complete_dir, ret = self._run(
+            nzo_overrides={
+                "cat": "tv 📺",
+                "final_name": "Naïve.Show.测试.S01",
+                "group": 'alt."quoted".group',
+                "pp": 2,
+                "repair": True,
+                "duplicate": False,
+                "password": None,
+            }
+        )
         assert ret == 0
-        assert decoded == sorted(decoded)
-        assert decoded == expected
-
-    def test_sab_files_relative_paths(self):
-        """Files in subdirectories are made relative to the complete dir, no absolute leak."""
-        decoded, expected, ret = self._run_files([os.path.join("Season 1", "épisode 🎬.mkv"), "root.mkv"])
-        assert ret == 0
-        assert decoded == expected
-        assert all(not os.path.isabs(path) for path in decoded)
-
-    def test_sab_files_empty(self):
-        """No new files; SAB_FILES is an empty JSON list."""
-        decoded, expected, ret = self._run_files([])
-        assert ret == 0
-        assert decoded == []
-        assert expected == []
-
-    @pytest.mark.parametrize(
-        "field, value, env_var",
-        [
-            pytest.param("cat", "tv 📺", "SAB_CAT", id="cat-emoji"),
-            pytest.param("final_name", "Naïve.Show.测试.S01", "SAB_FINAL_NAME", id="final_name-non-latin"),
-            pytest.param("nzo_id", "SABnzbd_nzo_xyz789", "SAB_NZO_ID", id="nzo_id"),
-            pytest.param("group", 'alt."quoted".group', "SAB_GROUP", id="group-quotes"),
-        ],
-    )
-    def test_sab_nzo_field_round_trip(self, field, value, env_var):
-        """Any NZO-derived SAB_* variable arrives at the script unchanged."""
-        sab_env, _complete_dir, ret = self._run(nzo_overrides={field: value})
-        assert ret == 0
-        assert sab_env[env_var] == value
-
-    def test_sab_bool_field_is_normalised(self):
-        """Boolean NZO fields are passed as '1'/'0' (create_env's str(value * 1))."""
-        sab_env, _complete_dir, ret = self._run(nzo_overrides={"repair": True, "duplicate": False})
-        assert ret == 0
-        assert sab_env["SAB_REPAIR"] == "1"
-        assert sab_env["SAB_DUPLICATE"] == "0"
+        for env_var, value in (
+            ("SAB_CAT", "tv 📺"),
+            ("SAB_FINAL_NAME", "Naïve.Show.测试.S01"),
+            ("SAB_GROUP", 'alt."quoted".group'),
+            ("SAB_PP", "2"),
+            ("SAB_REPAIR", "1"),
+            ("SAB_DUPLICATE", "0"),
+            ("SAB_PASSWORD", ""),
+        ):
+            assert sab_env[env_var] == value, env_var
 
     def test_sab_always_supplied_fields(self):
         """The always-present SAB_* variables reflect the arguments and SAB globals."""

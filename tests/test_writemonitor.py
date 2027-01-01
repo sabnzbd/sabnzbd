@@ -45,16 +45,33 @@ class TestWriteMonitor:
             return WriteMonitor()
 
     @staticmethod
-    def sample(monitor, clock, written, nanos):
-        clock.return_value += SAMPLE_INTERVAL
-        with mock.patch("sabnzbd.writemonitor.sabctools.write_stats", return_value={"bytes": written, "nanos": nanos}):
+    def sample(monitor, clock, written, elapsed=SAMPLE_INTERVAL):
+        clock.return_value += elapsed
+        with mock.patch("sabnzbd.writemonitor.sabctools.write_stats", return_value={"bytes": written}):
             monitor.sample()
 
-    @pytest.mark.parametrize("rotational", [False, None])
-    def test_slow_writes_keep_streaming(self, clock, rotational):
-        """Writes running at 10 MB/s inside write()"""
-        monitor = self.monitor(rotational)
-        for _ in range(20):
-            self.sample(monitor, clock, 4 * MEBI, 400_000_000)
-        assert monitor.allow_direct_decode
-        assert monitor.throughput == pytest.approx(4 * MEBI / SAMPLE_INTERVAL)
+    def test_only_a_rotational_disk_holds_articles_in_the_cache(self, clock):
+        """Slow writes do not change it"""
+        for rotational, direct_decode in ((True, False), (False, True), (None, True)):
+            monitor = self.monitor(rotational)
+            for _ in range(20):
+                self.sample(monitor, clock, 4 * MEBI)
+            assert monitor.allow_direct_decode is direct_decode, rotational
+
+    def test_throughput(self, clock):
+        monitor = self.monitor(False)
+        self.sample(monitor, clock, 40 * MEBI)
+        assert monitor.throughput == 20 * MEBI
+
+        # Too soon after the last sample, or too little written to tell
+        self.sample(monitor, clock, 400 * MEBI, elapsed=1.0)
+        self.sample(monitor, clock, 1 * MEBI)
+        assert monitor.throughput == 20 * MEBI
+
+        # Only the last 30 seconds count
+        for _ in range(15):
+            self.sample(monitor, clock, 8 * MEBI)
+        assert monitor.throughput == 4 * MEBI
+
+        monitor.forget_rate()
+        assert monitor.throughput == 0
