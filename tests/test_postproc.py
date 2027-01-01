@@ -22,7 +22,6 @@ tests.test_postproc- Tests of various functions in newspack, among which rar_ren
 import functools
 import os
 import random
-import re
 import shutil
 from unittest import mock
 
@@ -37,133 +36,77 @@ from sabnzbd.config import ConfigCat, ConfigSorter
 from sabnzbd.deobfuscate_filenames import deobfuscate
 from sabnzbd.directunpacker import DirectUnpacker
 from sabnzbd.filesystem import clip_path, globber_full, load_data, save_data
-from sabnzbd.misc import sort_to_opts
 from sabnzbd.nzb import NzbObject
 from tests.testhelper import SAB_CACHE_DIR, SAB_DATA_DIR, create_file, make_mock_nzo
 
 
-class TestRarCheck:
-    PAYLOAD = random.Random(5).randbytes(150000)
+def write_rar_set(directory) -> list[str]:
+    builder = rars.RarBuilder(level=0, volume_size=40000)
+    builder.add_bytes(random.Random(5).randbytes(150000), "show.mkv")
+    return [os.fspath(path) for path in builder.write(os.path.join(directory, "show.part01.rar"))]
 
+
+def damage(volume: str):
+    with open(volume, "r+b") as file:
+        file.seek(20000)
+        file.write(b"corrupt")
+
+
+class TestRarCheck:
     @pytest.fixture
     def nzo(self, tmp_path):
         return make_mock_nzo(final_name="show", download_path=str(tmp_path), pp_active=True)
 
-    def write_set(self, directory) -> list[str]:
-        builder = rars.RarBuilder(level=0, volume_size=40000)
-        builder.add_bytes(self.PAYLOAD, "show.mkv")
-        return [os.fspath(path) for path in builder.write(os.path.join(directory, "show.part01.rar"))]
-
     def test_verifies_an_intact_set(self, tmp_path, nzo):
-        assert postproc.try_rar_check(nzo, self.write_set(tmp_path))
+        assert postproc.try_rar_check(nzo, write_rar_set(tmp_path))
 
     def test_fails_a_damaged_set(self, tmp_path, nzo):
-        volumes = self.write_set(tmp_path)
-        with open(volumes[2], "r+b") as file:
-            file.seek(20000)
-            file.write(b"corrupt")
-
+        volumes = write_rar_set(tmp_path)
+        damage(volumes[2])
         assert not postproc.try_rar_check(nzo, volumes)
         assert nzo.fail_msg == "RAR files failed to verify"
+
+    def test_a_passworded_set_is_left_to_unpack(self, nzo):
+        for data_dir in ("basic_rar5_64", "basic_rar5_64_header_blake2"):
+            assert postproc.try_rar_check(nzo, [os.path.join(SAB_DATA_DIR, data_dir, "testfile.rar")]), data_dir
+            assert "Passworded" in nzo.set_unpack_info.call_args.args[1], data_dir
 
     def test_cancelled_verification_fails(self, tmp_path, nzo):
         nzo.rar_cancellation = rars.CancellationToken()
         nzo.rar_cancellation.cancel()
 
-        assert not postproc.try_rar_check(nzo, self.write_set(tmp_path))
+        assert not postproc.try_rar_check(nzo, write_rar_set(tmp_path))
         assert nzo.fail_msg == ""
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
-class TestPostProc:
-    # Helper function for rar_renamer tests
-    def _deobfuscate_dir(self, sourcedir, expected_filename_matches):
-        """Function to deobfuscate one directory with rar_renamer()"""
-        # We create a workingdir inside the sourcedir, because the filenames are really changed
-        workingdir = os.path.join(SAB_CACHE_DIR, "workingdir_test_rar_renamer")
+@pytest.fixture
+def complete_dir(tmp_path, monkeypatch) -> str:
+    """A configuration that was read, so sorters and categories can be added, with its own complete folder"""
+    sabnzbd.config.read_config(os.fspath(tmp_path / "sabnzbd.ini"))
+    path = os.fspath(tmp_path / "complete")
+    monkeypatch.setattr(sabnzbd.cfg.complete_dir, "get_path", lambda: path)
+    return path
 
-        # if workingdir is still there from previous run, remove it:
-        if os.path.isdir(workingdir):
-            try:
-                shutil.rmtree(workingdir)
-            except PermissionError:
-                pytest.fail("Could not remove existing workingdir %s for rar_renamer" % workingdir)
 
-        # create a fresh copy
-        try:
-            shutil.copytree(sourcedir, workingdir)
-        except Exception:
-            pytest.fail("Could not create copy of files for rar_renamer")
+class TestRarRenamer:
+    def test_rar_renamer(self, tmp_path):
+        for data_dir, renamed, file_counts in (
+            # The obfuscated names match *-*-*-*-*
+            ("obfuscated_single_rar_set", 7, {"*part007.rar": 1, "*-*-*-*-*": 0}),
+            ("obfuscated_two_rar_sets", 16, {"*part007.rar": 2, "*part009.rar": 1, "*-*-*-*-*": 0}),
+            ("obfuscated_but_no_rar", 0, {"*.rar": 0, "*-*-*-*-*": 6}),
+            ("obfuscated_single_rar_set_missing_first_rar", 6, {"*.rar": 6, "*-*-*-*-*": 0}),
+            # Which volume belongs to which set is unknown when some are missing
+            ("obfuscated_double_rar_set_missing_rar", 0, {"*.rar": 0, "*-*-*-*-*": 8}),
+            ("fully_encrypted_and_obfuscated_rars", 0, {"*.rar": 0, "*-*-*-*-*": 6}),
+        ):
+            workdir = shutil.copytree(os.path.join(SAB_DATA_DIR, data_dir), os.path.join(tmp_path, data_dir))
+            nzo = make_mock_nzo(final_name="somedownloadname", download_path=workdir)
+            assert postproc.rar_renamer(nzo) == renamed, data_dir
+            assert {pattern: len(globber_full(workdir, pattern)) for pattern in file_counts} == file_counts, data_dir
 
-        # And now let the magic happen:
-        nzo = make_mock_nzo(final_name="somedownloadname", download_path=workingdir)
-        number_renamed_files = postproc.rar_renamer(nzo)
-
-        # run check on the resulting files
-        if expected_filename_matches:
-            for filename_match in expected_filename_matches:
-                if len(globber_full(workingdir, filename_match)) != expected_filename_matches[filename_match]:
-                    pytest.fail("Failed filename_match %s in %s" % (filename_match, workingdir))
-
-        # Remove workingdir again
-        try:
-            shutil.rmtree(workingdir)
-        except Exception:
-            pytest.fail("Could not remove existing workingdir %s for rar_renamer" % workingdir)
-
-        return number_renamed_files
-
-    def test_rar_renamer_obfuscated_single_rar_set(self):
-        """Test rar_renamer with obfuscated single rar set"""
-        sourcedir = os.path.join(SAB_DATA_DIR, "obfuscated_single_rar_set")
-        # Now define the filematches we want to see, in which amount ("*-*-*-*-*" are the input files):
-        expected_filename_matches = {"*part007.rar": 1, "*-*-*-*-*": 0}
-        assert self._deobfuscate_dir(sourcedir, expected_filename_matches) == 7
-
-    def test_rar_renamer_obfuscated_two_rar_sets(self):
-        """Test rar_renamer with obfuscated two rar sets"""
-        sourcedir = os.path.join(SAB_DATA_DIR, "obfuscated_two_rar_sets")
-        expected_filename_matches = {"*part007.rar": 2, "*part009.rar": 1, "*-*-*-*-*": 0}
-        assert self._deobfuscate_dir(sourcedir, expected_filename_matches) == 16
-
-    def test_rar_renamer_obfuscated_but_no_rar(self):
-        """Test rar_renamer with obfuscated files that are not rar sets"""
-        sourcedir = os.path.join(SAB_DATA_DIR, "obfuscated_but_no_rar")
-        expected_filename_matches = {"*.rar": 0, "*-*-*-*-*": 6}
-        assert self._deobfuscate_dir(sourcedir, expected_filename_matches) == 0
-
-    def test_rar_renamer_single_rar_set_missing_first_rar(self):
-        """Test rar_renamer with single rar set missing first rar"""
-        # One obfuscated rar set, but first rar (.part1.rar) is missing
-        sourcedir = os.path.join(SAB_DATA_DIR, "obfuscated_single_rar_set_missing_first_rar")
-        # single rar set (of 6 obfuscated rar files), so we expect renaming
-        # thus result must 6 rar files, and 0 obfuscated files
-        expected_filename_matches = {"*.rar": 6, "*-*-*-*-*": 0}
-        # 6 files should have been renamed
-        assert self._deobfuscate_dir(sourcedir, expected_filename_matches) == 6
-
-    def test_rar_renamer_double_rar_set_missing_rar(self):
-        """Test rar_renamer with two rar sets where some rars are missing"""
-        # Two obfuscated rar sets, but some rars are missing
-        sourcedir = os.path.join(SAB_DATA_DIR, "obfuscated_double_rar_set_missing_rar")
-        # Two sets, missing rar, so we expect no renaming
-        # thus result should be 0 rar files, and still 8 obfuscated files
-        expected_filename_matches = {"*.rar": 0, "*-*-*-*-*": 8}
-        # 0 files should have been renamed
-        assert self._deobfuscate_dir(sourcedir, expected_filename_matches) == 0
-
-    def test_rar_renamer_fully_encrypted_and_obfuscated(self):
-        """Test rar_renamer with fully encrypted and obfuscated rar set"""
-        # fully encrypted rar-set, and obfuscated rar names
-        sourcedir = os.path.join(SAB_DATA_DIR, "fully_encrypted_and_obfuscated_rars")
-        # SABnzbd cannot do anything with this, so we expect no renaming
-        expected_filename_matches = {"*.rar": 0, "*-*-*-*-*": 6}
-        # 0 files should have been renamed
-        assert self._deobfuscate_dir(sourcedir, expected_filename_matches) == 0
-
-    @pytest.mark.parametrize(
-        "rars, expected",
-        [
+    def test_rar_sets_missing_first_volume(self):
+        for names, expected in (
             ([], False),
             (["a.rar", "a.r00", "a.r01"], False),
             (["a.part01.rar", "a.part02.rar"], False),
@@ -173,197 +116,88 @@ class TestPostProc:
             (["a.r00", "a.r01"], True),
             # Every volume has its own name
             (["aaa.rar", "bbb.r00", "ccc.r01"], True),
-            (["aaa.rar", "bbb.r00", "ccc.r01", "ddd.r02"], True),
-        ],
-    )
-    def test_rar_sets_missing_first_volume(self, rars, expected):
-        assert postproc.rar_sets_missing_first_volume([os.path.join("dir", rar) for rar in rars]) is expected
+        ):
+            volumes = [os.path.join("dir", name) for name in names]
+            assert postproc.rar_sets_missing_first_volume(volumes) is expected, names
+
+
+class TestExtractionPath:
+    JOB = "FOSS.Rules.S23E06.2160p-SABnzbd"
 
     @pytest.fixture
-    def category_in_program_dir(self, monkeypatch):
+    def category_in_program_dir(self, monkeypatch, tmp_path, complete_dir):
         """Bypasses the validator, like a link that changed after the category folder was set"""
-        sabnzbd.config.read_config(os.devnull)
-        prog_dir = os.path.join(SAB_CACHE_DIR, "prog")
-        os.makedirs(os.path.join(prog_dir, "interfaces"), exist_ok=True)
+        prog_dir = os.path.join(tmp_path, "prog")
+        os.makedirs(os.path.join(prog_dir, "interfaces"))
         monkeypatch.setattr(sabnzbd, "DIR_PROG", prog_dir)
         category = mock.Mock()
         category.dir.return_value = os.path.join(prog_dir, "interfaces*")
         monkeypatch.setattr(postproc.config, "get_category", lambda cat="*": category)
         return prog_dir
 
-    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
-    def test_prepare_extraction_path_not_in_program_dir(self, category_in_program_dir):
+    def test_not_in_program_dir(self, category_in_program_dir):
         """A category folder that points into the program folder fails the job"""
         with pytest.raises(IOError):
             postproc.prepare_extraction_path(make_mock_nzo(cat="movies"))
         assert os.listdir(os.path.join(category_in_program_dir, "interfaces")) == []
 
-    @pytest.mark.parametrize("has_jobdir", [True, False])
-    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
-    def test_prepare_extraction_path_parent_of_program_dir(self, category_in_program_dir, has_jobdir):
+    def test_parent_of_program_dir(self, category_in_program_dir, tmp_path):
         """Only without a job folder can files be written into the program folder from a folder above it"""
-        postproc.config.get_category().dir.return_value = SAB_CACHE_DIR + ("" if has_jobdir else "*")
-        if has_jobdir:
-            _, workdir_complete, _, _, _ = postproc.prepare_extraction_path(make_mock_nzo(cat="movies"))
-            assert os.path.dirname(clip_path(workdir_complete)) == SAB_CACHE_DIR
-        else:
-            with pytest.raises(IOError):
-                postproc.prepare_extraction_path(make_mock_nzo(cat="movies"))
+        category = postproc.config.get_category()
+        category.dir.return_value = os.fspath(tmp_path)
+        _, workdir_complete, _, _, _ = postproc.prepare_extraction_path(make_mock_nzo(cat="movies"))
+        assert os.path.dirname(clip_path(workdir_complete)) == os.fspath(tmp_path)
 
-    @pytest.mark.parametrize("category", ["testcat", "Default", None])
-    @pytest.mark.parametrize("has_jobdir", [True, False])  # With or without a job dir
-    @pytest.mark.parametrize("has_catdir", [True, False])  # Complete directory is defined at category level
-    @pytest.mark.parametrize("has_active_sorter", [True, False])  # Sorter active for the fake nzo
-    @pytest.mark.parametrize("sort_string", ["%sn (%r)", "%sn (%r)/file.%ext", ""])  # Identical path result
-    @pytest.mark.parametrize("marker_file", [None, ".marker"])
-    @pytest.mark.parametrize("do_folder_rename", [True, False])
-    @pytest.mark.config(
-        lambda params: {
-            "marker_file": params["marker_file"],
-            "folder_rename": params["do_folder_rename"],
-            "download_dir": os.path.join(SAB_CACHE_DIR, "incomplete"),
-            "complete_dir": os.path.join(SAB_CACHE_DIR, "complete"),
-        }
-    )
-    def test_prepare_extraction_path(
-        self, category, has_jobdir, has_catdir, has_active_sorter, sort_string, marker_file, do_folder_rename
-    ):
-        # Every parametrization asserts on the exact directory name that comes out, but that
-        # name depends on what's already on disk. Best effort cleanup.
-        shutil.rmtree(SAB_CACHE_DIR, ignore_errors=True)
-        os.makedirs(SAB_CACHE_DIR, exist_ok=True)
-
-        # Ensure global CFG_ vars are initialised
-        sabnzbd.config.read_config(os.devnull)
-
-        # Define a sorter and a category (as @pytest.mark.config cannot handle those)
-        ConfigSorter(
-            "sorter__test_prepare_extraction_path",
-            {
-                "order": 0,
-                "min_size": 42,
-                "multipart_label": "",
-                "sort_string": sort_string,
-                "sort_cats": [category if category else "no_such_category"],
-                "sort_type": [
-                    sort_to_opts("all"),
-                ],
-                "is_active": int(has_active_sorter),
-            },
-        )
-        assert sabnzbd.config.CONFIG.database["sorters"]["sorter__test_prepare_extraction_path"]
-
-        if category:
-            ConfigCat(
-                category,
-                {
-                    "order": 0,
-                    "pp": None,
-                    "script": None,
-                    "dir": (
-                        os.path.join(SAB_CACHE_DIR, ("category_dir_for_" + category + ("*" if not has_jobdir else "")))
-                        if has_catdir
-                        else None
-                    ),
-                    "newzbin": "",
-                    "priority": 0,
-                },
-            )
-            assert sabnzbd.config.CONFIG.database["categories"][category]
-
-        # Mock a minimal nzo, required as function input
-        fake_nzo = make_mock_nzo(final_name="FOSS.Rules.S23E06.2160p-SABnzbd", cat=category)
-
-        def _func():
-            (
-                tmp_workdir_complete,
-                workdir_complete,
-                file_sorter,
-                not_create_job_dir,
-                marker_file_result,
-            ) = postproc.prepare_extraction_path(fake_nzo)
-
-            tmp_workdir_complete = clip_path(tmp_workdir_complete)
-            workdir_complete = clip_path(workdir_complete)
-
-            # Verify marker file
-            if marker_file and not not_create_job_dir:
-                assert marker_file_result
-            else:
-                assert not marker_file_result
-
-            # Verify sorter
-            assert file_sorter
-            if has_active_sorter and category and sort_string:
-                assert file_sorter.sorter_active
-            else:
-                assert not file_sorter.sorter_active
-
-            # Verify not_create_job_dir
-            if category and has_catdir and not has_jobdir and not file_sorter.sorter_active:
-                assert not_create_job_dir
-            else:
-                # Double negatives ftw
-                assert not not_create_job_dir
-
-            # Verify workdir_complete
-            if not category or not has_catdir:
-                # Using standard Complete directory as base
-                assert workdir_complete.startswith(os.path.join(SAB_CACHE_DIR, "complete"))
-            elif category and has_catdir:
-                # Based on the category directory
-                assert workdir_complete.startswith(os.path.join(SAB_CACHE_DIR, "category_dir_for_" + category))
-            # Check the job directory part (or the lack thereof) as well
-            if has_active_sorter and category and sort_string:
-                # Sorter path, with an extra job name work directory inside
-                assert re.fullmatch(
-                    re.escape(SAB_CACHE_DIR)
-                    + r".*"
-                    + re.escape(os.sep)
-                    + r"Foss Rules \(2160p\)"
-                    + re.escape(os.sep)
-                    + fake_nzo.final_name
-                    + r"(\.\d+)?",
-                    workdir_complete,
-                )
-            elif has_jobdir or not (category and has_catdir):
-                # Standard job name directory
-                assert re.fullmatch(
-                    re.escape(SAB_CACHE_DIR) + r".*" + re.escape(os.sep) + r"FOSS.Rules.S23E06.2160p-SABnzbd(\.\d+)?",
-                    workdir_complete,
-                )
-            else:
-                # No job directory at all
-                assert re.fullmatch(
-                    re.escape(SAB_CACHE_DIR) + r".*" + re.escape(os.sep) + r"category_dir_for_([a-zA-Z]+)",
-                    workdir_complete,
-                )
-
-            # Verify tmp_workdir_complete
-            if do_folder_rename:
-                if not not_create_job_dir:
-                    assert tmp_workdir_complete != workdir_complete
-                assert tmp_workdir_complete.replace("_UNPACK_", "") == workdir_complete
-            else:
-                assert tmp_workdir_complete == workdir_complete
-
-        _func()
+        category.dir.return_value = os.path.join(tmp_path, "*")
+        with pytest.raises(IOError):
+            postproc.prepare_extraction_path(make_mock_nzo(cat="movies"))
 
     @staticmethod
-    def _sorted_nzo(sort_string, final_name="Show.S01E02.720p", nzo_info=None):
-        sabnzbd.config.read_config(os.devnull)
+    def _add_sorter(sort_string: str, category: str = "tv"):
         ConfigSorter(
-            "sorter__test_containment",
-            {"order": 0, "sort_string": sort_string, "sort_cats": ["tv"], "sort_type": [], "is_active": 1},
+            "test_sorter",
+            {"order": 0, "sort_string": sort_string, "sort_cats": [category], "sort_type": [], "is_active": 1},
         )
-        ConfigCat("tv", {"order": 0})
-        nzo = make_mock_nzo(final_name=final_name, cat="tv")
-        nzo.nzo_info = nzo_info or {}
-        return nzo
 
-    @pytest.mark.parametrize(
-        "sort_string, final_name, nzo_info",
-        [
+    @pytest.mark.parametrize("folder_rename", [True, False])
+    @pytest.mark.parametrize("marker", ["", ".marker"])
+    def test_prepare_extraction_path(self, complete_dir, folder_rename, marker):
+        sabnzbd.cfg.folder_rename.set(folder_rename)
+        sabnzbd.cfg.marker_file.set(marker)
+        # A category without a folder gets that of the default category
+        ConfigCat("*", {"order": 0, "dir": "default"})
+
+        for category_dir, sort_cat, sort_string, parent, has_job_dir in (
+            ("", "movies", "%sn (%r)", "default", True),
+            ("plain", "movies", "%sn (%r)", "plain", True),
+            ("shared*", "movies", "%sn (%r)", "shared", False),
+            ("no_sort_string", "tv", "", "no_sort_string", True),
+            # Sorting always needs a job folder, whether or not it also renames the files
+            ("sorted", "tv", "%sn (%r)", "sorted/Foss Rules (2160p)", True),
+            ("sorted_shared*", "tv", "%sn (%r)", "sorted_shared/Foss Rules (2160p)", True),
+            ("sorted_files", "tv", "%sn (%r)/file.%ext", "sorted_files/Foss Rules (2160p)", True),
+        ):
+            ConfigCat("tv", {"order": 1, "dir": category_dir})
+            self._add_sorter(sort_string, sort_cat)
+            parent = os.path.join(complete_dir, *parent.split("/"))
+            # The second job has the same name
+            for name in (self.JOB, self.JOB + ".1"):
+                case = (category_dir, sort_cat, sort_string, name)
+                tmp_workdir, workdir, sorter, no_job_dir, marker_file = postproc.prepare_extraction_path(
+                    make_mock_nzo(final_name=self.JOB, cat="tv")
+                )
+                tmp_name = "_UNPACK_" + name if folder_rename else name
+                assert clip_path(workdir) == (os.path.join(parent, name) if has_job_dir else parent), case
+                assert clip_path(tmp_workdir) == (os.path.join(parent, tmp_name) if has_job_dir else parent), case
+                assert no_job_dir is not has_job_dir, case
+                assert sorter.sorter_active is (parent.endswith("(2160p)")), case
+                # Other programs leave the folder alone while it has the marker
+                assert os.listdir(tmp_workdir) == ([marker] if marker and has_job_dir else []), case
+                assert bool(marker_file) is bool(marker and has_job_dir), case
+
+    def test_sorted_folder_is_contained(self, complete_dir):
+        """Values taken from the job can never move the sorted folder out of the Complete folder"""
+        for sort_string, final_name, nzo_info in (
             ("%t/Season %s", "Show.S01E02.720p", {"propername": "../../../../outside/evil"}),
             ("%t/Season %s", "Show.S01E02.720p", {"propername": ".../.../.../outside/evil"}),
             ("%t/Season %s", "Show.S01E02.720p", {"propername": "..../..../..../..../outside/evil"}),
@@ -373,43 +207,38 @@ class TestPostProc:
             ("%t/%en", "Show.S01E02.720p", {"episodename": ".../.../.../outside/evil"}),
             ("%y/%t", "Show.S01E02.720p", {"year": ".../.../.../outside"}),
             ("%y/%t", "Show.S01E02.720p", {"year": "/outside"}),
-            ("%dn", "_..._", None),
-            ("%dn/%dn", "_..._", None),
-            ("%dn/%dn", "_.._", None),
-            ("{.}{.}/{.}{.}/%t", "Show.S01E02.720p", None),
-        ],
-    )
-    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
-    def test_get_complete_directory_sorter_contained(self, sort_string, final_name, nzo_info):
-        """Values taken from the job can never move the sorted folder out of the Complete folder"""
-        complete_dir, _, _ = postproc.get_complete_directory(self._sorted_nzo(sort_string, final_name, nzo_info))
-        base = os.path.join(SAB_CACHE_DIR, "complete")
-        assert os.path.commonpath((base, clip_path(complete_dir))) == base
+            ("%dn", "_..._", {}),
+            ("%dn/%dn", "_..._", {}),
+            ("%dn/%dn", "_.._", {}),
+            ("{.}{.}/{.}{.}/%t", "Show.S01E02.720p", {}),
+        ):
+            self._add_sorter(sort_string)
+            path, sorter, _ = postproc.get_complete_directory(
+                make_mock_nzo(final_name=final_name, cat="tv", nzo_info=nzo_info)
+            )
+            assert sorter.sorter_active, (sort_string, nzo_info)
+            assert os.path.commonpath((complete_dir, clip_path(path))) == complete_dir, (sort_string, nzo_info)
 
-    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
-    def test_prepare_extraction_path_sorted_outside_complete(self):
+    def test_sorted_outside_complete(self, complete_dir, tmp_path):
         """A sorted folder that still ends up outside fails the job"""
-        outside = os.path.join(SAB_CACHE_DIR, "other")
+        outside = os.path.join(tmp_path, "other")
+        self._add_sorter("%t")
         with mock.patch.object(postproc.Sorter, "get_final_path", return_value=outside):
             with pytest.raises(IOError):
-                postproc.prepare_extraction_path(self._sorted_nzo("%t"))
+                postproc.prepare_extraction_path(make_mock_nzo(final_name=self.JOB, cat="tv"))
         assert not os.path.exists(outside)
 
-    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
-    def test_prepare_extraction_path_once_per_job(self):
+    def test_absolute_sort_string(self, complete_dir, tmp_path):
+        """An absolute sort string is a choice of the user"""
+        self._add_sorter(os.path.join(tmp_path, "sorted", "%sn"))
+        _, workdir_complete, _, _, _ = postproc.prepare_extraction_path(make_mock_nzo(final_name=self.JOB, cat="tv"))
+        assert clip_path(workdir_complete) == os.path.join(tmp_path, "sorted", "Foss Rules", self.JOB)
+
+    def test_once_per_job(self, complete_dir):
         nzo = make_mock_nzo(final_name="once_per_job")
         assert postproc.prepare_extraction_path(nzo) is postproc.prepare_extraction_path(nzo)
 
-    @pytest.mark.config({"complete_dir": os.path.join(SAB_CACHE_DIR, "complete")})
-    def test_prepare_extraction_path_absolute_sort_string(self):
-        """An absolute sort string is a choice of the user"""
-        nzo = self._sorted_nzo(os.path.join(SAB_CACHE_DIR, "sorted", "%t"))
-        _, workdir_complete, file_sorter, _, _ = postproc.prepare_extraction_path(nzo)
-        assert clip_path(workdir_complete).startswith(os.path.join(SAB_CACHE_DIR, "sorted", "Show"))
-        assert file_sorter.sorter_active
 
-
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestQueueChoice:
     @staticmethod
     def _process(nzo) -> postproc.PostProcessor:
@@ -444,20 +273,23 @@ class TestCancelPP:
             post_processor = postproc.PostProcessor()
         post_processor.history_queue = [first, active]
         post_processor.external_process = mock.Mock()
+        active.rar_cancellation = rars.CancellationToken()
+        active.par2_sessions = {"set": mock.Mock()}
 
         assert post_processor.cancel_pp(["active"])
 
         assert not active.pp_active
         active.abort_direct_unpacker.assert_called_once()
         post_processor.external_process.kill.assert_called_once()
+        active.par2_sessions["set"].repairer.cancel.assert_called_once()
+        assert active.rar_cancellation.is_cancelled()
         first.abort_direct_unpacker.assert_not_called()
         assert not post_processor.cancel_pp(["unknown"])
 
 
 class TestGetLastLine:
-    @pytest.mark.parametrize(
-        "txt, expected",
-        [
+    def test_get_last_line(self):
+        for txt, expected in (
             ("", ""),
             ("plain text", "plain text"),
             ("first\nsecond\nlast", "last"),
@@ -469,24 +301,17 @@ class TestGetLastLine:
             ("text <script>evil", "text  evil"),
             ("<img src=x onerror=alert(1)\nafter", "after"),
             ("<div\n<span", ""),
-        ],
-    )
-    def test_get_last_line(self, txt, expected):
-        result = postproc.get_last_line(txt)
-        assert result == expected
-        assert "<" not in result
-
-    def test_get_last_line_truncates(self):
-        result = postproc.get_last_line("x" * 200)
-        assert len(result) == 150
-        assert result.endswith("...")
+            ("x" * 149, "x" * 149),
+            ("x" * 150, "x" * 147 + "..."),
+        ):
+            assert postproc.get_last_line(txt) == expected, txt
 
 
 class TestCleanupList:
     @pytest.mark.config({"cleanup_list": ["exe", "nzb"]})
-    def test_cleanup_list_only_tracked_files(self):
+    def test_cleanup_list_only_tracked_files(self, tmp_path):
         """Only files of the job may be removed, not other files in the same folder"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
+        base_dir = str(tmp_path)
         job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe", "job.nzb")]
         # Files matching the cleanup list, but not part of the job
         unrelated_file = create_file(os.path.join(base_dir, "MyApplication", "fake.exe"))
@@ -502,9 +327,9 @@ class TestCleanupList:
         assert os.path.exists(unrelated_file)
 
     @pytest.mark.config({"cleanup_list": ["exe", "nzb"]})
-    def test_cleanup_list_skip_nzb(self):
+    def test_cleanup_list_skip_nzb(self, tmp_path):
         """The nzb extension should be ignored when skip_nzb is set"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
+        base_dir = str(tmp_path)
         job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.exe", "job.nzb")]
 
         remaining_files = postproc.cleanup_list(job_files, base_dir, skip_nzb=True)
@@ -514,9 +339,9 @@ class TestCleanupList:
         assert os.path.exists(job_files[1])
 
     @pytest.mark.config({"cleanup_list": ["nfo"]})
-    def test_cleanup_list_removes_empty_parent_dirs(self):
+    def test_cleanup_list_removes_empty_parent_dirs(self, tmp_path):
         """Directories left empty by the removed files are pruned, but never the base directory"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
+        base_dir = str(tmp_path)
         job_file = create_file(os.path.join(base_dir, "sub", "deeper", "job.nfo"))
         # Unrelated empty directory should be left alone
         unrelated_dir = os.path.join(base_dir, "empty_dir")
@@ -528,9 +353,9 @@ class TestCleanupList:
         assert os.path.exists(base_dir)
 
     @pytest.mark.config({"cleanup_list": ["images/*"]})
-    def test_cleanup_list_path_patterns(self):
+    def test_cleanup_list_path_patterns(self, tmp_path):
         """Path patterns are matched relative to the base directory"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
+        base_dir = str(tmp_path)
         job_files = [create_file(os.path.join(base_dir, f)) for f in (os.path.join("images", "pic.jpg"), "pic.jpg")]
 
         remaining_files = postproc.cleanup_list(job_files, base_dir, skip_nzb=False)
@@ -540,335 +365,152 @@ class TestCleanupList:
         assert os.path.exists(job_files[1])
 
     @pytest.mark.config({"cleanup_list": []})
-    def test_cleanup_list_disabled(self):
+    def test_cleanup_list_disabled(self, tmp_path):
         """Without a cleanup list, nothing is removed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_cleanup")
+        base_dir = str(tmp_path)
         job_files = [create_file(os.path.join(base_dir, "job.exe"))]
 
         assert postproc.cleanup_list(job_files, base_dir, skip_nzb=False) == job_files
         assert os.path.exists(job_files[0])
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestRemoveSamples:
-    def test_remove_samples_removes_emptied_folder(self):
-        """The sample folder is removed once its sample files are gone"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_samples")
-        keep = create_file(os.path.join(base_dir, "movie.mkv"))
-        create_file(os.path.join(base_dir, "Sample", "movie-sample.mkv"))
-        other_empty = os.path.join(base_dir, "unrelated")
-        os.makedirs(other_empty)
-
-        postproc.remove_samples(base_dir)
-
-        assert os.path.exists(keep)
-        assert not os.path.exists(os.path.join(base_dir, "Sample"))
-        assert os.path.isdir(other_empty)
-
-    def test_remove_samples_keeps_folder_with_other_files(self):
-        """A folder that still has other files is kept"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_samples")
-        create_file(os.path.join(base_dir, "movie.mkv"))
-        create_file(os.path.join(base_dir, "Sample", "movie-sample.mkv"))
-        other = create_file(os.path.join(base_dir, "Sample", "readme.txt"))
-
-        postproc.remove_samples(base_dir)
-
-        assert os.path.exists(other)
+    def test_remove_samples(self, tmp_path):
+        """Only a folder left empty by its samples is removed, and samples stay when there is nothing else"""
+        for case, files, kept in (
+            ("with_movie", ("movie.mkv", "Sample/movie-sample.mkv"), ["movie.mkv", "unrelated"]),
+            (
+                "other_files",
+                ("movie.mkv", "Sample/movie-sample.mkv", "Sample/a.txt"),
+                ["Sample", "movie.mkv", "unrelated"],
+            ),
+            (
+                "only_samples",
+                ("movie-sample.mkv", "other-sample.mkv"),
+                ["movie-sample.mkv", "other-sample.mkv", "unrelated"],
+            ),
+        ):
+            base_dir = os.path.join(tmp_path, case)
+            os.makedirs(os.path.join(base_dir, "unrelated"))
+            for file in files:
+                create_file(os.path.join(base_dir, file))
+            postproc.remove_samples(base_dir)
+            assert sorted(os.listdir(base_dir)) == kept, case
+            assert not os.path.exists(os.path.join(base_dir, "Sample", "movie-sample.mkv")), case
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
+class TestCollapseFolder:
+    def test_rename_and_collapse_folder(self, tmp_path):
+        """A single folder is taken out of the job folder, but a player needs that of a DVD"""
+        for folder, renamed in (("Show", "file"), ("VIDEO_TS", "VIDEO_TS/file")):
+            old, new = os.path.join(tmp_path, "_UNPACK_" + folder), os.path.join(tmp_path, "job_" + folder)
+            file = create_file(os.path.join(old, folder, "file"))
+            expected = os.path.join(new, *renamed.split("/"))
+            assert postproc.rename_and_collapse_folder(old, new, [file]) == [expected]
+            assert os.path.exists(expected)
+            assert not os.path.exists(old)
+
+
 class TestRemoveUnwantedFiles:
-    @staticmethod
-    def _fake_nzo(unwanted_ext=0):
-        return make_mock_nzo(final_name="TestDownload", unwanted_ext=unwanted_ext)
-
     @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_only_tracked_files(self):
+    def test_only_tracked_files(self, tmp_path):
         """Only files of the job may be removed, not other files in the same folder"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
-        # File matching the unwanted extensions, but not part of the job
-        unrelated_file = create_file(os.path.join(base_dir, "MyApplication", "fake.exe"))
+        job_files = [
+            create_file(os.path.join(tmp_path, f)) for f in ("job.mkv", os.path.join("sub", "deeper", "job.exe"))
+        ]
+        unrelated_file = create_file(os.path.join(tmp_path, "MyApplication", "fake.exe"))
         # Tracked files that no longer exist shouldn't cause problems
-        gone_file = os.path.join(base_dir, "gone.exe")
-        fake_nzo = self._fake_nzo()
+        gone_file = os.path.join(tmp_path, "gone.exe")
 
-        remaining_files, job_failed = postproc.remove_unwanted_files(fake_nzo, [*job_files, gone_file], base_dir)
+        remaining_files = postproc.remove_unwanted_files(make_mock_nzo(), [*job_files, gone_file], str(tmp_path))
 
-        assert remaining_files == [job_files[0], gone_file]
-        assert job_failed
-        assert os.path.exists(job_files[0])
-        assert not os.path.exists(job_files[1])
+        assert remaining_files == ([job_files[0], gone_file], True)
+        assert sorted(os.listdir(tmp_path)) == ["MyApplication", "job.mkv"]
         assert os.path.exists(unrelated_file)
-        fake_nzo.set_unpack_info.assert_called_once()
 
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 1})
-    def test_remove_unwanted_files_removes_empty_parent_dirs(self):
-        """Directories left empty by the removed files are pruned, but never the base directory"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_file = create_file(os.path.join(base_dir, "sub", "deeper", "job.exe"))
+    def test_action(self, tmp_path):
+        unwanted = "Aborted, unwanted extension detected"
+        for case, (extensions, mode, action, override, earlier, left, failed, fail_msg) in enumerate(
+            (
+                (["exe"], 0, 0, 0, "", ["job", "job.exe", "job.mkv"], False, ""),
+                ([], 0, 2, 0, "", ["job", "job.exe", "job.mkv"], False, ""),
+                (["iso"], 0, 2, 0, "", ["job", "job.exe", "job.mkv"], False, ""),
+                # The user resumed a job that was paused for its unwanted extension
+                (["exe"], 0, 2, 2, "", ["job", "job.exe", "job.mkv"], False, ""),
+                # Pausing is no longer possible
+                (["exe"], 0, 1, 0, "", ["job", "job.mkv"], False, ""),
+                (["exe"], 0, 2, 0, "", ["job", "job.mkv"], True, unwanted),
+                (["exe"], 0, 2, 0, "Earlier failure", ["job", "job.mkv"], True, "Earlier failure"),
+                # Everything that is not listed is unwanted, except files without an extension
+                (["mkv", "srt"], 1, 2, 0, "", ["job", "job.mkv"], True, unwanted),
+            )
+        ):
+            sabnzbd.cfg.unwanted_extensions.set(extensions)
+            sabnzbd.cfg.unwanted_extensions_mode.set(mode)
+            sabnzbd.cfg.action_on_unwanted_extensions.set(action)
+            base_dir = os.path.join(tmp_path, str(case))
+            files = [create_file(os.path.join(base_dir, f)) for f in ("job", "job.exe", "job.mkv")]
+            nzo = make_mock_nzo(unwanted_ext=override, fail_msg=earlier)
 
-        assert postproc.remove_unwanted_files(self._fake_nzo(), [job_file], base_dir) == ([], False)
-        assert not os.path.exists(os.path.join(base_dir, "sub"))
-        assert os.path.exists(base_dir)
-
-    @pytest.mark.config(
-        {"unwanted_extensions": ["mkv", "srt"], "unwanted_extensions_mode": 1, "action_on_unwanted_extensions": 2}
-    )
-    def test_remove_unwanted_files_whitelist_mode(self):
-        """In whitelist mode anything not listed is removed, except files without extension"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe", "no_extension")]
-
-        remaining_files, job_failed = postproc.remove_unwanted_files(self._fake_nzo(), job_files, base_dir)
-
-        assert remaining_files == [job_files[0], job_files[2]]
-        assert job_failed
-        assert os.path.exists(job_files[0])
-        assert not os.path.exists(job_files[1])
-        assert os.path.exists(job_files[2])
-
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 0})
-    def test_remove_unwanted_files_no_action_configured(self):
-        """Without an action configured, nothing is removed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
-        fake_nzo = self._fake_nzo()
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
-        assert os.path.exists(job_files[0])
-        fake_nzo.set_unpack_info.assert_not_called()
-
-    @pytest.mark.config({"unwanted_extensions": [], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_no_extensions_configured(self):
-        """Without unwanted extensions configured, nothing is removed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
-        fake_nzo = self._fake_nzo()
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
-        assert os.path.exists(job_files[0])
-        assert not fake_nzo.fail_msg
+            remaining = [os.path.join(base_dir, f) for f in left]
+            assert postproc.remove_unwanted_files(nzo, files, base_dir) == (remaining, failed), case
+            assert sorted(os.listdir(base_dir)) == left, case
+            assert nzo.fail_msg == fail_msg, case
+            # Shown to the user only when something was removed
+            assert nzo.set_unpack_info.called is (len(left) == 2), case
 
     @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_user_override(self):
-        """Skip the check after the user resumed a job paused for an unwanted extension"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
-        fake_nzo = self._fake_nzo(unwanted_ext=2)
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
-        assert os.path.exists(job_files[0])
-        assert not fake_nzo.fail_msg
-
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 1})
-    def test_remove_unwanted_files_pause_action(self):
-        """The job can't be paused anymore, so the files are removed but the job is not failed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
-        fake_nzo = self._fake_nzo()
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == ([job_files[0]], False)
-        assert not os.path.exists(job_files[1])
-        assert not fake_nzo.fail_msg
-        fake_nzo.set_unpack_info.assert_called_once()
-
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_fail_action(self):
-        """With the fail action, the files are removed and the job is marked as failed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.exe")]
-        fake_nzo = self._fake_nzo()
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == ([job_files[0]], True)
-        assert not os.path.exists(job_files[1])
-        assert fake_nzo.fail_msg == "Aborted, unwanted extension detected"
-        fake_nzo.set_unpack_info.assert_called_once()
-
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_keeps_earlier_fail_msg(self):
-        """The reason of an earlier failure of the job is not overwritten"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, "job.exe"))]
-        fake_nzo = self._fake_nzo()
-        fake_nzo.fail_msg = "Earlier failure"
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == ([], True)
-        assert not os.path.exists(job_files[0])
-        assert fake_nzo.fail_msg == "Earlier failure"
-
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_nothing_unwanted(self):
-        """A clean job is left alone and not failed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
-        job_files = [create_file(os.path.join(base_dir, f)) for f in ("job.mkv", "job.srt")]
-        fake_nzo = self._fake_nzo()
-
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
-        assert not fake_nzo.fail_msg
-        fake_nzo.set_unpack_info.assert_not_called()
-
-    @pytest.mark.config({"unwanted_extensions": ["exe"], "action_on_unwanted_extensions": 2})
-    def test_remove_unwanted_files_after_deobfuscate(self):
+    def test_after_deobfuscate(self, tmp_path):
         """An extensionless executable only gets its extension from deobfuscation,
         so it must be caught by the check that runs after the files were renamed"""
-        base_dir = os.path.join(SAB_CACHE_DIR, "complete_unwanted")
         # Start of a DOS/PE header, enough for the content to be recognized as an executable
         exe_content = bytes.fromhex("4d5a90000300000004000000ffff0000") + bytes(240) + b"PE" + bytes(2)
         job_files = [
-            create_file(os.path.join(base_dir, f), exe_content) for f in ("Obfuscated_Job", "Obfuscated_Job.mkv")
+            create_file(os.path.join(tmp_path, f), exe_content) for f in ("Obfuscated_Job", "Obfuscated_Job.mkv")
         ]
-        fake_nzo = self._fake_nzo()
+        nzo = make_mock_nzo(final_name="TestDownload", unwanted_ext=0)
+        assert postproc.remove_unwanted_files(nzo, job_files, str(tmp_path)) == (job_files, False)
 
-        # Nothing to remove yet, the executable is hiding without an extension
-        assert postproc.remove_unwanted_files(fake_nzo, job_files, base_dir) == (job_files, False)
+        newfiles = deobfuscate(nzo, job_files, nzo.final_name)
+        assert sorted(newfiles) == sorted([job_files[0] + ".exe", job_files[1]])
 
-        # Deobfuscation detects the executable and adds the extension
-        newfiles = deobfuscate(fake_nzo, job_files, fake_nzo.final_name)
-        exe_file = job_files[0] + ".exe"
-        assert not os.path.exists(job_files[0])
-        assert os.path.exists(exe_file)
-        assert sorted(newfiles) == sorted([exe_file, job_files[1]])
-
-        assert postproc.remove_unwanted_files(fake_nzo, newfiles, base_dir) == ([job_files[1]], True)
-        assert not os.path.exists(exe_file)
-        assert os.path.exists(job_files[1])
-        assert fake_nzo.fail_msg == "Aborted, unwanted extension detected"
+        assert postproc.remove_unwanted_files(nzo, newfiles, str(tmp_path)) == ([job_files[1]], True)
+        assert os.listdir(tmp_path) == ["Obfuscated_Job.mkv"]
 
 
 class TestNzbOnlyDownload:
-    @mock.patch("sabnzbd.postproc.process_single_nzb")
-    @mock.patch("sabnzbd.postproc.listdir_full")
-    def test_process_nzb_only_download_single_nzb(self, mock_listdir, mock_process_single_nzb):
-        """Test process_nzb_only_download with a single NZB file"""
-        # Setup mock NZO
-        fake_nzo = make_mock_nzo(
-            final_name="TestDownload",
-            pp=3,
-            script="test_script.py",
-            cat="movies",
-            url="http://example.com/test.nzb",
-            priority=0,
+    def test_process_nzb_only_download(self, tmp_path):
+        nzo = make_mock_nzo(
+            final_name="Job", pp=2, script="script.py", cat="tv", url="http://example.com/test.nzb", priority=1
         )
+        for case, files, names in (
+            ("single", ["test.nzb"], ["Job"]),
+            ("multiple", ["first.nzb", "second.nzb"], ["Job - first.nzb", "Job - second.nzb"]),
+            ("mixed", ["a.nzb", "readme.txt"], None),
+            ("empty", [], None),
+        ):
+            workdir = os.path.join(tmp_path, case)
+            os.mkdir(workdir)
+            paths = [create_file(os.path.join(workdir, file)) for file in files]
+            with mock.patch("sabnzbd.postproc.process_single_nzb") as process_single_nzb:
+                result = postproc.process_nzb_only_download(workdir, nzo)
 
-        # Mock single NZB file
-        workdir = os.path.join(SAB_CACHE_DIR, "test_workdir")
-        nzb_file = os.path.join(workdir, "test.nzb")
-        mock_listdir.return_value = [nzb_file]
-
-        # Call the function
-        result = postproc.process_nzb_only_download(workdir, fake_nzo)
-
-        # Verify result
-        assert result == [nzb_file]
-
-        # Verify process_single_nzb was called with correct arguments
-        mock_process_single_nzb.assert_called_once_with(
-            "test.nzb",
-            nzb_file,
-            pp=3,
-            script="test_script.py",
-            cat="movies",
-            url="http://example.com/test.nzb",
-            priority=0,
-            nzbname="TestDownload",
-            dup_check=False,
-        )
-
-    @mock.patch("sabnzbd.postproc.process_single_nzb")
-    @mock.patch("sabnzbd.postproc.listdir_full")
-    def test_process_nzb_only_download_multiple_nzbs(self, mock_listdir, mock_process_single_nzb):
-        """Test process_nzb_only_download with multiple NZB files"""
-        # Setup mock NZO
-        fake_nzo = make_mock_nzo(
-            final_name="TestDownload",
-            pp=2,
-            script=None,
-            cat="tv",
-            url="http://example.com/test.nzb",
-            priority=1,
-        )
-
-        # Mock multiple NZB files
-        workdir = os.path.join(SAB_CACHE_DIR, "test_workdir")
-        first_nzb = os.path.join(workdir, "first.nzb")
-        second_nzb = os.path.join(workdir, "second.nzb")
-        mock_listdir.return_value = [first_nzb, second_nzb]
-
-        # Call the function
-        result = postproc.process_nzb_only_download(workdir, fake_nzo)
-
-        # Verify result
-        assert result == [first_nzb, second_nzb]
-
-        # Verify process_single_nzb was called twice with correct arguments
-        assert mock_process_single_nzb.call_count == 2
-        mock_process_single_nzb.assert_any_call(
-            "first.nzb",
-            first_nzb,
-            pp=2,
-            script=None,
-            cat="tv",
-            url="http://example.com/test.nzb",
-            priority=1,
-            nzbname="TestDownload - first.nzb",
-            dup_check=False,
-        )
-        mock_process_single_nzb.assert_any_call(
-            "second.nzb",
-            second_nzb,
-            pp=2,
-            script=None,
-            cat="tv",
-            url="http://example.com/test.nzb",
-            priority=1,
-            nzbname="TestDownload - second.nzb",
-            dup_check=False,
-        )
-
-    @mock.patch("sabnzbd.postproc.process_single_nzb")
-    @mock.patch("sabnzbd.postproc.listdir_full")
-    def test_process_nzb_only_download_mixed_files(self, mock_listdir, mock_process_single_nzb):
-        """Test process_nzb_only_download with mixed file types returns None"""
-        # Setup mock NZO
-        fake_nzo = make_mock_nzo(final_name="TestDownload")
-
-        # Mock mixed files (NZB and non-NZB)
-        workdir = os.path.join(SAB_CACHE_DIR, "test_workdir")
-        mock_listdir.return_value = [
-            os.path.join(workdir, "test.nzb"),
-            os.path.join(workdir, "readme.txt"),
-        ]
-
-        # Call the function
-        result = postproc.process_nzb_only_download(workdir, fake_nzo)
-
-        # Verify result is None (not NZB-only)
-        assert result is None
-
-        # Verify process_single_nzb was NOT called
-        mock_process_single_nzb.assert_not_called()
-
-    @mock.patch("sabnzbd.postproc.process_single_nzb")
-    @mock.patch("sabnzbd.postproc.listdir_full")
-    def test_process_nzb_only_download_empty_directory(self, mock_listdir, mock_process_single_nzb):
-        """Test process_nzb_only_download with empty directory returns None"""
-        # Setup mock NZO
-        fake_nzo = make_mock_nzo(final_name="TestDownload")
-
-        # Mock empty directory
-        workdir = os.path.join(SAB_CACHE_DIR, "test_workdir")
-        mock_listdir.return_value = []
-
-        # Call the function
-        result = postproc.process_nzb_only_download(workdir, fake_nzo)
-
-        # Verify result is None (no files)
-        assert result is None
-
-        # Verify process_single_nzb was NOT called
-        mock_process_single_nzb.assert_not_called()
+            assert (sorted(result) if result else result) == (paths if names else None), case
+            settings = {
+                "pp": 2,
+                "script": "script.py",
+                "cat": "tv",
+                "url": "http://example.com/test.nzb",
+                "priority": 1,
+            }
+            process_single_nzb.assert_has_calls(
+                [
+                    mock.call(file, path, nzbname=name, dup_check=False, **settings)
+                    for file, path, name in zip(files, paths, names or [])
+                ],
+                any_order=True,
+            )
+            assert process_single_nzb.call_count == len(names or []), case
 
 
 class TestParring:
@@ -892,8 +534,17 @@ class TestParring:
             assert postproc.parring(nzo) == (False, False)
         assert load_data(ONDISK_FILE, str(tmp_path)) == (ONDISK_VERSION, {"file.bin": [True, False]})
 
+    def test_without_par2_the_rars_are_verified(self, tmp_path):
+        volumes = write_rar_set(tmp_path)
+        nzo = make_mock_nzo(admin_path=str(tmp_path), download_path=str(tmp_path), pp_active=True)
+        nzo.sub_directories.return_value = []
+        nzo.on_disk.return_value = {}
+        damage(volumes[2])
+        assert postproc.parring(nzo) == (True, False)
+        assert load_data(VERIFIED_FILE, str(tmp_path)) == {"": False}
+
     @staticmethod
-    def _parring_aborted_in(tmp_path, aborted_set: str, results: dict[str, tuple[bool, bool]]):
+    def _parring(tmp_path, results: dict[str, tuple[bool, bool]], aborted_set: str = ""):
         """Run parring() with the given par2_repair() results, aborting the job during one of the sets"""
         nzo = make_mock_nzo(
             admin_path=str(tmp_path),
@@ -917,18 +568,25 @@ class TestParring:
             mock.patch.object(sabnzbd, "Downloader", create=True),
         ):
             result = postproc.parring(nzo)
-        return result, [call.args[1] for call in mock_repair.call_args_list], mock_queue
+        return nzo, result, [call.args[1] for call in mock_repair.call_args_list], mock_queue
+
+    def test_a_set_that_needs_more_blocks_sends_the_job_back(self, tmp_path):
+        nzo, result, _, mock_queue = self._parring(tmp_path, {"first": (False, True), "second": (True, False)})
+        assert result == (True, True)
+        mock_queue.add.assert_called_once_with(nzo)
+        assert nzo.status == Status.FETCHING
+        assert load_data(VERIFIED_FILE, str(tmp_path)) == {"first": True, "second": False}
 
     def test_abort_after_another_set_needs_more_blocks(self, tmp_path):
-        result, _, mock_queue = self._parring_aborted_in(
-            tmp_path, "second", {"first": (True, False), "second": (False, False)}
+        _, result, _, mock_queue = self._parring(
+            tmp_path, {"first": (True, False), "second": (False, False)}, aborted_set="second"
         )
         mock_queue.add.assert_not_called()
         assert result == (True, False)
 
     def test_abort_leaves_the_remaining_sets_for_a_retry(self, tmp_path):
-        result, repaired, _ = self._parring_aborted_in(
-            tmp_path, "second", {"first": (False, True), "second": (False, True), "third": (False, True)}
+        _, result, repaired, _ = self._parring(
+            tmp_path, {"first": (False, True), "second": (False, True), "third": (False, True)}, aborted_set="second"
         )
         assert result == (True, False)
         assert repaired == ["first", "second"]
@@ -956,7 +614,12 @@ class TestProcessJobMissingArticles:
 
     @staticmethod
     def _process_job(
-        nzo: mock.Mock, rars: list[str] = (), unpack_error: int = 0, re_add: bool = False, aborted_in: str = ""
+        nzo: mock.Mock,
+        rars: list[str] = (),
+        unpack_error: int = 0,
+        re_add: bool = False,
+        aborted_in: str = "",
+        left_over: str = "",
     ) -> dict[str, mock.Mock]:
         file_sorter = mock.Mock()
         file_sorter.sorter_active = False
@@ -972,6 +635,7 @@ class TestProcessJobMissingArticles:
                 fix_unix_encoding=mock.DEFAULT,
                 prepare_extraction_path=mock.DEFAULT,
                 listdir_full=mock.DEFAULT,
+                move_to_path=mock.DEFAULT,
                 set_permissions=mock.DEFAULT,
                 cleanup_list=mock.DEFAULT,
                 process_nzb_only_download=mock.DEFAULT,
@@ -1001,7 +665,8 @@ class TestProcessJobMissingArticles:
                 False,
                 None,
             )
-            mocks["listdir_full"].return_value = []
+            mocks["listdir_full"].return_value = [left_over] if left_over else []
+            mocks["move_to_path"].return_value = (False, None)
             mocks["cleanup_list"].return_value = []
             mocks["process_nzb_only_download"].return_value = None
             mocks["make_script_path"].return_value = None
@@ -1063,6 +728,12 @@ class TestProcessJobMissingArticles:
         self._process_job(nzo, rars=["test_job.rar"])
         assert nzo.status == Status.FAILED
         assert nzo.fail_msg
+
+    def test_a_job_that_cannot_be_moved_keeps_its_files(self):
+        nzo = self._make_nzo(bytes_missing=0, extrapars={})
+        self._process_job(nzo, left_over=os.path.join(SAB_CACHE_DIR, "show.mkv"))
+        assert nzo.status == Status.FAILED
+        nzo.purge_data.assert_called_once_with(delete_all_data=False)
 
     def test_missing_articles_with_par2_is_completed(self):
         # Repair either succeeded or par_error already failed the job
