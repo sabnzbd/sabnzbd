@@ -362,9 +362,8 @@ def get_seq_number(name: str) -> int:
     """Return sequence number if name as an int"""
     ext = get_ext(name)
     if ext == ".ts":
-        _, num = match_ts(name)
-    else:
-        num = ext[1:]
+        return match_ts(name)[1]
+    num = ext[1:]
     if num.isdigit():
         return int(num)
     else:
@@ -383,7 +382,7 @@ def file_join(nzo: NzbObject, workdir_complete: str, joinables: list[str]) -> tu
     joinable_set = None
     for joinable in joinables:
         head, tail = os.path.splitext(joinable)
-        if tail == ".ts":
+        if tail.lower() == ".ts":
             head, _ = match_ts(joinable)
         if head not in joinable_sets:
             joinable_sets[head] = []
@@ -394,7 +393,7 @@ def file_join(nzo: NzbObject, workdir_complete: str, joinables: list[str]) -> tu
         # Handle each set
         for joinable_set in joinable_sets:
             current = joinable_sets[joinable_set]
-            joinable_sets[joinable_set].sort()
+            current.sort(key=get_seq_number)
 
             # If par2 already did the work, just remove the files
             if os.path.lexists(joinable_set):
@@ -409,6 +408,16 @@ def file_join(nzo: NzbObject, workdir_complete: str, joinables: list[str]) -> tu
             if size < 2:
                 continue
 
+            # Keep the files if one of them is missing
+            setname = setname_from_path(joinable_set)
+            n = get_seq_number(current[0])
+            if n > 1 or [get_seq_number(joinable) for joinable in current] != list(range(n, n + size)):
+                msg = T("Incomplete sequence of joinable files")
+                nzo.fail_msg = T("File join of %s failed") % setname
+                nzo.set_unpack_info("Filejoin", T('[%s] Error "%s" while joining files') % (setname, msg))
+                logging.error(T('Error "%s" while running file_join on %s'), msg, nzo.final_name)
+                return True, []
+
             # Prepare joined file
             filename = joinable_set
             if workdir_complete:
@@ -421,13 +430,16 @@ def file_join(nzo: NzbObject, workdir_complete: str, joinables: list[str]) -> tu
             if os.path.islink(filename):
                 raise OSError("Refusing to join into %s, it is a link" % filename)
 
+            # Never add to an existing file, a name like .1.ts would look like one of the parts
+            name, ext = os.path.splitext(filename)
+            num = 1
+            while os.path.lexists(filename) and not cfg.overwrite_files():
+                filename = "%s_%d%s" % (name, num, ext)
+                num += 1
+
             # Join the segments
-            with open(filename, "ab") as joined_file:
-                n = get_seq_number(current[0])
-                seq_error = n > 1
+            with open(filename, "wb") as joined_file:
                 for joinable in current:
-                    if get_seq_number(joinable) != n:
-                        seq_error = True
                     perc = (100.0 / size) * n
                     logging.debug("Processing %s", joinable)
                     nzo.set_action_line(T("Joining"), "%.0f%%" % perc)
@@ -438,21 +450,13 @@ def file_join(nzo: NzbObject, workdir_complete: str, joinables: list[str]) -> tu
                     n += 1
 
             # Remove any remaining .1 files
-            clean_up_joinables(current)
+            if nzo.delete:
+                clean_up_joinables(current)
 
             # Finish up
             newfiles.append(filename)
-
-            setname = setname_from_path(joinable_set)
-            if seq_error:
-                msg = T("Incomplete sequence of joinable files")
-                nzo.fail_msg = T("File join of %s failed") % setname
-                nzo.set_unpack_info("Filejoin", T('[%s] Error "%s" while joining files') % (setname, msg))
-                logging.error(T('Error "%s" while running file_join on %s'), msg, nzo.final_name)
-                return True, []
-            else:
-                msg = T("[%s] Joined %s files") % (joinable_set, size)
-                nzo.set_unpack_info("Filejoin", msg, setname)
+            msg = T("[%s] Joined %s files") % (joinable_set, size)
+            nzo.set_unpack_info("Filejoin", msg, setname)
     except Exception:
         msg = sys.exc_info()[1]
         nzo.fail_msg = T("File join of %s failed") % msg
