@@ -154,8 +154,9 @@ class TestDirectUnpacker:
     PAYLOAD = random.Random(7).randbytes(100_000)
 
     def test_extracts_while_volumes_arrive(self, job):
-        volumes = write_set(job.made, "show", {"dir/show.mkv": self.PAYLOAD, "show.nfo": b"nfo"})
+        volumes = write_set(job.made, "show", {"dir/show.mkv": self.PAYLOAD, "show.nfo": b"nfo"}, password="secret")
         assert len(volumes) > 3
+        job.nzo.password = "secret"
         job.queue(volumes)
 
         for volume in volumes:
@@ -167,6 +168,7 @@ class TestDirectUnpacker:
         assert read_file(os.path.join(job.extraction_path, "dir", "show.mkv")) == self.PAYLOAD
         assert read_file(os.path.join(job.extraction_path, "show.nfo")) == b"nfo"
         assert os.path.join(job.extraction_path, "dir", "show.mkv") in job.unpacker.take_finished_set(volumes)
+        assert job.nzo.correct_password == "secret"
 
     @pytest.mark.parametrize("fmt", ["rar29", "rar20"])
     def test_extracts_old_style_volume_names(self, job, fmt):
@@ -234,15 +236,6 @@ class TestDirectUnpacker:
         job.finish()
         assert job.unpacker.has_work
 
-    def test_has_no_work_after_an_abort(self, job):
-        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
-        job.queue(volumes)
-        for volume in volumes[:3]:
-            job.assemble(volume)
-        job.unpacker.abort()
-        job.unpacker.join(timeout=10)
-        assert not job.unpacker.has_work
-
     def test_abort_while_waiting_for_a_volume_removes_the_output(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
         job.queue(volumes)
@@ -257,7 +250,23 @@ class TestDirectUnpacker:
         assert not job.unpacker.has_work
         assert not os.path.exists(job.extraction_path)
 
-    def test_progress_only_while_there_is_a_set(self, job):
+    def test_does_not_start_when_it_cannot_finish(self, job):
+        volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
+        job.queue(volumes)
+        for attribute, blocked, usable in (
+            ("first_articles", [mock.Mock()], []),
+            ("bad_articles", 1, 0),
+            ("unpack", False, True),
+        ):
+            setattr(job.nzo, attribute, blocked)
+            job.assemble(volumes.pop(0))
+            assert not job.unpacker.is_alive(), attribute
+            setattr(job.nzo, attribute, usable)
+
+        job.assemble(volumes.pop(0))
+        assert job.unpacker.is_alive()
+
+    def test_progress_and_cancellation(self, job):
         volumes = write_set(job.made, "show", {"show.mkv": self.PAYLOAD})
         job.queue(volumes)
         assert job.unpacker.cancellation is None

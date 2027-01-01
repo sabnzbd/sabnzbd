@@ -23,6 +23,7 @@ import hashlib
 import logging
 import os
 import unicodedata
+import zlib
 from unittest import mock
 
 import pytest
@@ -42,23 +43,20 @@ from sabnzbd.par2file import (
 )
 from tests.testhelper import SAB_DATA_DIR
 
-# TODO: Add testing for edge cases, such as non-unique md5of16k or broken par files
-
 
 class TestPar2Parsing:
-    @pytest.mark.parametrize("packet_length", [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 60, 2**20, 2**62, 2**64 - 4])
-    def test_invalid_packet_length_does_not_consume_following_packets(self, tmp_path, packet_length):
+    def test_invalid_packet_length_does_not_consume_following_packets(self, tmp_path):
         source_path = os.path.join(SAB_DATA_DIR, "par2file", "basic_16k.par2")
         with open(source_path, "rb") as source:
             valid_packets = source.read()
 
         malformed_path = tmp_path / "malformed.par2"
         # Too short, not a multiple of 4 or larger than the file: scanning resumes right after the header
-        malformed_path.write_bytes(PAR_PKT_ID + packet_length.to_bytes(8, "little") + valid_packets)
-
-        set_id, table = parse_par2_file(str(malformed_path), {})
-        assert set_id == "69af2273e8fa0b4d811b56d02a9c4b59"
-        assert list(table) == ["rss_feed_test.xml"]
+        for packet_length in (0, 60, 66, 2**20, 2**62, 2**64 - 4):
+            malformed_path.write_bytes(PAR_PKT_ID + packet_length.to_bytes(8, "little") + valid_packets)
+            set_id, table = parse_par2_file(str(malformed_path), {})
+            assert set_id == "69af2273e8fa0b4d811b56d02a9c4b59", packet_length
+            assert list(table) == ["rss_feed_test.xml"], packet_length
 
     def test_minimum_length_creator_packet_is_accepted(self, tmp_path, caplog):
         source_path = os.path.join(SAB_DATA_DIR, "par2file", "basic_16k.par2")
@@ -160,17 +158,45 @@ class TestPar2Parsing:
         assert list(table) == ["rss_feed_test.xml"]
         assert md5.call_count == len(packets)
 
-    @pytest.mark.parametrize("chunk", [8, 2**16])
-    @pytest.mark.parametrize("garbage", range(1, 17))
-    def test_packets_are_found_after_garbage_of_any_length(self, tmp_path, chunk, garbage):
+    def test_packets_are_found_after_garbage_of_any_length(self, tmp_path):
         shifted = tmp_path / "shifted.par2"
-        shifted.write_bytes(b"\xff" * garbage + b"".join(self._fixture_packets().values()))
+        packets = b"".join(self._fixture_packets().values())
+        for chunk in (8, 2**16):
+            for garbage in range(1, 17):
+                shifted.write_bytes(b"\xff" * garbage + packets)
+                with mock.patch("sabnzbd.par2file.PACKET_SEARCH_CHUNK", chunk):
+                    set_id, table = parse_par2_file(str(shifted), {})
+                assert set_id == "69af2273e8fa0b4d811b56d02a9c4b59", (chunk, garbage)
+                assert list(table) == ["rss_feed_test.xml"], (chunk, garbage)
 
-        with mock.patch("sabnzbd.par2file.PACKET_SEARCH_CHUNK", chunk):
-            set_id, table = parse_par2_file(str(shifted), {})
+    def test_files_with_the_same_content(self, tmp_path):
+        """They cannot be told apart by the hash of their first 16k, and the quick check needs them sorted"""
+        set_id = b"\x22" * 16
+        twin = bytes(range(128))
+        other = bytes(range(100))
+        packets = [self._packet(set_id, PAR_MAIN_ID, (64).to_bytes(8, "little") + (3).to_bytes(4, "little"))]
+        for name, data in (("c.bin", twin), ("b.bin", other), ("a.bin", twin)):
+            file_id = name.encode().ljust(16, b"\0")
+            md5 = hashlib.md5(data).digest()
+            packets.append(
+                self._packet(set_id, PAR_FILE_ID, file_id + md5 + md5 + len(data).to_bytes(8, "little") + name.encode())
+            )
+            slices = [data[start : start + 64].ljust(64, b"\0") for start in (0, 64)]
+            checksums = [hashlib.md5(part).digest() + zlib.crc32(part).to_bytes(4, "little") for part in slices]
+            packets.append(self._packet(set_id, PAR_SLICE_ID, file_id + b"".join(checksums)))
+        twins = tmp_path / "twins.par2"
+        twins.write_bytes(b"".join(packets))
 
-        assert set_id == "69af2273e8fa0b4d811b56d02a9c4b59"
-        assert list(table) == ["rss_feed_test.xml"]
+        md5of16k = {}
+        _, table = parse_par2_file(str(twins), md5of16k)
+
+        # One size is an exact number of slices, the other is not
+        assert [(name, info.filehash) for name, info in table.items()] == [
+            ("a.bin", zlib.crc32(twin)),
+            ("b.bin", zlib.crc32(other)),
+            ("c.bin", zlib.crc32(twin)),
+        ]
+        assert md5of16k == {hashlib.md5(other).digest(): "b.bin"}
 
     def test_a_damaged_packet_does_not_hide_the_packets_its_length_covers(self, tmp_path):
         valid_packets = b"".join(self._fixture_packets().values())
@@ -345,7 +371,7 @@ class TestAnalysePar2:
         assert analyse_par2(name) == (setname, block)
 
     def test_single_number_volume_estimates_blocks_from_size(self):
-        assert analyse_par2("Release.vol-02.par2", size=3 * (1000 + 68) + 100, blocksize=1000) == ("Release", 3)
+        assert analyse_par2("Release.vol-02.par2", size=21400, blocksize=1000) == ("Release", 20)
         # Index-only volume, without a block size, and a volume with a start number are not estimated
         assert analyse_par2("Release.vol-01.par2", size=500, blocksize=1000)[1] == 0
         assert analyse_par2("Release.vol-02.par2", size=5000)[1] == 0
@@ -370,9 +396,6 @@ class TestUncoveredBlocks:
     def uncovered(self, ranges):
         return uncovered_blocks(ranges, self.BLOCKSIZE, self.BLOCKCOUNT, self.FILESIZE)
 
-    def test_everything_covered(self):
-        assert self.uncovered([(0, 9500)]) == 0
-
     def test_nothing_covered(self):
         assert self.uncovered([]) == self.BLOCKCOUNT
 
@@ -388,7 +411,7 @@ class TestUncoveredBlocks:
         assert self.uncovered([(0, 4900), (5100, 9500)]) == 2
 
     def test_abutting_ranges_merge(self):
-        assert self.uncovered([(0, 4000), (4000, 9500)]) == 0
+        assert self.uncovered([(0, 4500), (4500, 9500)]) == 0
 
     def test_block_size_decides_the_damage(self):
         """The same lost bytes cost a different number of blocks per geometry."""

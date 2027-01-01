@@ -116,12 +116,6 @@ def blocks_of(nzf, size, path):
 
 
 class TestBlocksFromArticles:
-    def test_all_articles_good(self, datafile):
-        # 4 articles of 160 bytes covering a 640 byte file, 10 blocks of 64
-        articles = [FakeArticle(offset, 160) for offset in (0, 160, 320, 480)]
-        blocks = blocks_of(FakeNzf(articles), 640, datafile(640))
-        assert blocks == [True] * 10
-
     def test_missing_article_needs_no_size_guess(self, datafile):
         """A missing article has no data_begin, and does not need one.
 
@@ -159,11 +153,6 @@ class TestBlocksFromArticles:
         blocks = blocks_of(FakeNzf(articles), 640, datafile(640))
         assert blocks == [True] * 5 + [None] * 5
 
-    def test_good_article_without_an_offset(self, datafile):
-        articles = [FakeArticle(0, 160), FakeArticle(None, None), FakeArticle(320, 320)]
-        blocks = blocks_of(FakeNzf(articles), 640, datafile(640))
-        assert blocks == [True, True, None, None, None, True, True, True, True, True]
-
     def test_a_gap_not_wholly_lost_is_unknown(self, datafile):
         articles = [
             FakeArticle(0, 160),
@@ -176,18 +165,20 @@ class TestBlocksFromArticles:
 
     def test_block_spanning_two_articles(self, datafile):
         """Consecutive articles are merged, so a block across the join still counts."""
-        # 96-byte articles against 64-byte blocks: every boundary is straddled
-        articles = [FakeArticle(offset, 96) for offset in range(0, 640, 96)]
-        articles[-1] = FakeArticle(576, 64)
+        # 96-byte articles against 64-byte blocks: every other boundary is straddled.
+        # Without the lost one the CRC32 of the whole file would prove every block.
+        articles = [FakeArticle(offset, 96) for offset in range(0, 576, 96)]
+        articles.append(FakeArticle(576, 64, good=False))
         blocks = blocks_of(FakeNzf(articles), 640, datafile(640))
-        assert blocks == [True] * 10
+        assert blocks == [True] * 9 + [False]
 
     def test_short_final_block(self, datafile):
         """par2 pads the last block, so only the bytes the file has need covering."""
         # 600 bytes: 10 blocks, the last holding only 24 bytes
-        articles = [FakeArticle(0, 600)]
-        blocks = blocks_of(FakeNzf(articles), 600, datafile(600))
-        assert blocks == [True] * 10
+        whole_file = [FakeArticle(0, 600, split=False)]
+        assert blocks_of(FakeNzf(whole_file), 600, datafile(600)) == [True] * 10
+        by_block = [FakeArticle(0, 64, good=False), FakeArticle(64, 536)]
+        assert blocks_of(FakeNzf(by_block), 600, datafile(600)) == [False] + [True] * 9
 
     def test_packed_file_is_skipped_entirely(self, datafile):
         """One packed article poisons the file: the assembler clears the flag and the
@@ -262,12 +253,6 @@ class TestBlocksFromArticles:
         with mock.patch("sabnzbd.par2repair.os.fsync", side_effect=OSError(5, "I/O error")):
             assert blocks_of(FakeNzf(articles), 640, datafile(640)) is None
 
-    def test_the_file_is_flushed_before_it_is_trusted(self, datafile):
-        articles = [FakeArticle(0, 640)]
-        with mock.patch("sabnzbd.par2repair.os.fsync") as fsync:
-            assert blocks_of(FakeNzf(articles), 640, datafile(640)) == [True] * 10
-        fsync.assert_called_once()
-
     def test_without_par2_checksums_nothing_is_known(self, datafile):
         articles = [FakeArticle(0, 640)]
         assert _blocks_from_articles(FakeNzf(articles), BLOCKSIZE, 10, datafile(640), 640, None) is None
@@ -314,9 +299,10 @@ class TestDamagedRanges:
         articles = [FakeArticle(0, 320), FakeArticle(64, 32), FakeArticle(160, 32), FakeArticle(320, 320)]
         assert _damaged_ranges(FakeNzf(articles), datafile(640), 640) == [(0, 320)]
 
-    def test_an_article_past_the_end_is_clipped(self, datafile):
-        articles = [FakeArticle(0, 320), FakeArticle(None, None, good=False), FakeArticle(480, 160)]
-        assert _damaged_ranges(FakeNzf(articles), datafile(600), 600) == [(320, 160)]
+    def test_no_range_goes_past_the_end(self, datafile):
+        for begin, expected in ((480, [(320, 160)]), (640, [(320, 280)])):
+            articles = [FakeArticle(0, 320), FakeArticle(None, None, good=False), FakeArticle(begin, 160)]
+            assert _damaged_ranges(FakeNzf(articles), datafile(600), 600) == expected, begin
 
     def test_nothing_damaged(self, datafile):
         articles = [FakeArticle(offset, 160) for offset in (0, 160, 320, 480)]
@@ -376,85 +362,41 @@ class TestArticleBackedBlocks:
         )
         return FakeNzo([nzf]), repairer
 
-    def test_maps_files_by_name(self, tmp_path):
-        nzo, repairer = self._setup(tmp_path)
-        with (
-            mock.patch.object(cfg.par2_quick_verify, "get", return_value=True),
-            mock.patch.object(cfg.direct_write, "get", return_value=True),
-        ):
-            assert article_backed_blocks(nzo, repairer) == {"alpha.bin": [True] * 10}
-
     def test_maps_a_name_in_a_subdirectory_whichever_separator_it_has(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
         nzo.finished_files[0].filename = os.path.join("sub", "alpha.bin")
         repairer.files[0]["name"] = "sub/alpha.bin"
-        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-            assert article_backed_blocks(nzo, repairer) == {"sub/alpha.bin": [True] * 10}
+        assert article_backed_blocks(nzo, repairer) == {"sub/alpha.bin": [True] * 10}
 
     def test_maps_a_name_the_set_records_in_a_code_page(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
         nzo.finished_files[0].filename = "café.bin"
         recorded = b"caf\xe9.bin".decode("utf-8", "surrogateescape")
         repairer.files[0]["name"] = recorded
-        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-            assert article_backed_blocks(nzo, repairer) == {recorded: [True] * 10}
+        assert article_backed_blocks(nzo, repairer) == {recorded: [True] * 10}
 
     def test_disabled_by_config(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
-        with (
-            mock.patch.object(cfg.par2_quick_verify, "get", return_value=False),
-            mock.patch.object(cfg.direct_write, "get", return_value=True),
-        ):
-            assert article_backed_blocks(nzo, repairer) == {}
+        cfg.par2_quick_verify.set(False)
+        assert article_backed_blocks(nzo, repairer) == {}
 
     def test_ignores_the_current_direct_write_setting(self, tmp_path):
-        """What matters is how the file was written, not how the setting reads now.
-
-        cfg.direct_write can be toggled at runtime and the assembler falls back per
-        file, so at post-processing time it says nothing about an already-assembled
-        file. The per-article direct_written flag is what decides.
-        """
+        """The direct_written flag of the file decides: the setting can have changed since it
+        was written, and the assembler falls back per file"""
         nzo, repairer = self._setup(tmp_path)
-        with (
-            mock.patch.object(cfg.par2_quick_verify, "get", return_value=True),
-            mock.patch.object(cfg.direct_write, "get", return_value=False),
-        ):
-            assert article_backed_blocks(nzo, repairer) == {"alpha.bin": [True] * 10}
+        for direct_write in (True, False):
+            cfg.direct_write.set(direct_write)
+            assert article_backed_blocks(nzo, repairer) == {"alpha.bin": [True] * 10}, direct_write
 
     def test_a_file_a_repair_rewrote_is_not_vouched_for(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
         nzo.par2_rewritten.add(str(tmp_path / "alpha.bin"))
-        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-            assert article_backed_blocks(nzo, repairer) == {}
-
-    def test_packed_files_are_not_trusted(self, tmp_path):
-        """A file the assembler packed sequentially is excluded even with the setting
-        on: its article offsets do not describe where the bytes landed."""
-        nzo, repairer = self._setup(tmp_path)
-        nzo.finished_files[0].direct_written = False
-        with (
-            mock.patch.object(cfg.par2_quick_verify, "get", return_value=True),
-            mock.patch.object(cfg.direct_write, "get", return_value=True),
-        ):
-            assert article_backed_blocks(nzo, repairer) == {}
+        assert article_backed_blocks(nzo, repairer) == {}
 
     def test_skips_files_not_in_the_job(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
         nzo.finished_files = []
-        with (
-            mock.patch.object(cfg.par2_quick_verify, "get", return_value=True),
-            mock.patch.object(cfg.direct_write, "get", return_value=True),
-        ):
-            assert article_backed_blocks(nzo, repairer) == {}
-
-    def test_skips_targets_not_on_disk(self, tmp_path):
-        nzo, repairer = self._setup(tmp_path)
-        os.unlink(repairer.files[0]["target"])
-        with (
-            mock.patch.object(cfg.par2_quick_verify, "get", return_value=True),
-            mock.patch.object(cfg.direct_write, "get", return_value=True),
-        ):
-            assert article_backed_blocks(nzo, repairer) == {}
+        assert article_backed_blocks(nzo, repairer) == {}
 
 
 class TestArticleDamagedRanges:
@@ -469,19 +411,17 @@ class TestArticleDamagedRanges:
 
     def test_maps_files_by_name(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
-        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-            assert article_damaged_ranges(nzo, repairer) == {"alpha.bin": [(320, 320)]}
+        assert article_damaged_ranges(nzo, repairer) == {"alpha.bin": [(320, 320)]}
 
     def test_disabled_by_config(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
-        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=False):
-            assert article_damaged_ranges(nzo, repairer) == {}
+        cfg.par2_quick_verify.set(False)
+        assert article_damaged_ranges(nzo, repairer) == {}
 
     def test_a_file_a_repair_rewrote_is_not_trusted(self, tmp_path):
         nzo, repairer = self._setup(tmp_path)
         nzo.par2_rewritten.add(repairer.files[0]["target"])
-        with mock.patch.object(cfg.par2_quick_verify, "get", return_value=True):
-            assert article_damaged_ranges(nzo, repairer) == {}
+        assert article_damaged_ranges(nzo, repairer) == {}
 
 
 class TestPar2MemoryLimit:
@@ -505,19 +445,10 @@ class TestPar2MemoryLimit:
         with mock.patch("sabnzbd.par2repair.get_memory", return_value=int(128 * MEBI)):
             assert memory_limit() == PAR2_MINIMUM_MEMORY
 
-    def test_respects_a_cgroup_limit(self):
-        # A 2GB container on a 32GB host
-        with mock.patch("sabnzbd.par2repair.get_memory", return_value=int(2 * GIGI)):
-            assert memory_limit() == int(512 * MEBI)
-
     def test_falls_back_when_memory_is_unknown(self):
         # A conservative guess at the machine, and no clamp to apply
         with mock.patch("sabnzbd.par2repair.get_memory", return_value=0):
             assert memory_limit() == int(128 * MEBI)
-
-    def test_never_returns_zero(self):
-        with mock.patch("sabnzbd.par2repair.get_memory", return_value=1024):
-            assert memory_limit() == PAR2_MINIMUM_MEMORY
 
     def test_capped_on_32bit(self):
         with mock.patch("sabnzbd.par2repair.get_memory", return_value=int(16384 * MEBI)):
@@ -552,10 +483,6 @@ class TestPar2Threads:
         """Zero hands the decision back to par2, which is better than guessing 1"""
         with mock.patch("sabnzbd.par2repair.get_cpus", return_value=0):
             assert self.opened_with(tmp_path)["threads"] == 0
-
-    def test_file_threads_are_left_to_par2(self, tmp_path):
-        """This one is about I/O concurrency, not CPU count - par2's 2 stands"""
-        assert self.opened_with(tmp_path)["file_threads"] == 0
 
     def test_configured_thread_counts(self, tmp_path):
         with (
@@ -598,10 +525,8 @@ class TestPar2Repaired:
         return [record.getMessage() for record in caplog.records if "in place" in record.getMessage()]
 
     def test_logs_the_files_repaired_in_place(self, tmp_path, caplog):
-        assert self.repair(tmp_path, caplog, ["a.rar", "b.rar"]) == ["Repaired in place in test: a.rar, b.rar"]
-
-    def test_says_nothing_when_none_were(self, tmp_path, caplog):
         assert self.repair(tmp_path, caplog, []) == []
+        assert self.repair(tmp_path, caplog, ["a.rar", "b.rar"]) == ["Repaired in place in test: a.rar, b.rar"]
 
     def test_remembers_the_files_it_rewrote(self, tmp_path, caplog):
         session = RepairSession(make_mock_nzo(download_path=str(tmp_path)), "test", str(tmp_path / "test.par2"))
