@@ -189,6 +189,43 @@ class TestNewsUnpackFunctions:
             assert nzo.fail_msg == "File join of v failed"
             assert sorted(os.listdir(folder)) == names
 
+    def test_unpacker_reports_every_failure(self, tmp_path):
+        """Also if the next type of archive is unpacked without problems"""
+        newsunpack.find_programs(".")
+        with tarfile.open(tmp_path / "good.tar", "w") as tar:
+            tar.add("tests/data/random.bin", "random.bin")
+        parts = [create_file(str(tmp_path / name), b"x") for name in ("good.1.ts", "good.2.ts")]
+        cases = [
+            (["tests/data/basic_rar5/testfile.rar"], "testfile.bin"),
+            (["tests/data/test_7zip/testfile.7z"], "My_Test_Download.bin"),
+            (parts, "good.ts"),
+        ]
+        # Older versions of Python cannot unpack tar files safely
+        if sys.version_info >= (3, 12):
+            cases.append(([tmp_path / "good.tar"], "random.bin"))
+        for archives, unpacked in cases:
+            job = UnpackJob(tmp_path / unpacked, archives, delete=False, sub_directories=lambda: set())
+            for name in ("v.001", "v.003"):
+                create_file(os.path.join(job.download_path, name), b"x")
+            error, _ = newsunpack.unpacker(job.nzo, job.complete_path, False)
+            assert error, unpacked
+            assert unpacked in os.listdir(job.complete_path)
+
+    def test_unpacker_keeps_the_error_code_of_a_rar(self, tmp_path):
+        """It is used for the automatic retry, also if something before and after the rar failed"""
+        newsunpack.find_programs(".")
+        archive = "tests/data/test_passworded{{secret}}/passworded-file.rar"
+        job = UnpackJob(tmp_path, [archive], delete=False, password="wrong", sub_directories=lambda: set())
+        for name in ("v.001", "v.003", "broken.7z"):
+            create_file(os.path.join(job.download_path, name), b"x")
+        assert newsunpack.unpacker(job.nzo, job.complete_path, False) == (2, [])
+
+        # A Retry also looks at what was left in the complete folder
+        job.nzo.reuse = True
+        for name in ("v.001", "v.003"):
+            create_file(os.path.join(job.complete_path, name), b"x")
+        assert newsunpack.unpacker(job.nzo, job.complete_path, False) == (2, [])
+
     def test_build_filelists_finds_obfuscated_7zip(self, tmp_path):
         """A 7zip file without extension is only found by its signature"""
         assert not is_sevenfile(str(tmp_path / "missing"))
@@ -908,6 +945,13 @@ class TestRarUnpack:
         job = UnpackJob(tmp_path, ["tests/data/basic_rar5/testfile.rar"], delete=False)
         assert job.unpack(newsunpack.rar_unpack) == (0, self.UNPACKED)
         assert os.listdir(job.download_path) == ["testfile.rar"]
+
+    def test_rar_unpack_reports_every_failed_set(self, tmp_path):
+        good, locked = "tests/data/basic_rar5/testfile.rar", "tests/data/test_passworded{{secret}}/passworded-file.rar"
+        for case, archives in (("first", [locked, good]), ("last", [good, locked])):
+            job = UnpackJob(tmp_path / case, archives)
+            assert job.unpack(newsunpack.rar_unpack) == (2, self.UNPACKED), case
+            assert os.listdir(job.download_path) == ["passworded-file.rar"], case
 
     def test_rar_unpack_wrong_password(self, tmp_path):
         archive = "tests/data/test_passworded{{secret}}/passworded-file.rar"

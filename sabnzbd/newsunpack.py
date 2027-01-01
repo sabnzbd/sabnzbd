@@ -239,6 +239,7 @@ def unpacker(
 
     force_rerun = False
     newfiles = []
+    # The highest one, as the error codes of rars are used for the automatic retry
     error = None
     new_joins = new_ts = None
 
@@ -246,7 +247,8 @@ def unpacker(
         new_joins = [jn for jn in xjoinables if jn not in joinables]
         if new_joins:
             logging.info("Filejoin starting on %s", nzo.download_path)
-            error, newf = file_join(nzo, workdir_complete, new_joins)
+            failed, newf = file_join(nzo, workdir_complete, new_joins)
+            error = max(error or 0, failed)
             if newf:
                 newfiles.extend(newf)
             logging.info("Filejoin finished on %s", nzo.download_path)
@@ -254,7 +256,8 @@ def unpacker(
     new_rars = [rar for rar in xrars if rar not in rars]
     if new_rars:
         logging.info("RAR unpack starting on %s", nzo.download_path)
-        error, newf = rar_unpack(nzo, workdir_complete, one_folder, new_rars)
+        failed, newf = rar_unpack(nzo, workdir_complete, one_folder, new_rars)
+        error = max(error or 0, failed)
         if newf:
             newfiles.extend(newf)
         logging.info("RAR unpack finished on %s", nzo.download_path)
@@ -263,7 +266,8 @@ def unpacker(
         new_sevens = [seven for seven in xsevens if seven not in sevens]
         if new_sevens:
             logging.info("7za starting on %s", nzo.download_path)
-            error, newf = unseven(nzo, workdir_complete, one_folder, new_sevens)
+            failed, newf = unseven(nzo, workdir_complete, one_folder, new_sevens)
+            error = max(error or 0, failed)
             if newf:
                 newfiles.extend(newf)
             logging.info("7za finished on %s", nzo.download_path)
@@ -272,7 +276,8 @@ def unpacker(
         new_ts = [_ts for _ts in xts if _ts not in ts]
         if new_ts:
             logging.info("TS Joining starting on %s", nzo.download_path)
-            error, newf = file_join(nzo, workdir_complete, new_ts)
+            failed, newf = file_join(nzo, workdir_complete, new_ts)
+            error = max(error or 0, failed)
             if newf:
                 newfiles.extend(newf)
             logging.info("TS Joining finished on %s", nzo.download_path)
@@ -281,7 +286,8 @@ def unpacker(
         new_tars = [tar for tar in xtars if tar not in tars]
         if new_tars:
             logging.info("Tar starting on %s", nzo.download_path)
-            error, newf = tar_unpack(nzo, workdir_complete, one_folder, new_tars)
+            failed, newf = tar_unpack(nzo, workdir_complete, one_folder, new_tars)
+            error = max(error or 0, failed)
             if newf:
                 newfiles.extend(newf)
             logging.info("Tar finished on %s", nzo.download_path)
@@ -317,7 +323,7 @@ def unpacker(
     if rerun and (cfg.enable_recursive() or new_ts or new_joins or force_rerun):
         z, y = unpacker(nzo, workdir_complete, one_folder, xjoinables, xrars, xsevens, xts, xtars, depth)
         if z:
-            error = z
+            error = max(error or 0, z)
         if y:
             newfiles.extend(y)
 
@@ -477,7 +483,7 @@ def rar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, rars: li
     When 'delete' is set, originals will be deleted.
     When 'one_folder' is set, all files will be in a single folder
     """
-    fail = 0
+    error = 0
     newfiles = extracted_files = []
     rar_sets = {}
     for rar in rars:
@@ -570,7 +576,10 @@ def rar_unpack(nzo: NzbObject, workdir_complete: str, one_folder: bool, rars: li
                         if os.path.exists(brokenrar):
                             logging.warning(T("Deleting %s failed!"), brokenrar)
 
-    return fail, extracted_files
+        # A set that works does not make up for one that failed
+        error = max(error, fail)
+
+    return error, extracted_files
 
 
 def rar_extract(
