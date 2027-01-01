@@ -32,6 +32,7 @@ import hashlib
 import logging
 import os
 import re
+from typing import Optional
 
 import sabnzbd
 from sabnzbd.filesystem import get_unique_filename, renamer, get_ext, get_basename, get_filename
@@ -44,19 +45,25 @@ from sabnzbd.constants import IGNORED_MOVIE_FOLDERS
 EXCLUDED_FILE_EXTS = (".vob", ".rar", ".par2", ".mts", ".m2ts", ".cpi", ".clpi", ".mpl", ".mpls", ".bdm", ".bdmv")
 
 
-def decode_par2(parfile: str) -> list[str]:
+def decode_par2(parfile: str, handled: set[tuple]) -> list[str]:
     """Parse a par2 file and rename files listed in the par2 to their real name. Return list of generated files"""
     # Check if really a par2 file
     if not is_par2_file(parfile):
-        logging.info("Par2 file %s was not really a par2 file")
+        logging.info("Par2 file %s was not really a par2 file", parfile)
         return []
 
     # Parse the par2 file
     md5of16k = {}
     parse_par2_file(parfile, md5of16k)
 
-    # Parse all files in the folder
     dirname = os.path.dirname(parfile)
+    # Every par2 file of a set lists the same names, so only scan the folder once
+    names = (dirname, frozenset(md5of16k.items()))
+    if names in handled:
+        return []
+    handled.add(names)
+
+    # Parse all files in the folder
     new_files = []  # list of new files generated
     for fn in os.listdir(dirname):
         filepath = os.path.join(dirname, fn)
@@ -73,11 +80,9 @@ def decode_par2(parfile: str) -> list[str]:
                 unique_filename = get_unique_filename(new_path)
                 # Untrusted par2 name: contain it, skip on traversal
                 try:
-                    renamer(filepath, unique_filename, create_local_directories=True)
+                    new_files.append(renamer(filepath, unique_filename, create_local_directories=True))
                 except OSError:
                     logging.info("Skipping par2 rename of %s to %s", filepath, unique_filename)
-                    continue
-                new_files.append(unique_filename)
     return new_files
 
 
@@ -92,10 +97,11 @@ def recover_par2_names(filelist: list[str]) -> list[str]:
         logging.debug("No additional par2 files found to process")
     else:
         # Run par2 from SABnzbd on them
+        handled = set()
         for par2_file in par2_files:
             # Analyse data and analyse result
             logging.debug("Deobfuscate par2: handling %s", par2_file)
-            new_files = decode_par2(par2_file)
+            new_files = decode_par2(par2_file, handled)
             if new_files:
                 logging.debug("Deobfuscate par2 repair/verify finished")
                 filelist += new_files
@@ -116,24 +122,24 @@ def is_probably_obfuscated(myinputfilename: str) -> bool:
     # First: the patterns that are certainly obfuscated:
 
     # ...blabla.H.264/b082fa0beaa644d3aa01045d5b8d0b36.mkv is certainly obfuscated
-    if re.findall(r"^[a-f0-9]{32}$", filebasename):
+    if re.fullmatch(r"[a-f0-9]{32}", filebasename):
         logging.debug("Obfuscated: 32 hex digit")
         # exactly 32 hex digits, so:
         return True
 
     # 0675e29e9abfd2.f7d069dab0b853283cc1b069a25f82.6547
-    if re.findall(r"^[a-f0-9.]{40,}$", filebasename):
+    if re.fullmatch(r"[a-f0-9.]{40,}", filebasename):
         logging.debug("Obfuscated: starting with 40+ lower case hex digits and/or dots")
         return True
 
     # "[BlaBla] something [More] something 5937bc5e32146e.bef89a622e4a23f07b0d3757ad5e8a.a02b264e [Brrr]"
     # So: square brackets plus 30+ hex digit
-    if re.findall(r"[a-f0-9]{30}", filebasename) and len(re.findall(r"\[\w+\]", filebasename)) >= 2:
+    if re.search(r"[a-f0-9]{30}", filebasename) and len(re.findall(r"\[\w+\]", filebasename)) >= 2:
         logging.debug("Obfuscated: square brackets plus a 30+ hex")
         return True
 
     # /some/thing/abc.xyz.a4c567edbcbf27.BLA is certainly obfuscated
-    if re.findall(r"^abc\.xyz", filebasename):
+    if filebasename.startswith("abc.xyz"):
         logging.debug("Obfuscated: starts with 'abc.xyz'")
         # ... which we consider as obfuscated:
         return True
@@ -141,10 +147,10 @@ def is_probably_obfuscated(myinputfilename: str) -> bool:
     # Then: patterns that are not obfuscated but typical, clear names:
 
     # these are signals for the obfuscation versus non-obfuscation
-    decimals = sum(1 for c in filebasename if c.isnumeric())
-    upperchars = sum(1 for c in filebasename if c.isupper())
-    lowerchars = sum(1 for c in filebasename if c.islower())
-    spacesdots = sum(1 for c in filebasename if c == " " or c == "." or c == "_")  # space-like symbols
+    decimals = sum(map(str.isnumeric, filebasename))
+    upperchars = sum(map(str.isupper, filebasename))
+    lowerchars = sum(map(str.islower, filebasename))
+    spacesdots = sum(map(filebasename.count, " ._"))  # space-like symbols
 
     # Example: "Great Distro"
     if upperchars >= 2 and lowerchars >= 2 and spacesdots >= 1:
@@ -162,7 +168,7 @@ def is_probably_obfuscated(myinputfilename: str) -> bool:
         return False
 
     # Example: "Catullus", starts with a capital, and most letters are lower case
-    if filebasename[0].isupper() and lowerchars > 2 and upperchars / lowerchars <= 0.25:
+    if filebasename[:1].isupper() and lowerchars > 2 and upperchars / lowerchars <= 0.25:
         logging.debug("Not obfuscated: starts with a capital, and most letters are lower case")
         return False
 
@@ -171,26 +177,18 @@ def is_probably_obfuscated(myinputfilename: str) -> bool:
     return True  # default is obfuscated
 
 
-def get_biggest_file(filelist: list[str]) -> str:
-    """Returns biggest file if that file is much bigger than the other files
-    If only one file exists, return that. If no file, return None
+def get_biggest_file(filelist: list[str]) -> Optional[str]:
+    """Returns biggest file if that file is much bigger than the other files, otherwise None
+    If only one file exists, return that
     Note: the files in filelist must exist, because their sizes on disk are checked"""
 
     # sort from big to small
-    filelist = sorted(filelist, key=os.path.getsize)[::-1]  # reversed, so big to small. Format [start:stop:step]
-    try:
-        factor = os.path.getsize(filelist[0]) / os.path.getsize(filelist[1])
-        if factor > 3:
-            return filelist[0]
-        else:
-            return False
-    except Exception:
-        if len(filelist) == 1:
-            # the only file, so biggest
-            return filelist[0]
-        else:
-            # no existing file(s)
-            return None
+    filelist = sorted(filelist, key=os.path.getsize, reverse=True)
+    if len(filelist) == 1:
+        return filelist[0]
+    if filelist and os.path.getsize(filelist[0]) > 3 * os.path.getsize(filelist[1]):
+        return filelist[0]
+    return None
 
 
 def deobfuscate(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str], usefulname: str) -> list[str]:
@@ -232,7 +230,7 @@ def deobfuscate(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str], usefulname: s
     """
 
     # to be sure, only keep really existing files and remove any duplicates:
-    filtered_filelist = list({f for f in filelist if os.path.isfile(f)})
+    filtered_filelist = list(dict.fromkeys(f for f in filelist if os.path.isfile(f)))
 
     # Do not deobfuscate/rename anything if there is a typical DVD or Bluray directory:
     ignored_movie_folders_with_dir_sep = tuple(os.path.sep + f + os.path.sep for f in IGNORED_MOVIE_FOLDERS)
@@ -279,7 +277,7 @@ def deobfuscate(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str], usefulname: s
         logging.info("No biggest file found, or not found (%s)", biggest_file)
         return filtered_filelist
 
-    logging.debug("Deobfuscate inspecting biggest file%s", biggest_file)
+    logging.debug("Deobfuscate inspecting biggest file %s", biggest_file)
     if get_ext(biggest_file) in EXCLUDED_FILE_EXTS:
         logging.debug("%s excluded from deobfuscation because of excluded extension", biggest_file)
         return filtered_filelist
@@ -287,38 +285,38 @@ def deobfuscate(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str], usefulname: s
         logging.debug("%s excluded from deobfuscation because filename does not look obfuscated", biggest_file)
         return filtered_filelist
 
+    path, file = os.path.split(biggest_file)
+    basename = get_basename(file)
+    if basename == usefulname:
+        logging.debug("%s already has the job name", biggest_file)
+        return filtered_filelist
+
     # if we get here, the biggest_file is relatively big, has no excluded extension, and is obfuscated
     # Rename the biggest_file and make sure the new filename is unique
-    path, file = os.path.split(biggest_file)
     # construct new_name: <path><usefulname><extension>
     new_name = get_unique_filename("%s%s" % (os.path.join(path, usefulname), get_ext(biggest_file)))
     logging.info("Deobfuscate renaming %s to %s", biggest_file, new_name)
     filtered_filelist.remove(biggest_file)
-    filtered_filelist.append(renamer(biggest_file, new_name))
+    renamed_files = [renamer(biggest_file, new_name)]
     nr_files_renamed += 1
 
-    # Now find other files with the same basename in filelist, and rename them in the same way:
-    basedirfile = get_basename(biggest_file)  # something like "/home/this/myiso"
+    # Now find other files in the same folder with the same basename, and rename them in the same way:
     for otherfile in filtered_filelist[:]:
-        if otherfile.startswith(basedirfile) and os.path.isfile(otherfile):
-            # yes, same basedirfile, only different ending
-            remaining_ending = otherfile.replace(basedirfile, "")  # might be long ext, like ".dut.srt" or "-sample.iso"
+        other_path, other_name = os.path.split(otherfile)
+        remaining_ending = other_name.removeprefix(basename)  # might be long ext, like ".dut.srt" or "-sample.iso"
+        # A letter or digit means a different name: "art.jpg" does not belong to "a.mkv"
+        if other_path == path and other_name.startswith(basename) and not remaining_ending[:1].isalnum():
             new_name = get_unique_filename("%s%s" % (os.path.join(path, usefulname), remaining_ending))
             logging.info("Deobfuscate renaming %s to %s", otherfile, new_name)
             filtered_filelist.remove(otherfile)
-            filtered_filelist.append(renamer(otherfile, new_name))
+            renamed_files.append(renamer(otherfile, new_name))
             nr_files_renamed += 1
+    filtered_filelist += renamed_files
 
     if nr_files_renamed:
         nzo.set_unpack_info("Deobfuscate", T("Deobfuscate renamed %d file(s)") % nr_files_renamed)
 
     return filtered_filelist
-
-
-def without_extension(fullpathfilename: str) -> str:
-    """Returns full file path, without extension
-    So '/some/dir/somefile.bin' results in '/some/dir/somefile'"""
-    return os.path.splitext(fullpathfilename)[0]
 
 
 def deobfuscate_subtitles(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str]):
@@ -347,7 +345,7 @@ def deobfuscate_subtitles(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str]):
 
     """
     # find .srt files
-    if not (srt_files := [f for f in filelist if f.endswith(".srt")]):
+    if not (srt_files := [f for f in filelist if get_ext(f) == ".srt"]):
         logging.debug("No .srt files found, so nothing to do")
         return None
 
@@ -355,14 +353,17 @@ def deobfuscate_subtitles(nzo: "sabnzbd.nzb.NzbObject", filelist: list[str]):
     if not (biggest_file := get_biggest_file(filelist)):
         logging.debug("No clearly biggest file found, so no subtitle renaming feasible")
         return None
+    if biggest_file in srt_files:
+        logging.debug("Biggest file is a subtitle itself, so there is no name to use")
+        return None
 
-    biggest_file_without_ext = without_extension(biggest_file)  # get full path base name of biggest file
+    biggest_file_without_ext = get_basename(biggest_file)  # get full path base name of biggest file
     logging.debug(f"Using as base filename: {biggest_file_without_ext}")
 
     # handle srt files one by one
     nr_files_renamed = 0
     for srt_file in srt_files:
-        if without_extension(srt_file).startswith(biggest_file_without_ext):
+        if get_basename(srt_file).startswith(biggest_file_without_ext):
             # already the same start as the biggest file, so skip
             continue
         # not the same start, so rename the srt file
