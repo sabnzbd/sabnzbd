@@ -653,11 +653,11 @@ class NzbObject(TryList):
         if cfg.unwanted_extensions():
             # ... only useful if there are unwanted extensions defined and there is no sorting on date
             logging.debug("Unwanted Extension: putting last rar after first rar")
-            firstrarpos = lastrarpos = 0
+            firstrarpos = lastrarpos = None
             for nzfposcounter, nzf in enumerate(self.files):
                 if RAR_RE.search(nzf.filename.lower()):
                     # a NZF found with '.rar' in the name
-                    if firstrarpos == 0:
+                    if firstrarpos is None:
                         # this is the first .rar found, so remember this position
                         firstrarpos = nzfposcounter
                     lastrarpos = nzfposcounter

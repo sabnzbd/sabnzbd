@@ -791,6 +791,10 @@ class TestNzbQueue:
             queue.switch(add_jobs(queue, *[NORMAL_PRIORITY] * 3)[0].nzo_id, value2)
             assert queue_order(queue) == list(order), value2
 
+        queue = NzbQueue()
+        high, _ = add_jobs(queue, HIGH_PRIORITY, NORMAL_PRIORITY)
+        assert queue.switch(high.nzo_id, "-1") == (1, NORMAL_PRIORITY)
+
     @pytest.mark.parametrize("via_set_priority", [False, True])
     @pytest.mark.parametrize(
         "priority", [REPAIR_PRIORITY, FORCE_PRIORITY, HIGH_PRIORITY, NORMAL_PRIORITY, LOW_PRIORITY]

@@ -19,6 +19,8 @@
 tests.test_utils.test_diskspeed - Testing SABnzbd diskspeed
 """
 
+from unittest import mock
+
 from sabnzbd.utils.diskspeed import diskspeedmeasure
 
 
@@ -29,6 +31,12 @@ class TestDiskSpeed:
         """Test the normal use case: writable directory"""
         assert diskspeedmeasure(str(tmp_path)) > 0.0
         # Make sure the test-file was cleaned up after the test
+        assert list(tmp_path.iterdir()) == []
+
+    def test_disk_full(self, tmp_path):
+        with mock.patch("os.write", side_effect=OSError("No space left on device")) as write:
+            assert diskspeedmeasure(str(tmp_path)) == 0
+        write.assert_called_once()
         assert list(tmp_path.iterdir()) == []
 
     def test_not_writable(self, tmp_path):

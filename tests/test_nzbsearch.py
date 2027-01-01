@@ -133,13 +133,16 @@ class TestParsing:
         # A normal RSS body must pass through untouched
         nzbsearch.parse_xml_response(b"<rss><channel></channel></rss>")
 
-    def test_missing_item_date_defaults_to_zero_days(self):
+    def test_missing_or_invalid_item_date(self):
         indexer = nzbsearch.Indexer("x", "example.com", "api", "KEY")
-        indexer.fetch = lambda **_: ET.fromstring(
-            "<rss><channel><item><link>https://example.com/item.nzb</link></item></channel></rss>"
-        )
-        results, _ = indexer.search("item")
-        assert results[0].age == datetime(1970, 1, 1, tzinfo=UTC)
+        # The last one is after the year 9999 in UTC
+        for date in ("", "invalid", "Fri, 31 Dec 9999 23:59:59 -0100"):
+            indexer.fetch = lambda **_: ET.fromstring(
+                "<rss><channel><item><link>https://example.com/item.nzb</link>"
+                f"<pubDate>{date}</pubDate></item></channel></rss>"
+            )
+            results, _ = indexer.search("item")
+            assert results[0].age == datetime(1970, 1, 1, tzinfo=UTC), date
 
     @pytest.mark.parametrize(
         ("details_url", "expected"),

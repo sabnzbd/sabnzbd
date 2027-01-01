@@ -740,7 +740,7 @@ LOG_REMOTE_LABEL_RE = re.compile(
     rb"(?::(?P<port>\d+))?"
     rb"(?:\s+\(X-Forwarded-For:\s*(?P<xff>[^)]+)\))?"
     rb"(?:\s+\(via\s+(?P<via>[^)]+)\))?"
-    rb"\s+\[(?P<ua>[^]]+)]"
+    rb"\s+\[(?P<ua>[^]]*)]"
 )
 
 
