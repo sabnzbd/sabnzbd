@@ -19,6 +19,7 @@
 Testing SABnzbd deobfuscate module
 """
 
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -51,6 +52,17 @@ def files_in(directory: Path) -> dict[str, int]:
     return {path.relative_to(directory).as_posix(): path.stat().st_size for path in directory.rglob("*.*")}
 
 
+def rename_in_par2(parfile: Path, old: bytes, new: bytes):
+    """Replace a name of the same length in a par2 file and update the packet checksums"""
+    data = parfile.read_bytes().replace(old, new)
+    packets = []
+    while data:
+        length = int.from_bytes(data[8:16], "little")
+        packets += [data[:16], hashlib.md5(data[32:length]).digest(), data[32:length]]
+        data = data[length:]
+    parfile.write_bytes(b"".join(packets))
+
+
 class TestDeobfuscateFinalResult:
     def test_is_probably_obfuscated(self):
         for name in (
@@ -71,6 +83,8 @@ class TestDeobfuscateFinalResult:
             "abc.xyz.iso",
             "0675e29e9abfd2.f7d069dab0b853283cc1b069a25f82.6547",
             "[BlaBla] something [More] something b2.bef89a622e4a23f07b0d3757ad5e8a.a0 [Brrr]",
+            "",
+            "folder/",
         ):
             assert is_probably_obfuscated(name), name
 
@@ -104,10 +118,29 @@ class TestDeobfuscateFinalResult:
                 {JOB + ".iso": 9000, JOB + ".srt": 10, JOB + "-sample.iso": 20, "something.txt": 30},
             ),
             (
+                "only names that continue after a separator",
+                {"a.mkv": 9000, "a_2.jpg": 10, "art.jpg": 20, "a1.jpg": 30},
+                {},
+                {JOB + ".mkv": 9000, JOB + "_2.jpg": 10, "art.jpg": 20, "a1.jpg": 30},
+            ),
+            (
+                "folders named like the biggest file",
+                {OBFUSCATED + ".mkv": 9000, OBFUSCATED + "/sub.srt": 10, OBFUSCATED + "-sample/a.mkv": 20},
+                {},
+                {JOB + ".mkv": 9000, OBFUSCATED + "/sub.srt": 10, OBFUSCATED + "-sample/a.mkv": 20},
+            ),
+            ("an empty file", {OBFUSCATED + ".mkv": 9000, "info.nfo": 0}, {}, {JOB + ".mkv": 9000, "info.nfo": 0}),
+            (
                 "only the biggest file",
                 {OBFUSCATED + ".bin": 9000, "222c1c9e2bdfb5114044bf25152b7eaa.bin": 10},
                 {"333c1c9e2bdfb5114044bf25152b7eaa.bin": 9000},
                 {JOB + ".bin": 9000, "222c1c9e2bdfb5114044bf25152b7eaa.bin": 10},
+            ),
+            (
+                "the same name in a subfolder",
+                {OBFUSCATED + ".mkv": 9000, "Subs/" + OBFUSCATED + ".srt": 10},
+                {},
+                {JOB + ".mkv": 9000, "Subs/" + OBFUSCATED + ".srt": 10},
             ),
             ("in a subfolder", {"a/b/" + OBFUSCATED + ".bin": 10}, {}, {"a/b/" + JOB + ".bin": 10}),
             ("the new name is taken", {"blabla.txt": 10}, {JOB + ".txt": 20}, {JOB + ".1.txt": 10}),
@@ -125,6 +158,16 @@ class TestDeobfuscateFinalResult:
             assert files_in(directory) == expected | not_listed, case
             assert sorted(result) == sorted(str(directory / name) for name in expected), case
 
+    def test_deobfuscate_job_named_like_the_file(self, tmp_path):
+        for job in ("greatdistro", "greatdistro-2020"):
+            directory = tmp_path / job
+            filelist = make_files(directory, {"greatdistro.iso": 9000, "greatdistro.srt": 10})
+
+            result = deobfuscate(make_mock_nzo(), filelist, job)
+
+            assert files_in(directory) == {job + ".iso": 9000, job + ".srt": 10}, job
+            assert sorted(result) == [str(directory / (job + ".iso")), str(directory / (job + ".srt"))], job
+
     def test_deobfuscate_ignores_missing_files_and_folders(self, tmp_path):
         folder = tmp_path / (OBFUSCATED + ".bin")
         folder.mkdir()
@@ -138,7 +181,7 @@ class TestDeobfuscateFinalResult:
                 with open(os.path.join(source, "par2test.bin.%03d" % part), "rb") as split_file:
                     joined.write(split_file.read())
         parfile = shutil.copy(os.path.join(source, "par2test.bin.par2"), tmp_path)
-        assert decode_par2(parfile) == [str(tmp_path / "par2test.bin")]
+        assert decode_par2(parfile, set()) == [str(tmp_path / "par2test.bin")]
 
     def test_recover_par2_names(self, tmp_path):
         for case, existing, recovered in (
@@ -147,31 +190,61 @@ class TestDeobfuscateFinalResult:
         ):
             directory = tmp_path / case
             shutil.copytree(os.path.join(SAB_DATA_DIR, "deobfuscate_filenames"), directory)
+            shutil.copy(directory / "rename.par2", directory / "rename.vol0+1.par2")
             filelist = [str(path) for path in directory.iterdir()]
             size = (directory / "E0CcYdGDFbeCAsT3LoID").stat().st_size
             make_files(directory, existing)
 
             result = recover_par2_names(filelist)
 
-            assert sorted(result) == sorted([str(directory / "rename.par2"), str(directory / recovered)]), case
+            expected = ["rename.par2", "rename.vol0+1.par2", recovered]
+            assert sorted(result) == sorted(str(directory / name) for name in expected), case
             assert not (directory / "E0CcYdGDFbeCAsT3LoID").exists(), case
             assert (directory / recovered).stat().st_size == size, case
             for name in existing:
                 assert (directory / name).stat().st_size == existing[name], case
 
+    def test_recover_par2_names_returns_the_sanitized_name(self, tmp_path):
+        directory = tmp_path / "job"
+        shutil.copytree(os.path.join(SAB_DATA_DIR, "deobfuscate_filenames"), directory)
+        rename_in_par2(directory / "rename.par2", b"random.bin", b" andom.bin")
+
+        result = recover_par2_names([str(path) for path in directory.iterdir()])
+
+        assert sorted(result) == [str(directory / "andom.bin"), str(directory / "rename.par2")]
+        assert (directory / "andom.bin").exists()
+
     def test_get_biggest_file(self, tmp_path):
-        small, big, small2 = make_files(tmp_path, {"AAAA.bin": 10, "KKKK.bin": 100, "LLLL.bin": 10})
+        small, big, small2, empty, empty2 = make_files(
+            tmp_path, {"AAAA.bin": 10, "KKKK.bin": 100, "LLLL.bin": 10, "MMMM.bin": 0, "NNNN.bin": 0}
+        )
         assert not get_biggest_file([])
         assert get_biggest_file([small]) == small
         assert not get_biggest_file([small, small2])
         assert get_biggest_file([small, small2, big]) == big
+        assert get_biggest_file([empty, small]) == small
+        assert not get_biggest_file([empty, empty2])
 
     def test_deobfuscate_subtitles(self, tmp_path):
-        filelist = make_files(tmp_path, {"bigfile.avi": 9000, "bigfile.srt": 10, "dut.srt": 20, "readme.txt": 30})
-        renamed = {"bigfile.avi": 9000, "bigfile.srt": 10, "bigfile.dut.srt": 20, "readme.txt": 30}
+        filelist = make_files(
+            tmp_path, {"bigfile.avi": 9000, "bigfile.srt": 10, "dut.srt": 20, "ENG.SRT": 40, "readme.txt": 30}
+        )
+        renamed = {
+            "bigfile.avi": 9000,
+            "bigfile.srt": 10,
+            "bigfile.dut.srt": 20,
+            "bigfile.ENG.SRT": 40,
+            "readme.txt": 30,
+        }
 
         # The second time all names are already correct
         for _ in range(2):
             deobfuscate_subtitles(make_mock_nzo(), filelist)
             assert files_in(tmp_path) == renamed
             assert filelist == [str(tmp_path / name) for name in renamed]
+
+    def test_deobfuscate_subtitles_without_video(self, tmp_path):
+        files = {"Show.S01E01.srt": 9000, "Show.S01E02.srt": 10}
+        filelist = make_files(tmp_path, files)
+        deobfuscate_subtitles(make_mock_nzo(), filelist)
+        assert files_in(tmp_path) == files
