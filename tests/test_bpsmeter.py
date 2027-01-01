@@ -58,7 +58,8 @@ def local(timestamp: float) -> str:
 
 @pytest.fixture
 def dst_time_zone(monkeypatch):
-    """A time zone where DST starts on 29 March 2026 and ends on 25 October 2026"""
+    """A time zone where DST starts on 29 March 2026 and ends on 25 October 2026.
+    Returns the hour that is skipped when it starts, which happens twice when it ends."""
     try:
         if hasattr(time, "tzset"):
             monkeypatch.setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
@@ -67,7 +68,8 @@ def dst_time_zone(monkeypatch):
         for month, day, before, after in ((3, 29, 0, 1), (10, 25, 1, 0)):
             if [time.localtime(stamp(2026, month, day, hour)).tm_isdst for hour in (0, 12)] != [before, after]:
                 pytest.skip("System time zone does not have the required DST changes")
-        yield
+        # Not the same in all of Europe
+        yield next(hour for hour in range(24) if time.localtime(stamp(2026, 3, 29, hour, 30)).tm_hour != hour)
     finally:
         monkeypatch.undo()
         if hasattr(time, "tzset"):
@@ -204,26 +206,26 @@ class TestNextReset:
 
     @pytest.mark.parametrize("period, day", [("d", 1), ("w", 7), ("m", 25)])
     def test_hour_that_happens_twice(self, dst_time_zone, period, day):
-        """When DST ends, 02:15 happens before and after the first 02:30"""
+        """When DST ends, for example 02:15 happens before and after the first 02:30"""
         meter = BPSMeter()
         meter.q_period = period
         meter.q_day = day
-        meter.q_hour = 2
+        meter.q_hour = dst_time_zone
         meter.q_minute = 30
 
-        first = stamp(2026, 10, 25) + 2 * 3600 + 15 * 60
+        first = stamp(2026, 10, 25) + dst_time_zone * 3600 + 15 * 60
         meter.next_reset(first)
         assert meter.q_time == first + 15 * 60
 
         second = first + 3600
-        assert local(first) == local(second) == "2026-10-25 02:15:00"
+        assert local(first) == local(second) == f"2026-10-25 0{dst_time_zone}:15:00"
         meter.next_reset(second)
         assert (
             local(meter.q_time)
             == {
-                "d": "2026-10-26 02:30:00",
-                "w": "2026-11-01 02:30:00",
-                "m": "2026-11-25 02:30:00",
+                "d": f"2026-10-26 0{dst_time_zone}:30:00",
+                "w": f"2026-11-01 0{dst_time_zone}:30:00",
+                "m": f"2026-11-25 0{dst_time_zone}:30:00",
             }[period]
         )
 
@@ -253,9 +255,8 @@ class TestScheduledReset:
             ((2026, 1, 14, 12), (12, 30), (2026, 1, 14, 12, 30), (2026, 1, 15, 12, 30)),
             ((2026, 1, 14, 12), (12, 0), (2026, 1, 15, 12, 0), (2026, 1, 15, 12, 0)),
             ((2026, 12, 31, 12), (0, 0), (2027, 1, 1), (2027, 1, 1)),
-            # DST starts, there is no 02:30
+            # DST starts
             ((2026, 3, 28, 12), (0, 0), (2026, 3, 29), (2026, 3, 29)),
-            ((2026, 3, 28, 12), (2, 30), (2026, 3, 29, 3, 30), (2026, 3, 29, 3, 30)),
             ((2026, 3, 28, 12), (6, 30), (2026, 3, 29, 6, 30), (2026, 3, 29, 6, 30)),
             ((2026, 3, 29, 0, 0, 1), (6, 30), (2026, 3, 29, 6, 30), (2026, 3, 30, 6, 30)),
             # DST ends
@@ -269,6 +270,13 @@ class TestScheduledReset:
         task = kronos.DayTaskRescheduler(time_of_day)
         assert local(task.get_schedule_time(True)) == local(stamp(*today))
         assert local(task.get_schedule_time(False)) == local(stamp(*tomorrow))
+
+    def test_schedule_time_that_is_skipped(self, dst_time_zone, clock):
+        """Runs an hour later on the day that DST starts"""
+        clock.value = stamp(2026, 3, 28, 12)
+        task = kronos.DayTaskRescheduler((dst_time_zone, 30))
+        for today in (True, False):
+            assert local(task.get_schedule_time(today)) == f"2026-03-29 0{dst_time_zone + 1}:30:00"
 
     @pytest.mark.parametrize("month, day", [(3, 29), (10, 25)])
     @pytest.mark.parametrize("period", ["d", "w", "m"])
