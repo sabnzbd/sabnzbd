@@ -19,6 +19,7 @@
 tests.test_api - Tests for API functions
 """
 
+import builtins
 import json
 import os
 import zlib
@@ -110,6 +111,76 @@ class TestApiInternals:
     def test_log_sanitize_remote_label(self, label, expected):
         line = b"2026-05-19 18:35:18,271::INFO::[notifier:169] Sending notification: login attempt from %s [Mozilla/5.0 (Windows NT 10.0; rv:150.0) Firefox/150.0] (type=warning, job_cat=None)\n"
         assert api.sanitize_line(line % label) == line % expected
+
+    def test_log_response(self, tmp_path, monkeypatch):
+        """The log and the ini are both complete and sanitized, and not sent line by line"""
+        log_file = tmp_path / "sabnzbd.log"
+        log_file.write_bytes(b"".join(b"Line %d\napikey = secret\n" % number for number in range(5000)))
+        ini_file = tmp_path / "sabnzbd.ini"
+        ini_file.write_bytes(b"[misc]\npassword = secret\nport = 8080")
+        monkeypatch.setattr(sabnzbd, "LOGFILE", str(log_file))
+        monkeypatch.setattr(api.config, "get_filename", lambda: str(ini_file))
+
+        async def read_blocks():
+            return [block async for block in api.build_log_response().body_iterator]
+
+        header, *blocks = run_async(read_blocks())
+        assert b"SABnzbd version" in header
+        expected = b"".join(b"Line %d\napikey = <REMOVED>\n" % number for number in range(5000))
+        assert b"".join(blocks) == expected + b"[misc]\npassword = <REMOVED>\nport = 8080"
+        assert len(blocks) < 10
+
+    def test_xml_output(self):
+        data = {
+            "text": "a<b",
+            "empty": None,
+            "files": [{"name": "one"}, {"name": "two"}],
+            "other": [{"name": "three"}, "four", None, ["five"]],
+            "pair": (1, 2),
+        }
+        result = api.report(QueryParams({"output": "xml"}), keyword="", data=data).body.decode()
+        assert result.replace("\n", "") == (
+            '<?xml version="1.0" encoding="UTF-8" ?><result><text>a&lt;b</text><empty></empty>'
+            "<files><file><name>one</name></file><file><name>two</name></file></files>"
+            "<other><slot><name>three</name></slot><item>four</item><item>None</item><list><item>five</item></list></other>"
+            "<pair>1</pair><pair>2</pair></result>"
+        )
+
+    @pytest.mark.parametrize(
+        "priority, expected",
+        [
+            ("1", {"position": 7}),
+            ("high", {"status": False, "error": "expects integer value"}),
+            ("", {"status": False, "error": "expects two parameters"}),
+        ],
+    )
+    def test_queue_priority(self, priority, expected):
+        params = {"mode": "queue", "name": "priority", "value": "one,two", "value2": priority}
+        with mock.patch.object(sabnzbd, "NzbQueue", create=True) as nzbqueue_mock:
+            nzbqueue_mock.set_priority.return_value = 7
+            assert json.loads(run_api_handler(QueryParams(params)).body) == expected
+        assert nzbqueue_mock.set_priority.mock_calls == ([mock.call(["one", "two"], 1)] if priority == "1" else [])
+
+    def test_notifications(self):
+        """Every service is tested with the settings in the request"""
+        for service in ("prowl", "pushover", "pushbullet", "apprise", "nscript"):
+            params = QueryParams({"mode": "test_" + service, "setting": "value"})
+            with mock.patch.object(sabnzbd.notifier, "send_" + service, return_value="Failed " + service) as send:
+                result = json.loads(run_api_handler(params).body)
+            assert result == {"status": False, "error": "Failed " + service}
+            send.assert_called_once_with("SABnzbd", "Test Notification", "other", force=True, test=params)
+
+    def test_template_translation(self, monkeypatch):
+        """Translations can be used in HTML and JS, and follow a change of the language"""
+        monkeypatch.setattr(sabnzbd, "WEBUI_READY", False)
+        try:
+            for language in ("nl", "de"):
+                monkeypatch.setattr(builtins, "T", lambda text: f"{language}\r\n\"{text}'")
+                api.clear_trans_cache()
+                assert api.Ttemplate("some text") == f"{language}&quot;some text&apos;"
+        finally:
+            monkeypatch.undo()
+            api.Ttemplate.cache_clear()
 
 
 class TestApiSessions:
@@ -276,14 +347,33 @@ class TestHistory:
         nzo = make_mock_nzo(final_name="active_job", unpack_info={"unpack_info": ["placeholder unpack_info line"]})
         if already_in_history:
             nzo.nzo_id = history_job["nzo_id"]
-        api.add_active_history([nzo], jobs)
+        jobs = api.add_active_history([nzo], jobs)
 
         if already_in_history:
             assert jobs == [history_job]
         else:
-            assert [job["name"] for job in jobs] == ["completed_job", "active_job"]
+            assert [job["name"] for job in jobs] == ["active_job", "completed_job"]
             # Both have to look the same to users of the API
-            assert jobs[1].keys() == history_job.keys()
+            assert jobs[0].keys() == history_job.keys()
+
+    def test_build_history_pages(self, history_db):
+        """Jobs in post-processing come before the history, and count for the size of the page"""
+        for number in range(3):
+            history_db.add_fake_history_job(f"done_{number}", completed=1000 - number)
+        active = [make_mock_nzo(nzo_id=f"id_{number}", final_name=f"active_{number}") for number in range(2)]
+
+        with mock.patch.object(sabnzbd, "PostProcessor", create=True) as postprocessor_mock:
+            postprocessor_mock.get_queue.return_value = active
+            for start, limit, expected in (
+                (0, 1, ["active_0"]),
+                (0, 2, ["active_1", "active_0"]),
+                (0, 4, ["active_1", "active_0", "done_0", "done_1"]),
+                (2, 2, ["done_0", "done_1"]),
+                (4, 2, ["done_2"]),
+            ):
+                items, active_size, total_size = api.build_history(start=start, limit=limit)
+                assert [item["name"] for item in items] == expected, (start, limit)
+                assert (active_size, total_size) == (2, 5), (start, limit)
 
 
 @pytest.fixture
