@@ -16,27 +16,26 @@
 # Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 """
-tests.test_misc - Testing functions in misc.py
+tests.test_rss - Testing functions in rss.py
 """
 
 import datetime
-import uuid
-from typing import Optional
-import random
+from datetime import timedelta
+from email.utils import format_datetime
 
 import pytest
 from pytest_httpserver import HTTPServer
 from starlette.datastructures import MultiDict
-from werkzeug import Response
-from xml.etree.ElementTree import Element, SubElement, tostring
 
-import sabnzbd.rss as rss
 import sabnzbd.config
 import sabnzbd.interface as interface
-from sabnzbd.constants import DEFAULT_PRIORITY, LOW_PRIORITY, HIGH_PRIORITY, FORCE_PRIORITY, PAUSED_PRIORITY
+from sabnzbd.constants import DEFAULT_PRIORITY, FORCE_PRIORITY, HIGH_PRIORITY, LOW_PRIORITY
 from sabnzbd.database import HistoryDB
-from sabnzbd.rss import RSSState, ResolvedEntry, RSSReader, RSSRepository
+from sabnzbd.rss import FeedRule, ResolvedEntry, RSSReader, RSSRepository, RSSState
 from tests.testhelper import httpserver_handler_data_dir, mock_request
+
+NOW = datetime.datetime.now(datetime.UTC)
+LINK = "http://example.test/item"
 
 
 @pytest.fixture
@@ -47,1256 +46,442 @@ def tmp_rss(tmp_path, monkeypatch):
 
     store = HistoryDB()
     repo = RSSRepository(store)
-    reader = rss.RSSReader()
+    reader = RSSReader()
 
     yield repo, reader
 
     store.close()
 
 
-def _build_random_store(
-    repo: rss.RSSRepository,
-    rnd: Optional[random.Random] = None,
-    min_feeds: int = 1,
-    max_feeds: int = 3,
-    min_jobs: int = 1,
-    max_jobs: int = 5,
-):
-    """Create an RSSStore filled with a random number of feeds and jobs.
+def make_entry(feed: str, link: str, **overrides) -> ResolvedEntry:
+    values = {"infourl": None, "category": None, "title": link, "size": 1000, "age": NOW, "season": 1, "episode": 1}
+    return ResolvedEntry(feed=feed, link=link, **{**values, "state": RSSState.GOOD, **overrides})
 
-    The randomness is controlled via the provided Random instance so tests
-    remain deterministic while still exercising varying sizes and shapes of
-    data.
-    """
 
-    if rnd is None:
-        rnd = random.Random(42)
+def feed_xml(*items: dict) -> str:
+    """The items hold the value of every tag, the size ends up in the enclosure"""
+    xml = ""
+    for item in items:
+        tags = {"title": "Show.S01E01.720p", "link": LINK, **item}
+        size = tags.pop("size", 0)
+        attributes = tags.pop("attributes", {})
+        xml += "<item>" + "".join(f"<{tag}>{value}</{tag}>" for tag, value in tags.items())
+        xml += "".join(f'<newznab:attr name="{name}" value="{value}"/>' for name, value in attributes.items())
+        if size:
+            xml += f'<enclosure url="{tags["link"]}" length="{size}" type="application/x-nzb"/>'
+        xml += "</item>"
+    namespace = 'xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"'
+    return f'<?xml version="1.0"?><rss version="2.0" {namespace}><channel><title>Feed</title>{xml}</channel></rss>'
 
-    feeds: list[str] = []
-    links_by_feed: dict[str, list[str]] = {}
 
-    num_feeds = rnd.randint(min_feeds, max_feeds)
-    for fi in range(num_feeds):
-        feed_name = f"feed-{fi}"
-        feeds.append(feed_name)
-        links: list[str] = []
+def serve_feed(httpserver: HTTPServer, path: str, *items: dict) -> str:
+    """Make a feed with these items available, returns the URL"""
+    httpserver.expect_request(path).respond_with_data(feed_xml(*items), content_type="application/rss+xml")
+    return httpserver.url_for(path)
 
-        num_jobs = rnd.randint(min_jobs, max_jobs)
-        for ji in range(num_jobs):
-            link = f"http://example.test/{feed_name}/{ji}"
-            links.append(link)
-            entry = ResolvedEntry(
-                feed=feed_name,
-                link=link,
-                title=f"Title {fi}-{ji}",
-                infourl=f"http://example.test/info/{fi}/{ji}",
-                size=1000 + ji,
-                age=datetime.datetime.now(datetime.UTC),
-                season=1,
-                episode=1,
-                category="category",
-                cat="cat",
-                pp=0,
-                script=None,
-                priority=0,
-                rule=0,
-                state=RSSState.GOOD,
-            )
-            repo.upsert(entry)
 
-        links_by_feed[feed_name] = links
-
-    return feeds, links_by_feed
+def add_feed(name: str, *uris: str, filters=(), **settings):
+    """Add the feed to the config, filters are (cat, pp, script, type, value, priority, enabled)"""
+    filters = {f"filter{n}": rss_filter for n, rss_filter in enumerate(filters)}
+    sabnzbd.config.ConfigRSS(name, {"uri": list(uris), **settings, **filters})
 
 
 class TestRSS:
-    @staticmethod
-    def setup_rss(
-        feed_name: str,
-        feed_url: str,
-        *,
-        category: Optional[str] = None,
-        pp: Optional[str] = None,
-        script: Optional[str] = None,
-        priority: Optional[int] = None,
-        filters: Optional[list[tuple[str, str, str, str, str, int, str]]] = None,
-    ):
-        """Setup the basic settings to get things going"""
-        values: dict = {"uri": feed_url}
-        if category is not None:
-            values["category"] = category
-        if pp is not None:
-            values["pp"] = str(pp)
-        if script is not None:
-            values["script"] = script
-        if priority is not None:
-            values["priority"] = str(priority)
-        if filters is not None:
-            for n, f in enumerate(filters):
-                values[f"filter{n}"] = f
-
-        # Setup the config settings. Clear the INI structure and drop the filename so
-        # the test can't write to disk: clear() alone keeps the filename from a
-        # previously-read INI, and save_config() would then rewrite that file.
-        sabnzbd.config.CONFIG.clear()
-        sabnzbd.config.CONFIG.filename = None
-        sabnzbd.config.ConfigRSS(feed_name, values)
-
-        # Pre-create the default "*" category (and the ones the feeds use) so
-        # get_categories() doesn't seed the full default set on first access
-        sabnzbd.config.ConfigCat("*", {})
-        sabnzbd.config.ConfigCat("tv", {})
-        sabnzbd.config.ConfigCat("movies", {})
-
-    def test_rss_newznab_parser(self, httpserver: HTTPServer, tmp_rss):
-        """Test basic RSS-parsing of custom elements
-        Harder to test in functional test
-        """
-        httpserver.expect_request("/rss_newznab_test.xml").respond_with_handler(httpserver_handler_data_dir)
-
-        feed_name = "TestFeedNewznab"
-        self.setup_rss(feed_name, httpserver.url_for("/rss_newznab_test.xml"))
-
-        # Start the RSS reader
-        repo, reader = tmp_rss
-        reader.process_feed(feed_name)
-
-        # Is the feed processed?
-        assert repo.has_feed(feed_name)
-        job = repo.find_job_by_url(feed_name, "https://cdn.example.com/cdn?t=get&id=FakeKey&apikey=FakeKey")
-        assert job is not None
-
-        # Check some job-data
-        assert job.title == "FakeShow.S04E03.720p.WEB.H264-Obfuscated"
-        assert job.infourl == "https://example.com/download.php?guid=FakeKey"
-        assert job.category == "TV > HD"
-        assert job.cat == "tv"
-        assert job.episode == 3
-        assert job.season == 4
-        assert job.size == 1209464000
-
-        adjusted_date = datetime.datetime(2018, 4, 13, 5, 46, 25, tzinfo=datetime.UTC)
-        assert job.age == adjusted_date
-
-    def test_rss_nzedb_parser(self, httpserver: HTTPServer, tmp_rss):
-        httpserver.expect_request("/rss_nzedb_test.xml").respond_with_handler(httpserver_handler_data_dir)
-
-        feed_name = "TestFeednZEDb"
-        self.setup_rss(feed_name, httpserver.url_for("/rss_nzedb_test.xml"))
-
-        # Start the RSS reader
-        repo, reader = tmp_rss
-        reader.process_feed(feed_name)
-
-        # Is the feed processed?
-        assert repo.has_feed(feed_name)
-        job = repo.find_job_by_url(feed_name, "https://example.com/getnzb/FakeKey.nzb&i=46181&r=FakeKey")
-        assert job is not None
-
-        # Check some job-data
-        # Added fake season and episode to test file
-        assert job.title == "Movie.With.a.Dog.2018.720p.BluRay.x264-SPRiNTER"
-        assert job.infourl == "https://example.com/details/FakeKey"
-        assert job.category == "Movies > HD"
-        assert job.cat == "movies"
-        assert job.episode == 720
-        assert job.season == 2018
-        assert job.size == 5164539914
-
-        adjusted_date = datetime.datetime(2019, 3, 2, 17, 18, 7, tzinfo=datetime.UTC)
-        assert job.age == adjusted_date
-
-    def test_rss_link(self, httpserver: HTTPServer, tmp_rss):
-        httpserver.expect_request("/rss_link.xml").respond_with_handler(httpserver_handler_data_dir)
-
-        feed_name = "TestFeedLink"
-        self.setup_rss(feed_name, httpserver.url_for("/rss_link.xml"))
-
-        # Start the RSS reader
-        repo, reader = tmp_rss
-        reader.process_feed(feed_name)
-
-        # Is the feed processed?
-        assert repo.has_feed(feed_name)
-        job = repo.find_job_by_url(feed_name, "http://LINK")
-        assert job is not None
-
-        # Check some job-data
-        assert job.title == "TITLE"
-        assert job.infourl == "https://sabnzbd.org/rss_link"
-        assert job.size == 200
-
-        adjusted_date = datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.UTC)
-        assert job.age == adjusted_date
-
-    def test_rss_enclosure_no_nzb(self, httpserver: HTTPServer, tmp_rss):
-        httpserver.expect_request("/rss_enclosure_no_nzb.xml").respond_with_handler(httpserver_handler_data_dir)
-
-        feed_name = "TestFeedEnclosureNoNZB"
-        self.setup_rss(feed_name, httpserver.url_for("/rss_enclosure_no_nzb.xml"))
-
-        # Start the RSS reader
-        repo, reader = tmp_rss
-        reader.process_feed(feed_name)
-
-        # Is the feed processed?
-        assert not repo.has_feed(feed_name)
-
-    def test_rss_enclosure_multiple(self, httpserver: HTTPServer, tmp_rss):
-        httpserver.expect_request("/rss_enclosure_multiple.xml").respond_with_handler(httpserver_handler_data_dir)
-
-        feed_name = "TestFeedEnclosureMultiple"
-        self.setup_rss(feed_name, httpserver.url_for("/rss_enclosure_multiple.xml"))
-
-        # Start the RSS reader
-        repo, reader = tmp_rss
-        reader.process_feed(feed_name)
-
-        # Is the feed processed?
-        assert repo.has_feed(feed_name)
-        job = repo.find_job_by_url(feed_name, "http://NZB_LINK")
-        assert job is not None
-
-        # Check some job-data
-        assert job.title == "TITLE"
-        assert job.infourl == "https://sabnzbd.org/rss_enclosure_multiple"
-        assert job.size == 200
-
-        adjusted_date = datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.UTC)
-        assert job.age == adjusted_date
-
     @pytest.mark.parametrize(
-        "defaults, filters, title, category, size, season, episode, expected_match",
+        "file, link, expected",
         [
-            # filters are (cat, pp, script, ftype, regex, priority, enabled)
             (
-                (None, None, None, None),
-                [],  # config always adds a default accept rule
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0},
-            ),
-            (
-                (None, None, None, None),
-                [("", "", "", ">", "500", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 1, "season": 0, "episode": 0},
-            ),
-            (  # age: minimum-age satisfied (feed item is well over a year old) -> falls through to accept
-                (None, None, None, None),
-                [("", "", "", "G", ">30d", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 1, "season": 0, "episode": 0},
-            ),
-            (  # age: hours unit, minimum-age satisfied -> accept
-                (None, None, None, None),
-                [("", "", "", "G", ">12h", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 1, "season": 0, "episode": 0},
-            ),
-            (  # age: years unit; feed item (May 2025) is over a year old -> min-age satisfied -> accept
-                (None, None, None, None),
-                [("", "", "", "G", ">1y", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 1, "season": 0, "episode": 0},
-            ),
-            (  # age: years unit; item older than 1y fails a max-age of 1y -> rejected
-                (None, None, None, None),
-                [("", "", "", "G", "<1y", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "state": RSSState.BAD},
-            ),
-            (  # age: >= comparator (inclusive alias of >) minimum-age satisfied -> accept
-                (None, None, None, None),
-                [("", "", "", "G", ">=1y", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 1, "season": 0, "episode": 0},
-            ),
-            (  # age: <= comparator (inclusive alias of <) maximum-age violated -> rejected
-                (None, None, None, None),
-                [("", "", "", "G", "<=30d", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "state": RSSState.BAD},
-            ),
-            (  # age: maximum-age violated (item older than 30d) -> rejected on the age rule
-                (None, None, None, None),
-                [("", "", "", "G", "<30d", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "state": RSSState.BAD},
-            ),
-            (  # age: bare value (no comparator) is treated as a maximum age -> rejected
-                (None, None, None, None),
-                [("", "", "", "G", "30d", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "state": RSSState.BAD},
-            ),
-            (  # age range via two rules: min 30d AND max 100y -> both pass, accept
-                (None, None, None, None),
-                [
-                    ("", "", "", "G", ">30d", "", "1"),
-                    ("", "", "", "G", "<36500d", "", "1"),
-                    ("", "", "", "A", "*", DEFAULT_PRIORITY, "1"),
-                ],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 2, "season": 0, "episode": 0},
-            ),
-            (
-                (None, None, None, None),
-                [("", "", "", "F", "S03E08", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title S05E02",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 1, "season": 5, "episode": 2},
-            ),
-            (
-                (None, None, None, None),
-                [("", "", "", "F", "S03E08", "", "1"), ("", "", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title S01E02",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 1, "episode": 2},
-            ),
-            (
-                (None, None, None, LOW_PRIORITY),
-                [("", "", "", "A", "*", "", "")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "priority": LOW_PRIORITY},
-            ),
-            (
-                (None, None, None, LOW_PRIORITY),
-                [("", "", "", "A", "*", HIGH_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "priority": HIGH_PRIORITY},
-            ),
-            (
-                (None, 1, None, None),
-                [],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "pp": None},
-            ),
-            (
-                (None, 1, None, None),
-                [("", "3", "", "A", "*", DEFAULT_PRIORITY, "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {"rule": 0, "season": 0, "episode": 0, "pp": 3},
-            ),
-            (  # category overrides
-                ("tv", 1, "", DEFAULT_PRIORITY),
-                [("evaluator", "", "", "A", "*", "", "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
+                "rss_newznab_test.xml",
+                "https://cdn.example.com/cdn?t=get&id=FakeKey&apikey=FakeKey",
                 {
-                    "rule": 0,
-                    "season": 0,
-                    "episode": 0,
-                    "cat": "evaluator",
-                    "pp": 1,
-                    "script": None,
-                    "priority": DEFAULT_PRIORITY,
-                },
-            ),
-            (  # category with rule overrides
-                ("tv", 1, "", DEFAULT_PRIORITY),
-                [("evaluator", "2", "override.py", "A", "*", "", "1")],
-                "Title",
-                None,
-                1000,
-                0,
-                0,
-                {
-                    "rule": 0,
-                    "season": 0,
-                    "episode": 0,
-                    "cat": "evaluator",
-                    "pp": 2,
-                    "script": "override.py",
-                    "priority": DEFAULT_PRIORITY,
-                },
-            ),
-            (
-                ("", "", "", PAUSED_PRIORITY),
-                [("", "", "", "A", "*", "", "")],
-                "Title",
-                "TV > HD",
-                1000,
-                0,
-                0,
-                {
-                    "rule": 0,
-                    "season": 0,
-                    "episode": 0,
+                    "title": "FakeShow.S04E03.720p.WEB.H264-Obfuscated",
+                    "infourl": "https://example.com/download.php?guid=FakeKey",
+                    "category": "TV > HD",
                     "cat": "tv",
-                    "priority": PAUSED_PRIORITY,
+                    "season": 4,
+                    "episode": 3,
+                    "size": 1209464000,
+                    "age": datetime.datetime(2018, 4, 13, 5, 46, 25, tzinfo=datetime.UTC),
                 },
             ),
             (
-                ("", "", "", PAUSED_PRIORITY),
-                [("", "", "", "F", "", "", "")],
-                "Title",
-                "TV > HD",
-                1000,
-                3,
-                5,
+                # The season and episode in the file are fake
+                "rss_nzedb_test.xml",
+                "https://example.com/getnzb/FakeKey.nzb&i=46181&r=FakeKey",
                 {
-                    "rule": 0,
-                    "season": 3,
-                    "episode": 5,
-                    "cat": "tv",
-                    "priority": PAUSED_PRIORITY,
+                    "title": "Movie.With.a.Dog.2018.720p.BluRay.x264-SPRiNTER",
+                    "infourl": "https://example.com/details/FakeKey",
+                    "category": "Movies > HD",
+                    "cat": "movies",
+                    "season": 2018,
+                    "episode": 720,
+                    "size": 5164539914,
+                    "age": datetime.datetime(2019, 3, 2, 17, 18, 7, tzinfo=datetime.UTC),
                 },
             ),
+            (
+                "rss_link.xml",
+                "http://LINK",
+                {
+                    "title": "TITLE",
+                    "infourl": "https://sabnzbd.org/rss_link",
+                    "size": 200,
+                    "age": datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.UTC),
+                },
+            ),
+            (
+                "rss_enclosure_multiple.xml",
+                "http://NZB_LINK",
+                {
+                    "title": "TITLE",
+                    "infourl": "https://sabnzbd.org/rss_enclosure_multiple",
+                    "size": 200,
+                    "age": datetime.datetime(2025, 5, 20, 18, 21, 1, tzinfo=datetime.UTC),
+                },
+            ),
+            ("rss_enclosure_no_nzb.xml", None, None),
         ],
     )
-    def test_feedconfig_evaluator(
-        self,
-        httpserver: HTTPServer,
-        tmp_rss: RSSReader,
-        defaults: tuple[Optional[str], Optional[str], Optional[str], Optional[int]],
-        filters: list[tuple[str, str, str, str, str, int, str]],
-        title: str,
-        category: Optional[str],
-        size: int,
-        season: int,
-        episode: int,
-        expected_match: dict,
-    ):
-        def build_xml_response(
-            title: str, category: Optional[str], size: Optional[int], season: Optional[int], episode: Optional[int]
+    def test_parser(self, httpserver: HTTPServer, tmp_rss, file, link, expected):
+        httpserver.expect_request(f"/{file}").respond_with_handler(httpserver_handler_data_dir)
+        add_feed("Feed", httpserver.url_for(f"/{file}"))
+        repo, reader = tmp_rss
+        reader.process_feed("Feed")
+
+        jobs = list(repo.get_feed_jobs("Feed"))
+        assert [job.link for job in jobs] == ([link] if link else [])
+        for job in jobs:
+            assert {name: getattr(job, name) for name in expected} == expected
+
+    def test_parser_links(self, httpserver: HTTPServer, tmp_rss):
+        """Only keep links that can be fetched, and only link to info pages that can be opened"""
+        url = serve_feed(
+            httpserver,
+            "/feed",
+            {"link": "http://example.test/with space", "guid": "urn:no-url"},
+            {"link": "ftp://example.test/item"},
+        )
+        add_feed("Feed", url)
+        repo, reader = tmp_rss
+        reader.process_feed("Feed")
+        jobs = [(job.link, job.infourl) for job in repo.get_feed_jobs("Feed")]
+        assert jobs == [("http://example.test/with%20space", None)]
+
+    def test_filter_rules(self, httpserver: HTTPServer, tmp_rss):
+        repo, reader = tmp_rss
+        days_old = {days: {"pubDate": format_datetime(NOW - timedelta(days=days))} for days in (2, 20, 60)}
+        accept_all = ("A", "*")
+        # The index is the one of the rule that decided, which is shown to the user
+        cases = (
+            ([("A", "good*")], {"title": "Good.Show"}, 0, {"title": "Bad.Show"}, 0),
+            ([("R", "bad*"), accept_all], {"title": "Good.Show"}, 1, {"title": "Bad.Show"}, 0),
+            ([("M", "re:good|fine"), accept_all], {"title": "Fine.Show"}, 1, {"title": "Bad.Show"}, 0),
+            ([("C", "tv*"), accept_all], {"category": "TV > HD"}, 1, {"category": "Movies > HD"}, 0),
+            ([("<", "500 M"), accept_all], {"size": 400 * 1024**2}, 1, {"size": 600 * 1024**2}, 0),
+            ([(">", "500 M"), accept_all], {"size": 600 * 1024**2}, 1, {"size": 400 * 1024**2}, 0),
+            ([("F", "S03E08"), accept_all], {"title": "Show.S03E08"}, 1, {"title": "Show.S03E07"}, 0),
+            # The episode of the indexer is used before the one in the title
+            (
+                [("F", "S03E08"), accept_all],
+                {"title": "Show.S01E01", "attributes": {"season": "S04", "episode": "E01"}},
+                1,
+                {"title": "Show.S05E01", "attributes": {"season": "S03", "episode": "E07"}},
+                0,
+            ),
+            ([("S", "Show S03E08")], {"title": "Show.S03E08"}, 0, {"title": "Other.S03E08"}, 0),
+            ([("S", "Show S03E08")], {"title": "Show.S04E01"}, 0, {"title": "Show.S03E07"}, 0),
+            ([("G", "<30d"), accept_all], days_old[20], 1, days_old[60], 0),
+            ([("G", ">10d"), ("G", "<30d"), accept_all], days_old[20], 2, days_old[2], 0),
+            # Disabled
+            ([("R", "*", "0"), ("A", "good*")], {"title": "Good.Show"}, 1, {"title": "Bad.Show"}, 0),
+        )
+        for n, (filters, accepted, accepted_by, rejected, rejected_by) in enumerate(cases):
+            case, feed = f"{filters} {accepted}", f"Feed{n}"
+            url = serve_feed(
+                httpserver,
+                f"/{feed}",
+                {"link": "http://example.test/accepted", **accepted},
+                {"link": "http://example.test/rejected", **rejected},
+            )
+            add_feed(feed, url, filters=[("", "", "", *rule[:2], "", *(rule[2:] or "1")) for rule in filters])
+            assert reader.process_feed(feed) == [], case
+            assert {job.link: (job.state, job.rule) for job in repo.get_feed_jobs(feed)} == {
+                "http://example.test/accepted": (RSSState.GOOD, accepted_by),
+                "http://example.test/rejected": (RSSState.BAD, rejected_by),
+            }, case
+
+    def test_job_options(self, httpserver: HTTPServer, tmp_rss):
+        """The options of the filter are used before those of the feed and the category"""
+        sabnzbd.config.ConfigCat("custom", {"pp": "3", "script": "cat.py", "priority": FORCE_PRIORITY})
+        repo, reader = tmp_rss
+        urls = {
+            category: serve_feed(httpserver, f"/{category}", {"category": category} if category else {})
+            for category in ("", "TV")
+        }
+        feed_options = {"cat": "movies", "pp": "1", "script": "feed.py", "priority": LOW_PRIORITY}
+        without_cat = {**feed_options, "cat": ""}
+        accept = ("A", "*")
+        for settings, rule, category, expected in (
+            ({}, ("", "", "", *accept, ""), "", (None, None, None, DEFAULT_PRIORITY)),
+            (feed_options, ("", "", "", *accept, ""), "TV", ("movies", 1, "feed.py", LOW_PRIORITY)),
+            (without_cat, ("", "", "", *accept, ""), "TV", ("tv", 1, "feed.py", LOW_PRIORITY)),
+            (feed_options, ("custom", "0", "rule.py", *accept, 1), "TV", ("custom", 0, "rule.py", HIGH_PRIORITY)),
+            (feed_options, ("custom", "", "", *accept, ""), "TV", ("custom", 1, "feed.py", LOW_PRIORITY)),
+            # The category is only used for the priority if no rule matched
+            ({"cat": "custom"}, ("", "", "", *accept, ""), "", ("custom", 3, "cat.py", DEFAULT_PRIORITY)),
+            ({"cat": "custom"}, ("", "", "", "A", "other", ""), "", ("custom", 3, "cat.py", FORCE_PRIORITY)),
         ):
-            root = Element("rss", version="2.0")
+            case = f"{settings} {rule} {category}"
+            add_feed(case, urls[category], filters=[(*rule, "1")], **settings)
+            reader.process_feed(case)
+            job = repo.find_job_by_url(case, LINK)
+            assert (job.cat, job.pp, job.script, job.priority) == expected, case
 
-            channel = SubElement(root, "channel")
-            SubElement(channel, "title").text = "RSS feed"
-            SubElement(channel, "description").text = "RSS feed"
-            SubElement(channel, "link").text = "https://sabnzbd.org/"
-
-            item = SubElement(channel, "item")
-
-            SubElement(item, "title").text = title
-            SubElement(item, "link").text = "http://LINK"
-            SubElement(item, "comments").text = "COMMENTS"
-            SubElement(item, "pubDate").text = "Tue, 20 May 2025 18:21:01 +0000"
-
-            guid = SubElement(item, "guid")
-            guid.set("isPermaLink", "true")
-            guid.text = uuid.uuid4().hex
-
-            # optional fields
-            if category is not None:
-                SubElement(item, "category").text = category
-
-            if size is not None:
-                SubElement(item, "size").text = str(size)
-
-            if season is not None:
-                SubElement(
-                    item,
-                    "newznab:attr",
-                    {
-                        "name": "season",
-                        "value": str(season),
-                    },
-                )
-
-            if episode is not None:
-                SubElement(
-                    item,
-                    "newznab:attr",
-                    {
-                        "name": "episode",
-                        "value": str(episode),
-                    },
-                )
-
-            xml_bytes = tostring(root, encoding="utf-8")
-
-            return xml_bytes
-
-        httpserver.expect_request("/evaluator.xml").respond_with_handler(
-            lambda request: Response(
-                build_xml_response(title=title, category=category, size=size, season=season, episode=episode),
-                status=200,
-                content_type="application/rss+xml",
-            )
-        )
-        default_category, default_pp, default_script, default_priority = defaults
-        feed_name = "Evaluator"
-        self.setup_rss(
-            feed_name,
-            httpserver.url_for("/evaluator.xml"),
-            category=default_category,
-            pp=default_pp,
-            script=default_script,
-            priority=default_priority,
-            filters=filters,
-        )
-        sabnzbd.config.ConfigCat(
-            "evaluator",
-            {
-                "pp": "3",
-                "script": "evaluator.py",
-                "priority": FORCE_PRIORITY,
-            },
-        )
-
-        # Start the RSS reader
+    def test_unknown_age(self, httpserver: HTTPServer, tmp_rss):
+        """Without a date the age rule does not apply, and the moment it was seen is stored"""
         repo, reader = tmp_rss
-        reader.process_feed(feed_name)
+        filters = [("", "", "", "G", ">10d", "", "1"), ("", "", "", "A", "*", "", "1")]
+        add_feed("Feed", serve_feed(httpserver, "/feed", {}), filters=filters)
+        reader.process_feed("Feed")
+        job = repo.find_job_by_url("Feed", LINK)
+        assert job.is_good
+        assert job.age == job.seen_at
 
-        # Is the feed processed?
-        assert repo.has_feed(feed_name)
-        job = repo.find_job_by_url(feed_name, "http://LINK")
-        assert job is not None
+    def test_age_rule(self):
+        # Without a unit it is in days
+        month = timedelta(days=30)
+        for unit, shorter, longer in (
+            ("", timedelta(days=4), timedelta(days=6)),
+            ("s", timedelta(seconds=1), timedelta(seconds=20)),
+            ("m", timedelta(minutes=4), timedelta(minutes=6)),
+            ("h", timedelta(hours=4), timedelta(hours=6)),
+            ("d", timedelta(days=4), timedelta(days=6)),
+            ("w", timedelta(weeks=4), timedelta(weeks=6)),
+            ("mo", 4 * month, 6 * month),
+            ("y", 48 * month, 72 * month),
+        ):
+            # Without a comparator it is the maximum age
+            for comparator in (">", ">=", "=>", "<", "<=", "=<", ""):
+                value = f"{comparator}5{unit}"
+                is_minimum = ">" in comparator
+                now = datetime.datetime.now(datetime.UTC)
+                assert FeedRule.age_matches(now - longer, value) is is_minimum, value
+                assert FeedRule.age_matches(now - shorter, value) is not is_minimum, value
 
-        # Check some job-data
-        for k, expected in expected_match.items():
-            actual = getattr(job, k, None)
-            assert actual == expected, f"Expected {k!r}: {actual!r} == {expected!r}"
-
-    def test_from_feed_entry_age_defaults_to_none_without_date(self):
-        """A feed item with no parseable date has age None so age filters skip it."""
-        import feedparser
-
-        xml = (
-            '<?xml version="1.0" encoding="utf-8"?>'
-            '<rss version="2.0"><channel><title>f</title><link>http://x/</link>'
-            "<description>f</description>"
-            "<item><title>No Date Item</title><link>http://LINK</link>"
-            '<enclosure url="http://LINK" length="1000" type="application/x-nzb" />'
-            "</item></channel></rss>"
-        )
-        parsed = feedparser.parse(xml)
-        entry = ResolvedEntry.from_feed_entry("feed", parsed.entries[0])
-
-        assert entry is not None
-        assert entry.age is None
-
-        # An age filter must not apply (returns None -> "go to next filter")
-        age_rule = rss.FeedRule(type="G", value=">10d")
-        assert (
-            age_rule.matches(
-                title=entry.title, category=None, size=entry.size, season=0, episode=0, rule_index=0, age=entry.age
-            )
-            is None
-        )
-
-    def test_age_comparator_aliases(self):
-        """<=, >= and the reversed =<, => behave as inclusive aliases of < and >."""
-        now = datetime.datetime.now(datetime.UTC)
-        old = now - datetime.timedelta(days=66)
-        recent = now - datetime.timedelta(days=2)
-
-        def matches(value, age):
-            return rss.FeedRule(type="G", value=value).matches(
-                title="T", category=None, size=0, season=0, episode=0, rule_index=0, age=age
-            )
-
-        # Minimum-age family: satisfied by the old item, violated by the recent one.
-        # A missing unit defaults to days, so ">30" behaves like ">30d".
-        for value in (">30d", ">=30d", "=>30d", ">30", ">=30", "=>30"):
-            assert matches(value, old) is None, value
-            assert matches(value, recent) is False, value
-
-        # Maximum-age family: satisfied by the recent item, violated by the old one.
-        # A bare value with no comparator or unit ("30") is an inclusive maximum age.
-        for value in ("<30d", "<=30d", "=<30d", "30d", "<30", "<=30", "=<30", "30"):
-            assert matches(value, recent) is None, value
-            assert matches(value, old) is False, value
-
-    def test_none_age_persists_as_fallback_and_round_trips(self, tmp_rss):
-        """The NOT NULL age column is satisfied by a fallback when age is unknown."""
-        repo, _reader = tmp_rss
-        entry = ResolvedEntry(
-            feed="feed",
-            link="http://example.test/no-age",
-            infourl=None,
-            category=None,
-            title="No age",
-            size=1000,
-            age=None,
-            season=0,
-            episode=0,
-            state=RSSState.GOOD,
-        )
-        repo.upsert(entry)
-
-        stored = repo.find_job_by_url("feed", "http://example.test/no-age")
-        assert stored is not None
-        # Persisted as a fallback (~seen_at) rather than NULL, so it reloads as a datetime.
-        # Storage is integer seconds, so compare at whole-second resolution.
-        assert stored.age is not None
-        assert int(stored.age.timestamp()) == int(entry.seen_at.timestamp())
-
-    def test_rssstore_random_crud(self, tmp_rss):
-        rnd = random.Random(123)
-        repo, _reader = tmp_rss
-        feeds, links_by_feed = _build_random_store(
-            repo,
-            rnd,
-            min_feeds=2,
-            max_feeds=3,
-            min_jobs=1,
-            max_jobs=4,
-        )
-
-        # Basic structure and accessors
-        db_feeds = set(repo.get_feeds())
-        for feed in feeds:
-            assert feed in db_feeds
-
-        for feed in feeds:
-            entries = list(repo.get_feed_jobs(feed))
-            assert {e.link for e in entries} == set(links_by_feed[feed])
-
-        # Pick one concrete feed/link to exercise per-job helpers
-        feed = feeds[0]
-        link = links_by_feed[feed][0]
-
-        job = repo.find_job_by_url(feed, link)
-        assert job is not None
-        assert job.link == link
-
-        # flag_downloaded + clear_downloaded modify status as expected
-        repo.flag_downloaded(feed, link)
-        job_after_flag = repo.find_job_by_url(feed, link)
-        assert job_after_flag is not None
-        assert job_after_flag.state is RSSState.DOWNLOADED
-        assert job_after_flag.downloaded_at is not None
-        assert job_after_flag.is_downloaded
-
-        repo.clear_downloaded(feed)
-        job_after_clear = repo.find_job_by_url(feed, link)
-        assert job_after_clear is not None
-        assert job_after_clear.state is RSSState.DOWNLOADED
-        assert job_after_clear.downloaded_at is not None
-        assert job_after_clear.archived_at is not None
-        assert job_after_clear.is_downloaded
-
-        # get_jobs should return all non-archived jobs for a feed
-        jobs_from_get_jobs = list(repo.get_feed_jobs(feed=feed))
-        assert {j.link for j in jobs_from_get_jobs} == {
-            job_link for job_link in links_by_feed[feed] if job_link is not link
-        }
-
-        # get_jobs archive should return only archived jobs for a feed
-        jobs_from_get_jobs = list(repo.get_feed_jobs(feed=feed, archive=True))
-        assert {j.link for j in jobs_from_get_jobs} == {link}
-
-        # is_duplicate should detect similar jobs in other feeds
-        duplicate_candidate = ResolvedEntry(
-            feed="other-feed",
-            link="http://example.test/other-feed/dup",
-            title=job.title,
-            infourl=job.infourl,
-            size=int(job.size * 1.02),
-            age=job.age,
-            season=job.season,
-            episode=job.episode,
-            category=job.category,
-        )
-        assert repo.is_duplicate(duplicate_candidate)
-
-        # rename_feed + clear_feed work on arbitrary feeds
-        new_feed_name = feed + "-renamed"
-        repo.rename(feed, new_feed_name)
-        feeds_after_rename = set(repo.get_feeds())
-        assert new_feed_name in feeds_after_rename
-        assert feed not in feeds_after_rename
-
-        repo.clear_feed(new_feed_name)
-        feeds_after_clear = set(repo.get_feeds())
-        assert new_feed_name not in feeds_after_clear
-
-        # delete_feed removes remaining test feeds
-        for remaining in list(feeds[1:]):
-            repo.clear_feed(remaining)
-            assert remaining not in set(repo.get_feeds())
-
-    def test_rssstore_count_feed_jobs(self, tmp_rss):
+    def test_store_jobs(self, tmp_rss):
         repo, _ = tmp_rss
-        jobs = [
-            ("A", RSSState.GOOD),
-            ("A", RSSState.GOOD),
-            ("A", RSSState.BAD),
-            ("A", RSSState.DOWNLOADED),
-            ("B", RSSState.BAD),
-        ]
-        for n, (feed, state) in enumerate(jobs):
-            repo.upsert(
-                ResolvedEntry(
-                    feed=feed,
-                    link=f"http://example.test/{n}",
-                    title=f"Title {n}",
-                    infourl=None,
-                    size=1000,
-                    age=datetime.datetime.now(datetime.UTC),
-                    season=None,
-                    episode=None,
-                    category=None,
-                    cat=None,
-                    pp=None,
-                    script=None,
-                    priority=0,
-                    rule=0,
-                    state=state,
-                )
-            )
-        assert repo.count_feed_jobs() == {
-            ("A", RSSState.GOOD): 2,
-            ("A", RSSState.BAD): 1,
-            ("A", RSSState.DOWNLOADED): 1,
-            ("B", RSSState.BAD): 1,
+        for feed in ("A", "B"):
+            for n in (1, 2):
+                repo.upsert(make_entry(feed, f"http://example.test/{n}", title=f"Title {n}"))
+            repo.flag_downloaded(feed, "http://example.test/1")
+
+        job = repo.find_job_by_url("A", "http://example.test/1")
+        assert job.is_downloaded
+        assert job.downloaded_at is not None
+        assert repo.find_job_by_url("A", "http://example.test/3") is None
+        assert [job.title for job in repo.get_feed_jobs("A", search="title 2")] == ["Title 2"]
+
+        counts = {(feed, state): 1 for feed in ("A", "B") for state in (RSSState.GOOD, RSSState.DOWNLOADED)}
+        assert repo.count_feed_jobs() == counts
+
+        # Cleared downloads are only hidden, so they are not downloaded again
+        repo.clear_downloaded("A")
+        del counts[("A", RSSState.DOWNLOADED)]
+        assert repo.count_feed_jobs() == counts
+        assert [job.link for job in repo.get_feed_jobs("A")] == ["http://example.test/2"]
+        assert [job.link for job in repo.get_feed_jobs("A", archive=True)] == ["http://example.test/1"]
+        assert repo.find_job_by_url("A", "http://example.test/1").is_downloaded
+
+        repo.clear_feed("A")
+        assert repo.get_feeds() == ["B"]
+        assert len(list(repo.get_feed_jobs("B"))) == 2
+
+    def test_rename_feed(self, tmp_rss):
+        repo, _ = tmp_rss
+        for feed, link in (("Old", "shared"), ("Old", "old"), ("New", "shared"), ("Other", "shared"), ("Other", "old")):
+            repo.upsert(make_entry(feed, link, title=f"{feed} {link}"))
+        repo.rename("Old", "New")
+        # The existing job is kept if both have the same link
+        assert {job.title for job in repo.get_feed_jobs("New")} == {"New shared", "Old old"}
+        assert {job.title for job in repo.get_feed_jobs("Other")} == {"Other shared", "Other old"}
+        assert not repo.has_feed("Old")
+
+    def test_remove_obsolete(self, tmp_rss):
+        repo, _ = tmp_rss
+        for link, state, days in (
+            ("listed", RSSState.GOOD, 8),
+            ("old-good", RSSState.GOOD, 8),
+            ("old-expired", RSSState.EXPIRED, 8),
+            ("old-downloaded", RSSState.DOWNLOADED, 8),
+            ("recent-bad", RSSState.BAD, 1),
+            ("recent-expired", RSSState.EXPIRED, 1),
+            ("recent-downloaded", RSSState.DOWNLOADED, 1),
+        ):
+            repo.upsert(make_entry("Feed", link, state=state, seen_at=NOW - timedelta(days=days)))
+
+        repo.remove_obsolete("Feed", {"listed"}, purge_downloaded=True)
+
+        assert {job.link: job.state for job in repo.get_feed_jobs("Feed")} == {
+            "listed": RSSState.GOOD,
+            "recent-bad": RSSState.EXPIRED,
+            "recent-expired": RSSState.EXPIRED,
+            "recent-downloaded": RSSState.DOWNLOADED,
         }
 
-        # Cleared downloads are archived and no longer counted
-        repo.clear_downloaded("A")
-        assert ("A", RSSState.DOWNLOADED) not in repo.count_feed_jobs()
-
-    def test_rssstore_remove_obsolete_marks_and_purges(self, tmp_rss):
-        """remove_obsolete should mark old G/B items as X and purge expired X."""
-        repo, _reader = tmp_rss
-        feed = "feed-remove"
-
-        now = datetime.datetime.now(datetime.UTC)
-        age = now - datetime.timedelta(weeks=52)
-        old_seen_at = now - datetime.timedelta(days=8)
-        new_seen_at = now - datetime.timedelta(days=1)
-
-        # Old good item that should be kept because it is part of the new_urls set
-        keep_url = "http://example.test/keep"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed,
-                link=keep_url,
-                title="keep",
-                infourl=None,
-                size=10,
-                age=age,
-                seen_at=old_seen_at,
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.GOOD,
-            )
-        )
-
-        # Old good item that is not in new_urls: should be marked X and purged
-        purge_old_g_url = "http://example.test/purge-old-g"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed,
-                link=purge_old_g_url,
-                title="old-g",
-                infourl=None,
-                size=20,
-                age=age,
-                seen_at=old_seen_at,
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.GOOD,
-            )
-        )
-
-        # Old X item should be purged directly
-        purge_old_x_url = "http://example.test/purge-old-x"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed,
-                link=purge_old_x_url,
-                title="old-x",
-                infourl=None,
-                size=30,
-                age=age,
-                seen_at=old_seen_at,
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.EXPIRED,
-            )
-        )
-
-        # Old D item should be purged directly
-        purge_old_d_url = "http://example.test/purge-old-d"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed,
-                link=purge_old_d_url,
-                title="old-d",
-                infourl=None,
-                size=30,
-                age=age,
-                seen_at=old_seen_at,
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.DOWNLOADED,
-            )
-        )
-
-        # Recent X item should be kept
-        keep_x_url = "http://example.test/keep-young-x"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed,
-                link=keep_x_url,
-                title="young-x",
-                infourl=None,
-                size=40,
-                age=age,
-                seen_at=new_seen_at,
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.EXPIRED,
-            )
-        )
-
-        # Recent D item should be kept
-        keep_d_url = "http://example.test/keep-young-d"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed,
-                link=keep_d_url,
-                title="young-d",
-                infourl=None,
-                size=40,
-                age=age,
-                seen_at=new_seen_at,
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.DOWNLOADED,
-            )
-        )
-
-        # Run remove_obsolete with only keep_url as the set of current URLs
-        repo.remove_obsolete(feed, {keep_url}, purge_downloaded=True)
-
-        jobs = {e.link: e for e in repo.get_feed_jobs(feed=feed)}
-
-        # keep_url should still exist and remain G
-        assert keep_url in jobs
-        assert jobs[keep_url].state is RSSState.GOOD
-
-        # Old G not in new_urls should have been purged entirely
-        assert purge_old_g_url not in jobs
-
-        # Old X should have been purged
-        assert purge_old_x_url not in jobs
-
-        # Old D should have been purged
-        assert purge_old_d_url not in jobs
-
-        # Young X should still exist
-        assert keep_x_url in jobs
-        assert jobs[keep_x_url].state is RSSState.EXPIRED
-
-        # Young D should still exist
-        assert keep_d_url in jobs
-        assert jobs[keep_d_url].state is RSSState.DOWNLOADED
-
-    def test_rss_is_starred_persists_and_affects_later_runs(self, httpserver: HTTPServer, tmp_rss, mocker):
-        """Initial scan should mark GOOD entries as starred and persist this across runs.
-
-        On the initial run with ignore_first=True, matching entries should be stored
-        as GOOD+initial_scan (is_starred=True) but not downloaded. On a subsequent
-        run, those same entries should still be present, still starred, and still
-        not auto-downloaded.
-        """
-        repo, reader = tmp_rss
-        feed_name = "StarredFeed"
-        # Simple feed with one tv item that will match default accept rule
-        item_xml = """
-        <item>
-            <title>Show.S01E01.720p</title>
-            <link>http://example.test/starred-episode</link>
-            <guid>http://example.test/info/starred-episode</guid>
-            <category>tv</category>
-            <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
-        </item>
-        """
-        feed_xml = f"""
-        <?xml version=\"1.0\" encoding=\"utf-8\"?>
-        <rss version=\"2.0\">
-          <channel>
-            <title>Starred</title>
-            {item_xml}
-          </channel>
-        </rss>
-        """
-
-        httpserver.expect_request("/rss_starred.xml").respond_with_data(feed_xml, content_type="application/rss+xml")
-
-        # Configure feed; no special filters needed because a default accept rule is added
-        self.setup_rss(feed_name, httpserver.url_for("/rss_starred.xml"))
-
-        # First run: ignore_first=True, download=True (scheduled-like behaviour)
-        # This should mark the entry as GOOD+initial_scan, but not download it
-        msg_first = reader.process_feed(feed_name, download=True, ignore_first=True)
-        assert msg_first == []
-
-        job_first = repo.find_job_by_url(feed_name, "http://example.test/starred-episode")
-        assert job_first is not None
-        assert job_first.state is RSSState.GOOD
-        assert job_first.is_starred  # initial_scan True + GOOD
-        assert job_first.downloaded_at is None
-
-        # Simulate a later run: readout only, no download
-        msg_second = reader.process_feed(feed_name, download=True, ignore_first=False)
-        assert msg_second == []
-
-        job_second = repo.find_job_by_url(feed_name, "http://example.test/starred-episode")
-        assert job_second is not None
-        # Still GOOD and still from initial scan
-        assert job_second.state is RSSState.GOOD
-        assert job_second.is_starred
-        # And it should still not have been auto-downloaded
-        assert job_second.downloaded_at is None
-
-        # Third phase: force download; this should clear the starred status
-        add_url_mock = mocker.patch("sabnzbd.urlgrabber.add_url")
-        msg_third = reader.process_feed(feed_name, download=True, ignore_first=False, force=True)
-        assert msg_third == []
-        assert add_url_mock.call_count == 1
-
-        job_third = repo.find_job_by_url(feed_name, "http://example.test/starred-episode")
-        assert job_third is not None
-        assert job_third.state is RSSState.DOWNLOADED
-        assert job_third.downloaded_at is not None
-        # Starred status should no longer apply once downloaded
-        assert not job_third.is_starred
-
-    def test_rssreader_multi_uri_deduplicates_entries(self, httpserver: HTTPServer, tmp_rss):
-        """A feed with multiple URIs should not create duplicate jobs for the same link."""
-        repo, reader = tmp_rss
-        shared_link = "http://example.test/shared"
-        a_only_link = "http://example.test/a-only"
-        b_only_link = "http://example.test/b-only"
-
-        item_template = """
-        <item>
-            <title>{title}</title>
-            <link>{link}</link>
-            <guid>{guid}</guid>
-            <category>tv</category>
-            <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
-        </item>
-        """
-        feed_template = """
-        <?xml version=\"1.0\" encoding=\"utf-8\"?>
-        <rss version=\"2.0\">
-        <channel>
-            <title>Multi</title>
-            {items}
-        </channel>
-        </rss>
-        """
-
-        xml_a = feed_template.format(
-            items=(
-                item_template.format(title="Shared", link=shared_link, guid="http://example.test/info/shared-a")
-                + item_template.format(title="OnlyA", link=a_only_link, guid="http://example.test/info/a-only")
-            )
-        )
-        xml_b = feed_template.format(
-            items=(
-                item_template.format(title="Shared", link=shared_link, guid="http://example.test/info/shared-b")
-                + item_template.format(title="OnlyB", link=b_only_link, guid="http://example.test/info/b-only")
-            )
-        )
-
-        httpserver.expect_request("/rss_multi_a.xml").respond_with_data(xml_a, content_type="application/rss+xml")
-        httpserver.expect_request("/rss_multi_b.xml").respond_with_data(xml_b, content_type="application/rss+xml")
-
-        feed_name = "MultiURI"
-        uri_a = httpserver.url_for("/rss_multi_a.xml")
-        uri_b = httpserver.url_for("/rss_multi_b.xml")
-        multi_uri = f"{uri_a} {uri_b}"
-
-        self.setup_rss(feed_name, multi_uri)
-
-        reader.process_feed(feed_name)
-
-        entries = list(repo.get_feed_jobs(feed=feed_name))
-        links = {e.link for e in entries}
-
-        # Shared link must only appear once
-        assert links == {shared_link, a_only_link, b_only_link}
-
-    def test_rssreader_failing_uri_does_not_block_other_uris(self, httpserver: HTTPServer, tmp_rss):
-        """An empty or failing URI must not stop the remaining URIs of the same feed."""
-        repo, reader = tmp_rss
-        good_link = "http://example.test/still-read"
-
-        empty_xml = """<?xml version="1.0" encoding="utf-8"?>
-        <rss version="2.0">
-        <channel>
-            <title>Empty</title>
-        </channel>
-        </rss>
-        """
-        good_xml = f"""<?xml version="1.0" encoding="utf-8"?>
-        <rss version="2.0">
-        <channel>
-            <title>Good</title>
-            <item>
-                <title>Some.Show.S01E01.720p</title>
-                <link>{good_link}</link>
-                <guid>http://example.test/info/still-read</guid>
-                <category>tv</category>
-                <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
-            </item>
-        </channel>
-        </rss>
-        """
-
-        httpserver.expect_request("/rss_empty.xml").respond_with_data(empty_xml, content_type="application/rss+xml")
-        httpserver.expect_request("/rss_error.xml").respond_with_data("", status=500)
-        httpserver.expect_request("/rss_good.xml").respond_with_data(good_xml, content_type="application/rss+xml")
-
-        feed_name = "PartlyFailingFeed"
-        uri_empty = httpserver.url_for("/rss_empty.xml")
-        uri_error = httpserver.url_for("/rss_error.xml")
-        uri_good = httpserver.url_for("/rss_good.xml")
-        self.setup_rss(feed_name, f"{uri_empty} {uri_error} {uri_good}")
-
-        msg = reader.process_feed(feed_name)
-
-        # Both problems are reported, but the working URI was read out
-        assert msg == [
-            "RSS Feed %s was empty" % uri_empty,
-            "Server side error (server code 500); could not get %s on %s" % (feed_name, uri_error),
-        ]
-        assert repo.find_job_by_url(feed_name, good_link) is not None
-
-    def test_purge_removed_feeds_only_drops_unconfigured_feeds(self, tmp_rss):
-        """Records should only be dropped for feeds that are no longer configured."""
-        repo, _reader = tmp_rss
-        configured_feed = "ConfiguredFeed"
-        removed_feed = "RemovedFeed"
-
-        self.setup_rss(configured_feed, "http://example.test/rss.xml")
-
-        age = datetime.datetime.now(datetime.UTC) - datetime.timedelta(weeks=52)
-        old_seen_at = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=30)
-        for feed in (configured_feed, removed_feed):
-            repo.upsert(
-                ResolvedEntry(
-                    feed=feed,
-                    link=f"http://example.test/{feed}/job",
-                    title=f"{feed} job",
-                    infourl=None,
-                    size=10,
-                    age=age,
-                    seen_at=old_seen_at,
-                    season=1,
-                    episode=1,
-                    category=None,
-                    state=RSSState.GOOD,
-                )
-            )
-
+    def test_purge_removed_feeds(self, tmp_rss):
+        repo, _ = tmp_rss
+        add_feed("Configured", "http://example.test/rss.xml")
+        for feed in ("Configured", "Removed"):
+            repo.upsert(make_entry(feed, LINK, seen_at=NOW - timedelta(days=30)))
         repo.purge_removed_feeds()
+        assert repo.get_feeds() == ["Configured"]
 
-        assert set(repo.get_feeds()) == {configured_feed}
-
-    def test_process_feed_without_readout_keeps_stored_jobs(self, httpserver: HTTPServer, tmp_rss):
-        """Replaying stored jobs (readout=False) must not expire or purge anything."""
+    def test_starred(self, httpserver: HTTPServer, tmp_rss, mocker):
+        """Matches of the first scan are starred, and only downloaded when forced"""
         repo, reader = tmp_rss
-        feed_name = "NoReadoutFeed"
-        feed_xml = """<?xml version="1.0" encoding="utf-8"?>
-        <rss version="2.0">
-          <channel>
-            <title>NoReadout</title>
-            <item>
-                <title>New.Show.S01E01.720p</title>
-                <link>http://example.test/no-readout/current</link>
-                <guid>http://example.test/info/no-readout-current</guid>
-                <category>tv</category>
-                <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
-            </item>
-          </channel>
-        </rss>
-        """
-        httpserver.expect_request("/rss_no_readout.xml").respond_with_data(feed_xml, content_type="application/rss+xml")
-        self.setup_rss(feed_name, httpserver.url_for("/rss_no_readout.xml"))
+        add_url = mocker.patch("sabnzbd.urlgrabber.add_url")
+        add_feed("Feed", serve_feed(httpserver, "/feed", {}))
 
-        now = datetime.datetime.now(datetime.UTC)
-        old_url = "http://example.test/no-readout/expired"
-        repo.upsert(
-            ResolvedEntry(
-                feed=feed_name,
-                link=old_url,
-                title="Old.Show.S01E01.720p",
-                infourl=None,
-                size=10,
-                age=now - datetime.timedelta(weeks=52),
-                seen_at=now - datetime.timedelta(days=8),
-                season=1,
-                episode=1,
-                category=None,
-                state=RSSState.EXPIRED,
+        for ignore_first in (True, False):
+            assert reader.process_feed("Feed", download=True, ignore_first=ignore_first) == []
+            job = repo.find_job_by_url("Feed", LINK)
+            assert job.is_good
+            assert job.is_starred
+            assert job.downloaded_at is None
+        add_url.assert_not_called()
+
+        assert reader.process_feed("Feed", download=True, force=True) == []
+        add_url.assert_called_once()
+        job = repo.find_job_by_url("Feed", LINK)
+        assert job.is_downloaded
+        assert job.downloaded_at is not None
+        assert not job.is_starred
+
+    def test_scheduled_run(self, httpserver: HTTPServer, tmp_rss, mocker):
+        """Only reads the enabled feeds, and does not download what was already in a new feed"""
+        repo, reader = tmp_rss
+        add_url = mocker.patch("sabnzbd.urlgrabber.add_url")
+        url = serve_feed(httpserver, "/feed", {})
+        add_feed("Enabled", url, enable="1")
+        add_feed("Disabled", url, enable="0")
+        reader.run()
+        assert [(job.feed, job.is_starred) for job in repo.get_feed_jobs()] == [("Enabled", True)]
+        add_url.assert_not_called()
+
+    def test_multiple_uris(self, httpserver: HTTPServer, tmp_rss):
+        """The same release on two indexers is one job, with at most 5% difference in size"""
+        repo, reader = tmp_rss
+        urls = [
+            serve_feed(
+                httpserver,
+                f"/{indexer}",
+                {"title": "Shared", "link": "http://example.test/shared"},
+                {"title": "Release", "link": f"http://example.test/release-{indexer}", "size": release_size},
+                {"title": "Other", "link": f"http://example.test/other-{indexer}", "size": other_size},
             )
-        )
+            for indexer, release_size, other_size in (("a", 1000, 1000), ("b", 1040, 1060))
+        ]
+        add_feed("Feed", *urls)
+        reader.process_feed("Feed")
+        assert sorted(job.link.rpartition("/")[2] for job in repo.get_feed_jobs("Feed")) == [
+            "other-a",
+            "other-b",
+            "release-a",
+            "shared",
+        ]
 
-        assert reader.process_feed(feed_name, readout=False) == []
-        assert repo.find_job_by_url(feed_name, old_url) is not None
+    def test_failing_uri(self, httpserver: HTTPServer, tmp_rss):
+        """The other URIs are still read out, but links that are missing are not removed"""
+        repo, reader = tmp_rss
+        httpserver.expect_request("/error").respond_with_data("", status=500)
+        httpserver.expect_request("/login").respond_with_data("", status=401)
+        uris = [
+            serve_feed(httpserver, "/empty"),
+            httpserver.url_for("/error"),
+            httpserver.url_for("/login"),
+            serve_feed(httpserver, "/good", {}),
+        ]
+        add_feed("Feed", *uris)
+        old_link = "http://example.test/old"
+        repo.upsert(make_entry("Feed", old_link, state=RSSState.DOWNLOADED, seen_at=NOW - timedelta(days=30)))
 
-        # A real readout does not find the link anymore, so it gets purged
-        assert reader.process_feed(feed_name, readout=True) == []
-        assert repo.find_job_by_url(feed_name, old_url) is None
+        assert reader.process_feed("Feed") == [
+            f"RSS Feed {uris[0]} was empty",
+            f"Server side error (server code 500); could not get Feed on {uris[1]}",
+            f"Do not have valid authentication for feed {uris[2]}",
+        ]
+        assert {job.link for job in repo.get_feed_jobs("Feed")} == {LINK, old_link}
 
+    def test_expired_jobs(self, httpserver: HTTPServer, tmp_rss):
+        """Only a readout can purge expired jobs, or restore them if they are listed again"""
+        repo, reader = tmp_rss
+        add_feed("Feed", serve_feed(httpserver, "/feed", {}))
+        old_link = "http://example.test/old"
+        for link in (LINK, old_link):
+            repo.upsert(make_entry("Feed", link, state=RSSState.EXPIRED, seen_at=NOW - timedelta(days=8)))
+
+        expired = {LINK: RSSState.EXPIRED, old_link: RSSState.EXPIRED}
+        for readout, expected in ((False, expired), (True, {LINK: RSSState.GOOD})):
+            assert reader.process_feed("Feed", readout=readout) == []
+            assert {job.link: job.state for job in repo.get_feed_jobs("Feed")} == expected, readout
+
+    @pytest.mark.config({"email_rss": True})
     def test_downloaded_item_still_in_feed_is_not_redownloaded(self, httpserver: HTTPServer, tmp_rss, mocker):
         """An item that stays in the feed must survive the retention period and not be grabbed twice."""
         repo, reader = tmp_rss
-        feed_name = "LongLivedFeed"
-        link = "http://example.test/long-lived"
-        feed_xml = f"""<?xml version="1.0" encoding="utf-8"?>
-        <rss version="2.0">
-          <channel>
-            <title>LongLived</title>
-            <item>
-                <title>Show.S01E01.720p</title>
-                <link>{link}</link>
-                <guid>http://example.test/info/long-lived</guid>
-                <category>tv</category>
-                <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
-            </item>
-          </channel>
-        </rss>
-        """
-        httpserver.expect_request("/rss_long_lived.xml").respond_with_data(feed_xml, content_type="application/rss+xml")
-        self.setup_rss(feed_name, httpserver.url_for("/rss_long_lived.xml"))
-
+        add_feed("Feed", serve_feed(httpserver, "/feed", {}))
         add_url = mocker.patch("sabnzbd.urlgrabber.add_url")
-        assert reader.process_feed(feed_name, download=True, force=True) == []
-        assert add_url.call_count == 1
-        assert repo.find_job_by_url(feed_name, link).state is RSSState.DOWNLOADED
+        rss_mail = mocker.patch("sabnzbd.emailer.rss_mail")
+        assert reader.process_feed("Feed", download=True) == []
+        add_url.assert_called_once()
 
         # Pretend the item was downloaded longer ago than the retention period, while
         # it is still being served by the feed
-        stale = int((datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=30)).timestamp())
-        repo.db.execute("UPDATE rss SET seen_at = ? WHERE feed = ?", (stale, feed_name))
+        stale = int((NOW - timedelta(days=30)).timestamp())
+        repo.db.execute("UPDATE rss SET seen_at = ?", (stale,))
 
-        # Still being listed should refresh seen_at instead of purging the job
-        assert reader.process_feed(feed_name, download=True) == []
-        job = repo.find_job_by_url(feed_name, link)
-        assert job is not None
-        assert job.state is RSSState.DOWNLOADED
-        assert job.seen_at.timestamp() > stale
-
-        # And it must not be picked up as a new job on the next scans
-        assert reader.process_feed(feed_name, download=True) == []
-        assert add_url.call_count == 1
+        # Still being listed should refresh seen_at instead of purging the job,
+        # so it must not be picked up as a new job on the next scans
+        for _ in range(2):
+            assert reader.process_feed("Feed", download=True) == []
+            job = repo.find_job_by_url("Feed", LINK)
+            assert job.is_downloaded
+            assert job.seen_at.timestamp() > stale
+        add_url.assert_called_once()
+        rss_mail.assert_called_once_with("Feed", ["Show.S01E01.720p"])
 
     @pytest.mark.parametrize("fetch_duplicates", [False, True])
-    def test_fetch_duplicates_skips_placeholder_dup_check(
-        self, httpserver: HTTPServer, tmp_rss, mocker, fetch_duplicates
-    ):
+    def test_download_settings(self, httpserver: HTTPServer, tmp_rss, mocker, fetch_duplicates):
         _, reader = tmp_rss
-        feed_name = "CartFeed"
-        feed_xml = """<?xml version="1.0" encoding="utf-8"?>
-        <rss version="2.0">
-          <channel>
-            <title>Cart</title>
-            <item>
-                <title>Show.S01E01.720p</title>
-                <link>http://example.test/cart-item</link>
-                <guid>http://example.test/info/cart-item</guid>
-                <category>tv</category>
-                <pubDate>Wed, 01 Jan 2025 00:00:00 GMT</pubDate>
-            </item>
-          </channel>
-        </rss>
-        """
-        httpserver.expect_request("/rss_cart.xml").respond_with_data(feed_xml, content_type="application/rss+xml")
-        self.setup_rss(feed_name, httpserver.url_for("/rss_cart.xml"))
-        sabnzbd.config.get_rss()[feed_name].fetch_duplicates.set(fetch_duplicates)
-
+        add_feed(
+            "Feed",
+            serve_feed(httpserver, "/feed", {}),
+            filters=[("tv", "1", "rss.py", "A", "*", HIGH_PRIORITY, "1")],
+            fetch_duplicates=fetch_duplicates,
+        )
         add_url = mocker.patch("sabnzbd.urlgrabber.add_url")
-        reader.process_feed(feed_name, download=True, force=True)
-        add_url.assert_called_once()
-        assert add_url.call_args.kwargs["dup_check"] is (not fetch_duplicates)
-
+        reader.process_feed("Feed", download=True)
         # Same for the manual Download button
-        add_url.reset_mock()
-        request = mock_request(method="POST", params={"feed": feed_name, "url": "http://example.test/cart-item"})
-        interface.config_rss_download(request)
-        add_url.assert_called_once()
-        assert add_url.call_args.kwargs["dup_check"] is (not fetch_duplicates)
+        params = {"feed": "Feed", "url": LINK, "nzbname": "Show.S01E01.720p"}
+        interface.config_rss_download(mock_request(method="POST", params=params))
+
+        expected_call = mocker.call(
+            LINK,
+            pp=1,
+            script="rss.py",
+            cat="tv",
+            priority=HIGH_PRIORITY,
+            nzbname="Show.S01E01.720p",
+            nzo_info={"RSS": "Feed"},
+            dup_check=not fetch_duplicates,
+        )
+        assert add_url.call_args_list == [expected_call, expected_call]
 
     # Newznab category lists contain commas, so each URL must stay intact
     FEED_URIS = ["http://example.test/rss?t=5030,5040", "http://other.test/rss"]
 
     def test_add_feed_with_multiple_uris(self, tmp_rss, mocker):
-        self.setup_rss("Existing", "http://example.test/existing")
+        add_feed("Existing", "http://example.test/existing")
         mocker.patch("sabnzbd.config.save_config")
         mocker.patch.object(sabnzbd, "RSSReader", create=True)
         params = MultiDict(
@@ -1321,7 +506,7 @@ class TestRSS:
         assert "NoUrl" not in sabnzbd.config.get_rss()
 
     def test_save_feed_with_multiple_uris(self, mocker):
-        self.setup_rss("Feed", "http://example.test/old")
+        add_feed("Feed", "http://example.test/old")
         sabnzbd.config.get_rss()["Feed"].enable.set(True)
         mocker.patch("sabnzbd.config.save_config")
         params = MultiDict([("feed", "Feed"), ("uri", self.FEED_URIS[0]), ("uri", ""), ("uri", self.FEED_URIS[1])])
@@ -1338,7 +523,7 @@ class TestRSS:
         assert feed.enable()
 
     def test_update_feed_keeps_uris(self, mocker):
-        self.setup_rss("Feed", "http://example.test/old")
+        add_feed("Feed", "http://example.test/old")
         sabnzbd.config.get_rss()["Feed"].uri.set(self.FEED_URIS)
         mocker.patch("sabnzbd.config.save_config")
         params = MultiDict([("feed", "Feed"), ("priority", "1")])

@@ -32,6 +32,7 @@ from werkzeug import Response
 
 import sabnzbd
 import sabnzbd.cfg as cfg
+import sabnzbd.config as config
 import sabnzbd.urlgrabber as urlgrabber
 from sabnzbd.constants import DEF_NETWORKING_TIMEOUT, HIGH_PRIORITY, MAX_URL_FETCHES, DuplicateStatus, Status
 from sabnzbd.misc import create_https_certificates
@@ -89,7 +90,7 @@ class TestURLGrabber:
             return self.add_result, []
 
         mocker.patch("sabnzbd.nzbparser.add_nzbfile", side_effect=add_nzbfile)
-        mocker.patch("sabnzbd.notifier.send_notification")
+        self.send_notification = mocker.patch("sabnzbd.notifier.send_notification")
         self.nzb_queue = mocker.patch("sabnzbd.NzbQueue", create=True)
 
         # Record how long the URLGrabber would sleep before the first job goes to the pool, without really waiting
@@ -153,6 +154,7 @@ class TestURLGrabber:
     def assert_failed(self, nzo, msg):
         self.nzb_queue.fail_to_history.assert_called_once_with(nzo)
         assert msg in nzo.fail_msg
+        assert nzo.final_name == nzo.url
 
     # The request
 
@@ -245,6 +247,9 @@ class TestURLGrabber:
             ("/api", {"Content-Disposition": "attachment; filename=/what/ever/job.nzb"}, "job.nzb"),
             ("/api", {"Content-Disposition": 'attachment; filename="api?t=get&nzbname=job.nzb"'}, "job.nzb"),
             ("/api", {"Content-Disposition": "attachment; filename="}, "api.nzb"),
+            # Never outside of the folder, or hidden
+            ("/api", {"X-DNZB-Name": "../evil.nzb"}, ".._evil.nzb"),
+            ("/api", {"Content-Disposition": "attachment; filename=.job.nzb"}, "job.nzb"),
         ],
     )
     def test_filename(self, path, headers, filename):
@@ -298,9 +303,9 @@ class TestURLGrabber:
     def test_job_settings(self):
         settings = {"cat": "tv", "script": "script.py", "priority": HIGH_PRIORITY, "password": "secret", "nzo_id": "id"}
         url = self.respond()
-        self.grab(url, custom_name="My job", **settings)
+        self.grab(url, custom_name="My job", repair=True, unpack=True, delete=False, **settings)
         kwargs = self.added[0][2]
-        assert kwargs.items() >= {**settings, "nzbname": "My job", "url": url, "keep": False}.items()
+        assert kwargs.items() >= {**settings, "pp": 2, "nzbname": "My job", "url": url, "keep": False}.items()
 
     @pytest.mark.parametrize("duplicate, dup_check", [(None, True), (DuplicateStatus.DUPLICATE_IGNORED, False)])
     def test_duplicate_check(self, duplicate, dup_check):
@@ -342,6 +347,21 @@ class TestURLGrabber:
         """Fails directly, no matter what the headers claim"""
         headers = {"Retry-After": "120", "X-DNZB-Name": "job.nzb"}
         self.assert_failed(self.grab(self.respond("/api", data=data, status=status, headers=headers)), msg)
+
+    def test_failure_details(self, mocker):
+        """What the user sees in the history, the notification and the mail"""
+        cfg.email_endjob.set(1)
+        badfetch_mail = mocker.patch("sabnzbd.emailer.badfetch_mail")
+        config.ConfigCat("custom", {"script": "cat.py"})
+        url = self.respond(status=404)
+        nzo = self.grab(url, cat="custom", custom_name="My job", nzo_info={"RSS": "Feed"})
+        msg = "URL Fetching failed; File not on server"
+        assert nzo.final_name == f"My job - {url}"
+        assert nzo.fail_msg == msg
+        assert nzo.unpack_info == {"RSS": ["Feed"], "Source": [url, msg]}
+        assert nzo.script == "cat.py"
+        self.send_notification.assert_called_once_with("URL Fetching failed; ", f"{msg}\n{url}", "failed", "custom")
+        badfetch_mail.assert_called_once_with(msg, url)
 
     @pytest.mark.parametrize("headers", [{"Content-Length": "1000"}, {"Content-Encoding": "gzip"}])
     def test_unreadable_response(self, headers):
@@ -500,17 +520,29 @@ class TestAddUrl:
         self.nzb_queue.add.return_value = "nzo_id"
         self.url_grabber = mocker.patch("sabnzbd.URLGrabber", create=True)
 
-    def test_add(self):
+    def test_add(self, mocker):
+        mocker.patch("sabnzbd.nzb.object.is_valid_script", return_value=True)
+        settings = {"pp": 1, "script": "script.py", "cat": "tv", "priority": HIGH_PRIORITY, "password": "secret"}
+        nzo_info = {"RSS": "Feed"}
         # Surrounding spaces are easily added when copying a URL
-        assert urlgrabber.add_url(" %s " % self.URL) == (AddNzbFileResult.OK, ["nzo_id"])
+        result = urlgrabber.add_url(" %s " % self.URL, nzbname="My job", nzo_info=nzo_info, **settings)
+        assert result == (AddNzbFileResult.OK, ["nzo_id"])
         future_nzo = self.nzb_queue.add.call_args.args[0]
         assert future_nzo.futuretype
-        assert future_nzo.url == self.URL
+        assert {name: getattr(future_nzo, name) for name in settings} == settings
+        assert (future_nzo.url, future_nzo.custom_name, future_nzo.nzo_info) == (self.URL, "My job", nzo_info)
         self.url_grabber.add.assert_called_once_with(self.URL, future_nzo)
 
     def test_not_a_url(self):
         assert urlgrabber.add_url("ftp://host/get.nzb") == (AddNzbFileResult.NO_FILES_FOUND, [])
         self.url_grabber.add.assert_not_called()
+
+    def test_duplicate_check(self, mocker):
+        check = mocker.patch.object(NzbObject, "duplicate_check")
+        for dup_check in (True, False):
+            check.reset_mock()
+            urlgrabber.add_url(self.URL, nzbname="My job", dup_check=dup_check)
+            assert check.called == dup_check
 
     def test_duplicate(self, mocker):
         mocker.patch("sabnzbd.urlgrabber.NzbObject", side_effect=NzbRejected)

@@ -29,7 +29,6 @@ import socket
 import socketserver
 import threading
 import time
-from unittest import mock, TestCase
 from urllib.parse import unquote_plus
 
 import pytest
@@ -38,151 +37,81 @@ from pytest_httpserver import HTTPServer
 
 from sabnzbd.notifier import send_notification, send_apprise, NOTIFICATION_TYPES
 import sabnzbd.cfg as cfg
-from sabnzbd.config import Option
+from sabnzbd.config import get_config
 
 
-class TestNotifier(TestCase):
-    @mock.patch("sabnzbd.DIR_PROG")
-    @mock.patch("apprise.Apprise.notify")
-    @mock.patch("apprise.Apprise.add")
-    def test_send_apprise_notification(self, mock_add, mock_notify, mock_sabdir):
-        """
-        Test send_apprise() outside of threading call to verify it handles requests properly
-        """
+class TestNotifier:
+    URLS = "json://localhost, xml://localhost, pbul://credentials"
 
-        #
-        # Mocks below pertain to testing
-        #
-
-        # Asset just needs to be anything at all
-        mock_sabdir.return_value = "/tmp"
+    @pytest.fixture(autouse=True)
+    def setup_apprise(self, mocker):
+        self.add = mocker.patch("apprise.Apprise.add", return_value=True)
+        self.notify = mocker.patch("apprise.Apprise.notify", return_value=True)
         cfg.apprise_enable.set(True)
-        urls = ", ".join(
-            [
-                "json://localhost",
-                "xml://localhost",
-                "pbul://credentials",
-            ]
-        )
-        cfg.apprise_urls.set(urls)
-        mock_notify.return_value = True
+        cfg.apprise_urls.set(self.URLS)
 
-        # Startup is disabled by default
-        assert send_apprise("title", "body", "startup") == ""
-        assert mock_notify.call_count == 0
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
+    def assert_sent(self, urls: str | None, notification_type: str, **kwargs):
+        """Send it and check to which URLs it went, None if it should not be sent"""
+        self.add.reset_mock()
+        self.notify.reset_mock()
+        assert send_apprise("title", "body", notification_type, **kwargs) == ""
+        assert self.notify.call_count == (urls is not None)
+        assert [call.args for call in self.add.call_args_list] == ([(urls,)] if urls else [])
 
-        cfg.apprise_target_startup_enable.set(True)
-        assert send_apprise("title", "body", "startup") == ""
-        assert mock_notify.call_count == 1
-        mock_add.assert_called_once_with(urls)
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
+    def test_targets(self):
+        # Only some types are enabled by default
+        self.assert_sent(None, "startup")
+        self.assert_sent(self.URLS, "complete")
+        self.assert_sent(None, "garbage_type")
 
-        for attr in dir(cfg):
-            # Enable all of our apprise attributes
-            if isinstance(getattr(cfg, attr), Option) and re.match("^apprise_target_.+_enable$", attr):
-                getattr(cfg, attr).set(True)
+        for notification_type in NOTIFICATION_TYPES:
+            get_config("apprise", f"apprise_target_{notification_type}_enable").set(True)
+            self.assert_sent(self.URLS, notification_type)
 
-        for t in NOTIFICATION_TYPES.keys():
-            mock_notify.reset_mock()
-            mock_add.reset_mock()
-            assert send_apprise("title", "body", t) == ""
-            assert mock_notify.call_count == 1
-            assert mock_add.call_count == 1
-            mock_add.assert_called_once_with(urls)
-
-        # Garbage in, get's garbage out
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
-        assert send_apprise("title", "body", "garbage_type") == ""
-        # Nothing sent
-        assert mock_notify.call_count == 0
-        assert mock_add.call_count == 0
-
-        # No URLs defined
-        cfg.apprise_urls.set("")
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
-        assert send_apprise("title", "body", "other") == ""
-        assert mock_notify.call_count == 0
-        assert mock_add.call_count == 0
-
-        # Special Targets
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
+        # The URLs of the type are used instead of the general ones, which are optional
         cfg.apprise_target_other.set("xml://custom/other")
-        assert send_apprise("title", "body", "other") == ""
-        assert mock_notify.call_count == 1
-        assert mock_add.call_count == 1
-        # Target value over-rides; this tests that a user can provide
-        # over-rides to the Apprise URLs
-        mock_add.assert_called_once_with("xml://custom/other")
+        self.assert_sent("xml://custom/other", "other")
+        cfg.apprise_urls.set("")
+        self.assert_sent("xml://custom/other", "other")
+        self.assert_sent(None, "startup")
 
-        # Over-ride is still set even if general URLS are provided
-        cfg.apprise_urls.set(urls)
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
-        assert send_apprise("title", "body", "other") == ""
-        assert mock_notify.call_count == 1
-        assert mock_add.call_count == 1
-        # Target value over-rides; this tests that a user can provide
-        # over-rides to the Apprise URLs
-        mock_add.assert_called_once_with("xml://custom/other")
+        # Test button, with settings that are not saved yet
+        self.assert_sent("json://test", "other", test={"apprise_urls": "json://test"})
 
-        # Test case where notify() fails
-        mock_notify.return_value = False
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
-        # A non-string is returned
-        assert send_apprise("title", "body", "other") != ""
-        assert mock_notify.call_count == 1
-        assert mock_add.call_count == 1
+    def test_notify_type(self):
+        """Services use it for the icon or color"""
+        for notification_type, notify_type in (
+            ("complete", "success"),
+            ("failed", "failure"),
+            ("disk_full", "warning"),
+            ("other", "info"),
+        ):
+            send_apprise("title", "body", notification_type, test={"apprise_urls": self.URLS})
+            assert self.notify.call_args.kwargs["notify_type"] == notify_type, notification_type
 
-        # Test other exception handlings
-        mock_notify.return_value = None
-        mock_notify.side_effect = AttributeError
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
-        # A non-string is returned
-        assert send_apprise("title", "body", "other") != ""
-        assert mock_notify.call_count == 1
-        assert mock_add.call_count == 1
+    def test_failure(self):
+        self.notify.return_value = False
+        assert send_apprise("title", "body", "other") == "Failed to send one or more Apprise Notifications"
+        self.notify.side_effect = AttributeError
+        assert send_apprise("title", "body", "other") == "Failed to send Apprise message"
 
-        # Test Mode
-        # Return the status to being a proper return value
-        mock_notify.return_value = True
-        mock_notify.side_effect = None
-        mock_notify.reset_mock()
-        mock_add.reset_mock()
-        # Download is enabled by default; set Test flag
-        assert send_apprise("title", "body", "download", test={"apprise_urls": urls}) == ""
-        assert mock_notify.call_count == 1
-        assert mock_add.call_count == 1
-        mock_add.assert_called_once_with(urls)
-
-    @mock.patch("threading.Thread.start")
-    def test_send_notification_as_apprise(self, mock_thread):
-        """
-        Test send_apprise() inside it's threaded check environment
-        """
-
-        # Set up our config the way we want it
-        cfg.apprise_enable.set(True)
-        cfg.apprise_urls.set("okay://")
-
-        # startup is disabled by default
-        assert not cfg.apprise_target_startup_enable.get()
-        send_notification("title", "body", "startup")
-        assert mock_thread.call_count == 0
-        mock_thread.reset_mock()
-
-        cfg.apprise_target_startup_enable.set(True)
-        assert cfg.apprise_target_startup_enable.get()
-        send_notification("title", "body", "startup")
-        assert mock_thread.call_count == 1
-        mock_thread.reset_mock()
+    def test_send_notification(self, mocker):
+        # Without really starting a thread
+        mocker.patch("threading.Thread.start", threading.Thread.run)
+        send = mocker.patch("sabnzbd.notifier.send_apprise")
+        cfg.apprise_cats.set(["tv"])
+        for enabled, notification_type, category, is_sent in (
+            (True, "complete", "tv", True),
+            (True, "complete", None, True),
+            (True, "complete", "movies", False),
+            (True, "startup", "tv", False),
+            (False, "complete", "tv", False),
+        ):
+            cfg.apprise_enable.set(enabled)
+            send.reset_mock()
+            send_notification("title", "body", notification_type, category)
+            expected = [mocker.call("title", "body", notification_type)] if is_sent else []
+            assert send.call_args_list == expected, (enabled, notification_type, category)
 
 
 class FakeMqttHandler(socketserver.StreamRequestHandler):
