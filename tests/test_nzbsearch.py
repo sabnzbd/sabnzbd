@@ -22,11 +22,10 @@ tests.test_nzbsearch - Testing sabnzbd.nzbsearch
 import json
 import os
 import xml.etree.ElementTree as ET
-from dataclasses import fields
 from datetime import datetime, UTC
-from unittest.mock import Mock
 
 import pytest
+import requests
 from pytest_httpserver import HTTPServer
 from starlette.datastructures import QueryParams
 from werkzeug import Response
@@ -35,8 +34,8 @@ import sabnzbd.api as api
 import sabnzbd.config as config
 import sabnzbd.interface as interface
 import sabnzbd.nzbsearch as nzbsearch
-from sabnzbd.misc import get_base_url
-from tests.testhelper import SAB_DATA_DIR, run_async
+import sabnzbd.cfg as cfg
+from tests.testhelper import SAB_DATA_DIR, mock_request, run_async
 
 
 def _data(name: str) -> bytes:
@@ -45,41 +44,35 @@ def _data(name: str) -> bytes:
 
 
 def _make_indexer_config(
-    name: str, httpserver: HTTPServer, mount: str = "", api_key: str = "KEY"
+    name: str, httpserver: HTTPServer, mount: str = "", enable: bool = True
 ) -> config.ConfigIndexer:
     return config.ConfigIndexer(
         name,
         {
             "host": httpserver.url_for(mount).rstrip("/"),
             "api_path": "/api",
-            "api_key": api_key,
-            "enable": True,
+            "api_key": "KEY",
+            "enable": enable,
         },
     )
 
 
-def _make_indexer(name: str, httpserver: HTTPServer, mount: str = "", api_key: str = "KEY") -> nzbsearch.Indexer:
-    return nzbsearch.indexer_from_config(_make_indexer_config(name, httpserver, mount, api_key))
-
-
-def _route(httpserver: HTTPServer, mount: str, results_file: str):
+def _route(httpserver: HTTPServer, mount: str, results_file: str, total: int = 2):
     """Answer t=caps and t=search for one mounted indexer path"""
+    results = _data(results_file).replace(b'total="2"', b'total="%d"' % total)
 
     def handler(request):
         function = request.args.get("t")
         if function == "caps":
             return Response(_data("nzbsearch_caps.xml"), content_type="application/xml")
         if function == "search":
-            return Response(_data(results_file), content_type="application/rss+xml")
+            return Response(results, content_type="application/rss+xml")
         return Response("<error code='202' description='No such function'/>", status=200)
 
     httpserver.expect_request(mount + "/api").respond_with_handler(handler)
 
 
 class TestUrlBuilder:
-    def test_base_domain_accepts_scheme_less_host(self):
-        assert get_base_url("api.example.com") == "example.com"
-
     def test_adds_scheme_and_path(self):
         indexer = nzbsearch.Indexer("x", "api.example.com", "api", "K")
         url = indexer._build_url(t="search", apikey="K", q="x y")
@@ -98,27 +91,32 @@ class TestUrlBuilder:
 
 class TestParsing:
 
-    def test_parse_results_fields(self):
+    def test_parse_results(self):
         indexer = nzbsearch.Indexer("a", "https://api.example.com", "/api", "KEY")
         indexer.fetch = lambda **_: nzbsearch.parse_xml_response(_data("nzbsearch_results_a.xml"))
         results, total = indexer.search("Ubuntu")
         assert total == 2
-        first = results[0]
-        assert first.title == "Ubuntu.22.04.Desktop.amd64-ISO"
-        assert first.url.endswith("aaa1.nzb&apikey=AKEY")
-        assert first.baselink == "example.com"
-        assert first.size_str
-        assert isinstance(first.age, datetime)
-        assert results[1].password is True
-        assert [item.name for item in fields(nzbsearch.SearchResult)] == [
-            "title",
-            "url",
-            "baselink",
-            "size_str",
-            "age",
-            "category",
-            "details_url",
-            "password",
+        assert results == [
+            nzbsearch.SearchResult(
+                title="Ubuntu.22.04.Desktop.amd64-ISO",
+                url="https://a.example.com/getnzb/aaa1.nzb&apikey=AKEY",
+                baselink="example.com",
+                size_str="2.8 GB",
+                age=datetime(2024, 9, 2, 11, 30, tzinfo=UTC),
+                category="PC > ISO",
+                details_url="https://a.example.com/details/aaa1#comments",
+                password=False,
+            ),
+            nzbsearch.SearchResult(
+                title="Some.Show.S01E01.1080p.WEB.H264-GRP",
+                url="https://a.example.com/getnzb/aaa2.nzb&apikey=AKEY",
+                baselink="example.com",
+                size_str="762.9 MB",
+                age=datetime(2024, 9, 3, 8, 45, tzinfo=UTC),
+                category="TV > HD",
+                details_url="",
+                password=True,
+            ),
         ]
 
     def test_newznab_error_message(self):
@@ -166,98 +164,57 @@ class TestParsing:
         assert results[0].details_url == expected
 
 
-class TestNzbIndexerSearch:
-    def test_adding_disabled_indexer_stays_disabled(self, monkeypatch):
-        request = Mock()
-        request.state.params = QueryParams({"name": "example", "host": "api.example.test", "api_key": "KEY"})
+class TestIndexerConfig:
+    @pytest.fixture(autouse=True)
+    def no_config_file(self, monkeypatch):
         monkeypatch.setattr(config, "save_config", lambda: None)
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", lambda: None)
 
-        interface.config_nzbsearch_add_indexer(request)
+    @staticmethod
+    def post(handler, **params):
+        handler(mock_request(method="POST", params=QueryParams(params)))
 
-        assert not config.get_config("indexers", "example").enable()
+    def test_add_indexers(self):
+        # Multiple indexers can be on the same server, and without the switch they are disabled
+        for name, port, switch in (("local-a", 8080, {}), ("local-b", 9090, {"enable": "1"})):
+            host = f"http://192.168.1.5:{port}"
+            self.post(interface.config_nzbsearch_add_indexer, name=name, host=host, api_key="KEY", **switch)
+        assert [(name, indexer.host(), indexer.enable()) for name, indexer in config.get_indexers().items()] == [
+            ("local-a", "http://192.168.1.5:8080", False),
+            ("local-b", "http://192.168.1.5:9090", True),
+        ]
 
-    def test_adding_indexer_with_colliding_domain_uses_distinct_names(self, monkeypatch):
-        # Two indexers can share a root domain (two local instances, or accounts on
-        # both api.x.com and x.com) - the explicit name, not the host, is the identifier
-        monkeypatch.setattr(config, "save_config", lambda: None)
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", lambda: None)
+    def test_rename_indexer(self):
+        """The old name is kept if the new name is already used"""
+        for name in ("alpha", "beta"):
+            config.ConfigIndexer(name, {"host": f"{name}.test", "api_key": "KEY"})
+        for new_name, names in (("beta", {"alpha", "beta"}), ("renamed", {"renamed", "beta"})):
+            self.post(interface.config_nzbsearch_save_indexer, indexer="alpha", name=new_name, host="alpha.test")
+            assert set(config.get_indexers()) == names
+            assert config.get_config("indexers", "beta").host() == "beta.test"
+        assert config.get_config("indexers", "renamed").host() == "alpha.test"
 
-        request_one = Mock()
-        request_one.state.params = QueryParams({"name": "local-a", "host": "http://192.168.1.5:8080", "api_key": "KEY"})
-        interface.config_nzbsearch_add_indexer(request_one)
-
-        request_two = Mock()
-        request_two.state.params = QueryParams({"name": "local-b", "host": "http://192.168.1.5:9090", "api_key": "KEY"})
-        interface.config_nzbsearch_add_indexer(request_two)
-
-        assert config.get_config("indexers", "local-a").host() == "http://192.168.1.5:8080"
-        assert config.get_config("indexers", "local-b").host() == "http://192.168.1.5:9090"
-
-    def test_saving_indexer_with_new_name_renames_it(self, monkeypatch):
+    def test_changes_clear_category_cache(self):
         config.ConfigIndexer("example", {"host": "example.test", "api_key": "KEY", "enable": True})
-        request = Mock()
-        request.state.params = QueryParams(
-            {"indexer": "example", "name": "renamed", "host": "example.test", "api_key": "KEY", "enable": "1"}
-        )
-        monkeypatch.setattr(config, "save_config", lambda: None)
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", lambda: None)
+        for change, params in (
+            (interface.config_nzbsearch_toggle_indexer, {"name": "example"}),
+            (interface.config_nzbsearch_save_indexer, {"indexer": "example", "name": "example", "host": "new.test"}),
+            (interface.config_nzbsearch_add_indexer, {"name": "other", "host": "other.test"}),
+            (interface.config_nzbsearch_del_indexer, {"indexer": "other"}),
+        ):
+            nzbsearch.CATEGORY_CACHE.set([])
+            self.post(change, **params)
+            assert nzbsearch.CATEGORY_CACHE.get() is None, change
 
-        interface.config_nzbsearch_save_indexer(request)
+        nzbsearch.CATEGORY_CACHE.set([])
+        api.handle_indexer_api(QueryParams({"name": "example", "host": "updated.test"}))
+        assert nzbsearch.CATEGORY_CACHE.get() is None
+        assert config.get_config("indexers", "example").host() == "updated.test"
 
-        assert config.get_config("indexers", "example") is None
-        assert config.get_config("indexers", "renamed").host() == "example.test"
-
-    def test_saving_indexer_with_colliding_new_name_keeps_old_name(self, monkeypatch):
-        config.ConfigIndexer("alpha", {"host": "alpha.test", "api_key": "KEY", "enable": True})
-        config.ConfigIndexer("beta", {"host": "beta.test", "api_key": "KEY", "enable": True})
-        request = Mock()
-        request.state.params = QueryParams(
-            {"indexer": "alpha", "name": "beta", "host": "alpha.test", "api_key": "KEY", "enable": "1"}
-        )
-        monkeypatch.setattr(config, "save_config", lambda: None)
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", lambda: None)
-
-        interface.config_nzbsearch_save_indexer(request)
-
-        assert config.get_config("indexers", "alpha").host() == "alpha.test"
-        assert config.get_config("indexers", "beta").host() == "beta.test"
-
-    def test_toggling_indexer_updates_its_enabled_state(self, monkeypatch):
+    def test_toggle_indexer(self):
         config.ConfigIndexer("example", {"host": "example.test", "api_key": "KEY", "enable": True})
-        request = Mock()
-        request.state.params = QueryParams({"name": "example"})
-        invalidate_categories = Mock()
-        monkeypatch.setattr(config, "save_config", lambda: None)
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", invalidate_categories)
-
-        interface.config_nzbsearch_toggle_indexer(request)
-
-        assert not config.get_config("indexers", "example").enable()
-        invalidate_categories.assert_called_once_with()
-
-    def test_api_indexer_update_clears_category_cache(self, monkeypatch):
-        config.ConfigIndexer("example", {"host": "example.test", "api_key": "KEY"})
-        invalidate_categories = Mock()
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", invalidate_categories)
-
-        api.handle_indexer_api(QueryParams({"name": "example", "host": "updated.example.test"}))
-
-        invalidate_categories.assert_called_once_with()
-
-    def test_config_indexer_save_clears_category_cache(self, monkeypatch):
-        config.ConfigIndexer("example", {"host": "example.test", "api_key": "KEY"})
-        request = Mock()
-        request.state.params = QueryParams(
-            {"indexer": "example", "name": "example", "host": "updated.example.test", "api_key": "KEY"}
-        )
-        invalidate_categories = Mock()
-        monkeypatch.setattr(config, "save_config", lambda: None)
-        monkeypatch.setattr(nzbsearch, "invalidate_categories", invalidate_categories)
-
-        interface.config_nzbsearch_save_indexer(request)
-
-        invalidate_categories.assert_called_once_with()
+        for enabled in (False, True):
+            self.post(interface.config_nzbsearch_toggle_indexer, name="example")
+            assert config.get_config("indexers", "example").enable() == enabled
 
     def test_config_api_tests_indexer_with_json_result(self, monkeypatch):
         config.ConfigIndexer("example", {"host": "example.test", "api_key": "SECRET"})
@@ -284,25 +241,41 @@ class TestNzbIndexerSearch:
         assert json.loads(response.body)["value"] == {"result": True, "message": "Connected"}
         assert tested["api_key"] == "SECRET"
 
-    def test_fan_out_combines_all_indexers_without_deduping(self, httpserver: HTTPServer):
+
+class TestNzbIndexerSearch:
+    def test_combine_enabled_indexers(self, httpserver: HTTPServer):
         _route(httpserver, "/one", "nzbsearch_results_a.xml")
-        _route(httpserver, "/two", "nzbsearch_results_b.xml")
+        _route(httpserver, "/two", "nzbsearch_results_b.xml", total=250)
         _make_indexer_config("alpha", httpserver, mount="/one")
         _make_indexer_config("beta", httpserver, mount="/two")
+        _make_indexer_config("disabled", httpserver, mount="/two", enable=False)
 
-        results, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
-        assert len(results) == 4
-        titles = [r.title for r in results]
-        # The same release appears on both indexers; both copies are kept
-        assert titles.count("Some.Show.S01E01.1080p.WEB.H264-GRP") == 2
+        results, total = run_async(nzbsearch.NzbIndexerSearch().search("show"))
+        # Newest first, a release that is on both indexers is kept twice
+        assert [(result.title, result.url.partition("&")[0]) for result in results] == [
+            ("Another.Movie.2021.1080p.BluRay.x264-GRP", "https://b.example.com/getnzb/bbb2.nzb"),
+            ("Some.Show.S01E01.1080p.WEB.H264-GRP", "https://b.example.com/getnzb/bbb1.nzb"),
+            ("Some.Show.S01E01.1080p.WEB.H264-GRP", "https://a.example.com/getnzb/aaa2.nzb"),
+            ("Ubuntu.22.04.Desktop.amd64-ISO", "https://a.example.com/getnzb/aaa1.nzb"),
+        ]
+        assert total == 252
 
-    def test_auth_failure_does_not_break_other_indexers(self, httpserver: HTTPServer):
+    def test_failures_do_not_break_other_indexers(self, httpserver: HTTPServer, monkeypatch):
         _route(httpserver, "/ok", "nzbsearch_results_a.xml")
         httpserver.expect_request("/bad/api").respond_with_data(
             '<error code="100" description="Incorrect user credentials"/>', status=200
         )
         _make_indexer_config("good", httpserver, mount="/ok")
         _make_indexer_config("broken", httpserver, mount="/bad")
+        _make_indexer_config("crash", httpserver, mount="/ok")
+        real_search = nzbsearch.Indexer.search
+
+        def search(indexer, *args):
+            if indexer.name == "crash":
+                raise ValueError("Unexpected")
+            return real_search(indexer, *args)
+
+        monkeypatch.setattr(nzbsearch.Indexer, "search", search)
 
         results, _ = run_async(nzbsearch.NzbIndexerSearch().search("show"))
         assert len(results) == 2  # only the reachable indexer's results
@@ -324,10 +297,18 @@ class TestNzbIndexerSearch:
             return Response('<error code="100" description="Incorrect user credentials"/>')
 
         httpserver.expect_request("/pub/api").respond_with_handler(handler)
-        indexer = _make_indexer("pub", httpserver)
-        indexer.api_url = httpserver.url_for("/pub/api")
+        indexer = nzbsearch.indexer_from_config(_make_indexer_config("pub", httpserver, mount="/pub"))
         with pytest.raises(nzbsearch.IndexerError, match="Incorrect user credentials"):
             indexer.test()
+
+    def test_https_verification(self, mocker):
+        get = mocker.patch("requests.get", side_effect=requests.ConnectionError("No route"))
+        for enabled in (True, False):
+            cfg.enable_https_verification.set(enabled)
+            with pytest.raises(nzbsearch.IndexerError, match="Cannot reach indexer: No route"):
+                nzbsearch.Indexer("x", "example.com", "api", "KEY").test()
+            # As a number it would be used as a path
+            assert get.call_args.kwargs["verify"] is enabled
 
     def test_no_indexers_configured(self):
         results, total_available = run_async(nzbsearch.NzbIndexerSearch().search("show"))
@@ -350,8 +331,13 @@ class TestNzbIndexerSearch:
 
 
 class TestCategories:
-    def test_category_tree_uses_indexer_caps(self, httpserver: HTTPServer):
+    @pytest.fixture(autouse=True)
+    def clear_cache(self):
         nzbsearch.invalidate_categories()
+        yield
+        nzbsearch.invalidate_categories()
+
+    def test_category_tree_uses_indexer_caps(self, httpserver: HTTPServer):
         _route(httpserver, "/one", "nzbsearch_results_a.xml")
         httpserver.expect_request("/two/api").respond_with_data(
             """
@@ -364,6 +350,9 @@ class TestCategories:
         )
         _make_indexer_config("alpha", httpserver, mount="/one")
         _make_indexer_config("beta", httpserver, mount="/two")
+        # Should not hold up the others
+        httpserver.expect_request("/bad/api").respond_with_data(status=500)
+        _make_indexer_config("broken", httpserver, mount="/bad")
         tree = run_async(nzbsearch.NzbIndexerSearch().category_tree())
         assert [category["id"] for category in tree] == list(range(1000, 9000, 1000))
         assert tree[0]["subcats"] == [{"id": 1010, "name": "NDS"}]
@@ -379,25 +368,21 @@ class TestCategories:
             {"id": 5070, "name": "Anime"},
         ]
 
-    def test_category_tree_caches_caps_until_invalidated(self):
-        calls = 0
-        indexer = nzbsearch.Indexer("x", "example.com", "api", "KEY")
+    def test_category_tree_caches_caps_until_invalidated(self, httpserver: HTTPServer):
+        _make_indexer_config("x", httpserver, mount="/x")
+        httpserver.expect_oneshot_request("/x/api").respond_with_data(status=500)
+        _route(httpserver, "/x", "nzbsearch_results_a.xml")
 
-        def get_categories():
-            nonlocal calls
-            calls += 1
-            return [ET.fromstring('<category id="2000"><subcat id="2040" name="HD"/></category>')]
-
-        searcher = nzbsearch.NzbIndexerSearch()
-        searcher.indexers = [indexer]
-        indexer.get_categories = get_categories
-        nzbsearch.invalidate_categories()
-
-        assert run_async(searcher.category_tree())[1]["subcats"] == [{"id": 2040, "name": "HD"}]
-        assert run_async(searcher.category_tree())[1]["subcats"] == [{"id": 2040, "name": "HD"}]
-        assert calls == 1
-
-        nzbsearch.invalidate_categories()
-        assert run_async(searcher.category_tree())[1]["subcats"] == [{"id": 2040, "name": "HD"}]
-        assert calls == 2
-        nzbsearch.invalidate_categories()
+        # Failures are not cached
+        movies = [{"id": 2030, "name": "SD"}, {"id": 2040, "name": "HD"}, {"id": 2045, "name": "UHD"}]
+        for invalidate, requests_sent, subcats in (
+            (False, 1, []),
+            (False, 2, movies),
+            (False, 2, movies),
+            (True, 3, movies),
+        ):
+            if invalidate:
+                nzbsearch.invalidate_categories()
+            tree = run_async(nzbsearch.NzbIndexerSearch().category_tree())
+            assert tree[1]["subcats"] == subcats
+            assert len(httpserver.log) == requests_sent
