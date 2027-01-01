@@ -71,14 +71,6 @@ class TestNzbParser:
         for field in metadata:
             assert [metadata[field]] == nzo.meta[field]
 
-    @pytest.mark.xfail(reason="These tests should be added")
-    def test_nzbparser_bad_stuff(self):
-        # TODO: Add tests for:
-        #  Duplicate parts
-        #  Strange articles sizes
-        #  Correct parsing of dates
-        assert False
-
     def test_corrupt_nzb_in_rar_archive(self, tmp_path):
         builder = rars.RarBuilder(level=0)
         builder.add_bytes(random.Random(1).randbytes(5000), "job.nzb")
@@ -110,11 +102,44 @@ class TestNzbParser:
         assert nzo_ids == ["SABnzbd_nzo_first"]
 
     @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
-    def test_segment_numbers_are_kept(self):
-        nzo = NzbObject("test_segment_numbers")
-        segments = "".join(f'<segment bytes="100" number="{n}">{n}@test</segment>' for n in (5, 1, 2, -1, 10**20))
-        nzb = f'<nzb><file subject="foo.bin" date="0"><segments>{segments}</segments></file></nzb>'
+    def test_unusual_segments(self):
+        segments = "".join(
+            f'<segment bytes="{size}" number="{number}">{article_id}</segment>'
+            for article_id, number, size in (
+                ("five", 5, 100),
+                ("one", 1, 100),
+                ("two", 2, 100),
+                # Duplicates, only the one that is another article counts as bad
+                ("one", 1, 100),
+                ("other", 2, 100),
+                ("empty", 3, 0),
+                ("too-large", 4, 8 * 1024 * 1024),
+                ("no-size", 6, ""),
+                # Not possible as yEnc part
+                ("negative", -1, 100),
+                ("huge", 10**20, 100),
+            )
+        )
+        nzb = f"""<nzb>
+            <file subject="foo.bin" date="1000000000"><segments>{segments}</segments></file>
+            <file subject="nothing.bin" date="1"><segments><segment bytes="0" number="1">a</segment></segments></file>
+            <file subject="bar.par2" date="1000000200"><segments><segment bytes="7" number="1">b</segment></segments></file>
+        </nzb>"""
         save_compressed(SAB_CACHE_DIR, "segments", io.BytesIO(nzb.encode()))
+        nzo = NzbObject("test_segments")
         nzbparser.nzbfile_parser(os.path.join(SAB_CACHE_DIR, "segments.nzb.gz"), nzo)
-        nzo.files[0].finish_import()
-        assert [article.partnum for article in nzo.files[0].decodetable] == [None, 1, 2, 5, None]
+
+        foo, bar = nzo.files
+        foo.finish_import()
+        assert [(article.article, article.partnum) for article in foo.decodetable] == [
+            ("negative", None),
+            ("one", 1),
+            ("two", 2),
+            ("five", 5),
+            ("huge", None),
+        ]
+        assert (foo.bytes, bar.bytes, nzo.bytes, nzo.bytes_par2) == (500, 7, 507, 7)
+        assert nzo.nzo_info == {"duplicate_articles": 1, "bad_articles": 3}
+        assert nzo.avg_stamp == 1000000100
+        # Of the article IDs, in the order of the NZB
+        assert nzo.md5sum == "47d8275f6402ad7155fcfb88f8fb734b"

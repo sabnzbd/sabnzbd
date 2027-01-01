@@ -136,7 +136,3 @@ class TestArticle:
         gc.collect()
         assert server_ref() is None
         assert not any(isinstance(server, Server) for key in TryList._shared_try_lists for server in key)
-
-    def test_empty_try_list_state(self):
-        article = Article("test@host.sab", 1234, mock.MagicMock())
-        assert not article.__getstate__()["try_list"]

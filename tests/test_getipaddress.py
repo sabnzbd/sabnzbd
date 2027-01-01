@@ -16,7 +16,7 @@
 # Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 """
-tests.test_utils.test_check_dir - Testing SABnzbd checkdir util
+tests.test_getipaddress - Testing SABnzbd IP address lookups
 """
 
 import socket
@@ -31,7 +31,7 @@ from werkzeug import Request, Response
 import sabnzbd.cfg as cfg
 import sabnzbd.getipaddress as getipaddress
 from sabnzbd.get_addrinfo import AddrInfo
-from sabnzbd.getipaddress import dnslookup, public_ipv4, local_ipv4, public_ipv6
+from sabnzbd.getipaddress import dnslookup, local_ipv4, public_ipv4, public_ipv6
 from sabnzbd.misc import is_ipv4_addr
 
 SELFTEST_HOST = "localhost"
@@ -39,17 +39,14 @@ SELFTEST_HOST = "localhost"
 # What the local server reports as the public IP addresses (documentation prefixes)
 LOCAL_PUBLIC_IPV4 = "192.0.2.1"
 LOCAL_PUBLIC_IPV6 = "2001:db8::1"
+ANSWERS = {b"ipv4test": LOCAL_PUBLIC_IPV4, b"ipv6test": LOCAL_PUBLIC_IPV6}
 
 
 def _selftest_handler(request: Request) -> Response:
     """Answer like the selftest host: the public IP of the client, only when addressed by the selftest hostname"""
-    if request.headers.get("Host") != SELFTEST_HOST:
+    if request.headers.get("Host") != SELFTEST_HOST or request.query_string not in ANSWERS:
         return Response(status=404)
-    if request.query_string == b"ipv4test":
-        return Response(LOCAL_PUBLIC_IPV4)
-    if request.query_string == b"ipv6test":
-        return Response(LOCAL_PUBLIC_IPV6)
-    return Response(status=404)
+    return Response(ANSWERS[request.query_string])
 
 
 @pytest.fixture
@@ -91,32 +88,41 @@ class TestGetIpAddress:
             release.set()
 
     def test_public_ipv4(self, selftest_server):
-        assert public_ipv4() == LOCAL_PUBLIC_IPV4
-
-    def test_public_ipv4_cached(self, selftest_server):
         # Force a fresh lookup, an earlier test could have filled the cache
-        assert getipaddress.public_ip(socket.AF_INET, force=True) == LOCAL_PUBLIC_IPV4
+        assert getipaddress.public_ip(family=socket.AF_INET, force=True) == LOCAL_PUBLIC_IPV4
         assert len(selftest_server.log) == 1
 
         # Next call is served from the cache
         assert public_ipv4() == LOCAL_PUBLIC_IPV4
         assert len(selftest_server.log) == 1
 
-    def test_local_ipv4(self):
-        if localipv4 := local_ipv4():
-            assert is_ipv4_addr(localipv4)
+    def test_public_ipv4_needs_an_address(self, selftest_server, monkeypatch):
+        monkeypatch.setitem(ANSWERS, b"ipv4test", "<html>Blocked</html>")
+        assert getipaddress.public_ip(family=socket.AF_INET, force=True) is None
 
-    def test_local_ipv4_ignores_proxy(self, monkeypatch):
-        expected = local_ipv4()
+    def test_local_ipv4(self, monkeypatch):
+        """Found without using the proxy, this needs a network but sends nothing"""
 
         def proxied_socket(*args, **kwargs):
             raise OSError("Should not use the proxy")
 
         monkeypatch.setattr(socks.socksocket, "default_proxy", (socks.SOCKS5, "127.0.0.1", 1, True, None, None))
         monkeypatch.setattr(socket, "socket", proxied_socket)
-        assert local_ipv4() == expected
+        assert is_ipv4_addr(local_ipv4())
 
-    def test_public_ipv6(self, selftest_server):
-        # Not all systems have IPv6
-        if test_ipv6 := public_ipv6():
-            assert test_ipv6 == LOCAL_PUBLIC_IPV6
+    def test_public_ipv6(self, selftest_server, monkeypatch):
+        """Not every system has IPv6, so the local address is made up"""
+        for local_address, answer, expected in (
+            ("2001:db8::2", LOCAL_PUBLIC_IPV6, LOCAL_PUBLIC_IPV6),
+            # Without an answer a local address that is not private is the public one
+            ("2001:db8::2", "", "2001:db8::2"),
+            ("fd00::2", "", None),
+            # Link-local only or no IPv6, so there is nothing to ask
+            ("fe80::2", LOCAL_PUBLIC_IPV6, None),
+            (None, LOCAL_PUBLIC_IPV6, None),
+        ):
+            monkeypatch.setitem(ANSWERS, b"ipv6test", answer)
+            monkeypatch.setattr(getipaddress, "local_ipv6", lambda address=local_address: address)
+            # Nothing is kept from the previous lookup
+            getipaddress.public_ip(family=socket.AF_INET6, force=True)
+            assert public_ipv6() == expected, (local_address, answer)

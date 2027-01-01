@@ -19,59 +19,94 @@
 tests.test_get_addrinfo - Testing SABnzbd concurrent IP address testing implementation
 """
 
-import sys
 import socket
+import sys
+from types import SimpleNamespace
 
 import pytest
 from flaky import flaky
 
-from sabnzbd.get_addrinfo import get_fastest_addrinfo, IPV6_MAPPING
+import sabnzbd.cfg as cfg
+from sabnzbd.get_addrinfo import IPV6_MAPPING, AddrInfo, get_fastest_addrinfo
 from sabnzbd.misc import is_ipv4_addr, is_ipv6_addr
+
+# Addresses for documentation, nothing connects to them
+IPV4_SLOW, IPV4_FAST, IPV6_MEDIUM, IPV6_MAPPED = "192.0.2.1", "192.0.2.2", "2001:db8::1", "2001:db8::2"
+DNS = {
+    "news.test": [IPV4_SLOW, IPV4_FAST, IPV6_MEDIUM],
+    "news.eweka.nl": [IPV4_SLOW, IPV4_FAST],
+    "news6.eweka.nl": [IPV6_MAPPED],
+    "news.easynews.com": [IPV4_SLOW],
+}
+CONNECTION_TIMES = {IPV6_MAPPED: 0.01, IPV4_FAST: 0.02, IPV6_MEDIUM: 0.03, IPV4_SLOW: 0.04}
+
+
+def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    """As the real one, only the first result has the canonical name"""
+    results = [(socket.AF_INET6 if ":" in ip else socket.AF_INET, type, 0, "", (ip, port)) for ip in DNS.get(host, [])]
+    if not (results := [result for result in results if family in (0, result[0])]):
+        raise socket.gaierror
+    results[0] = (*results[0][:3], "canonical." + host, results[0][4])
+    return results
+
+
+class TestGetFastestAddrinfo:
+    def test_fastest_address(self, monkeypatch):
+        everything = {IPV4_SLOW, IPV4_FAST, IPV6_MEDIUM, IPV6_MAPPED}
+        monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+        # Every result is in before the first check
+        monkeypatch.setattr("sabnzbd.get_addrinfo.CONNECTION_RESULT_CHECK", 0)
+        monkeypatch.setattr(
+            "sabnzbd.get_addrinfo.threading",
+            SimpleNamespace(Thread=lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args))),
+        )
+        for host, family, ipv6_staging, reachable, expected in (
+            ("news.test", socket.AF_UNSPEC, False, everything, IPV4_FAST),
+            ("news.test", socket.AF_UNSPEC, False, {IPV4_SLOW, IPV6_MEDIUM}, IPV6_MEDIUM),
+            ("news.test", socket.AF_UNSPEC, False, {IPV4_SLOW}, IPV4_SLOW),
+            ("news.test", socket.AF_INET6, False, everything, IPV6_MEDIUM),
+            ("news.test", socket.AF_INET, False, {IPV6_MEDIUM, IPV4_SLOW}, IPV4_SLOW),
+            ("news.test", socket.AF_UNSPEC, False, set(), None),
+            ("unknown.test", socket.AF_UNSPEC, False, everything, None),
+            # The IPv6 alternative is only used on request, and does not have to exist
+            ("news.eweka.nl", socket.AF_UNSPEC, False, everything, IPV4_FAST),
+            ("news.eweka.nl", socket.AF_UNSPEC, True, everything, IPV6_MAPPED),
+            ("news.easynews.com", socket.AF_UNSPEC, True, everything, IPV4_SLOW),
+        ):
+
+            def fake_connect(results: list, addrinfo: AddrInfo, timeout, reachable=reachable):
+                if addrinfo.ipaddress in reachable:
+                    addrinfo.connection_time = CONNECTION_TIMES[addrinfo.ipaddress]
+                    results.append(addrinfo)
+
+            cfg.ipv6_staging.set(ipv6_staging)
+            monkeypatch.setattr("sabnzbd.get_addrinfo.do_socket_connect", fake_connect)
+            addrinfo = get_fastest_addrinfo(host, 119, timeout=0.01, family=family, force=True)
+            case = (host, family, ipv6_staging, reachable)
+            assert (addrinfo and addrinfo.ipaddress) == expected, case
+            if addrinfo:
+                # Every result has it, although only the first one is reported with it
+                assert addrinfo.canonname.startswith("canonical."), case
+
+    def test_only_an_open_port_is_reachable(self):
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            port = server.getsockname()[1]
+            assert get_fastest_addrinfo("127.0.0.1", port, timeout=0.05, force=True) is None
+            server.listen()
+            addrinfo = get_fastest_addrinfo("127.0.0.1", port, timeout=2, force=True)
+            assert (addrinfo.ipaddress, addrinfo.port) == ("127.0.0.1", port)
+            assert 0 <= addrinfo.connection_time < 2
 
 
 @flaky
 class TestConcurrentAddressTesting:
-    """Tests of get_fastest_addrinfo() against various websites/servers
-    get_fastest_addrinfo() tests all IP addresses concurrently and returns the fastest one
-    after CONNECTION_CHECK interval, or None (if not resolvable, or not reachable)
-    """
-
-    def test_google_http(self):
-        addrinfo = get_fastest_addrinfo("www.google.com", port=80)
-        assert is_ipv4_addr(addrinfo.ipaddress) or is_ipv6_addr(addrinfo.ipaddress)
-        assert "google" in addrinfo.canonname
+    """These need the internet"""
 
     def test_google_https(self):
         addrinfo = get_fastest_addrinfo("www.google.com", port=443)
         assert is_ipv4_addr(addrinfo.ipaddress) or is_ipv6_addr(addrinfo.ipaddress)
         assert "google" in addrinfo.canonname
-
-    def test_google_http_want_ipv4(self):
-        addrinfo = get_fastest_addrinfo("www.google.com", port=80, family=socket.AF_INET)
-        assert is_ipv4_addr(addrinfo.ipaddress) and not is_ipv6_addr(addrinfo.ipaddress)
-        assert "google" in addrinfo.canonname
-
-    def test_google_http_want_ipv6(self):
-        # TODO: timeout needed for IPv4-only CI environment?
-        if addrinfo := get_fastest_addrinfo("www.google.com", port=80, timeout=1, family=socket.AF_INET6):
-            assert not is_ipv4_addr(addrinfo.ipaddress) and is_ipv6_addr(addrinfo.ipaddress)
-            assert "google" in addrinfo.canonname
-
-    def test_not_resolvable(self):
-        assert get_fastest_addrinfo("not.resolvable.invalid", port=80) is None
-
-    def test_ipv6_only(self):
-        if addrinfo := get_fastest_addrinfo("ipv6.google.com", port=443, timeout=1):
-            assert is_ipv6_addr(addrinfo.ipaddress)
-            assert "google" in addrinfo.canonname
-
-    def test_google_unreachable_port(self):
-        assert get_fastest_addrinfo("www.google.com", port=33333, timeout=1) is None
-
-    @pytest.mark.xfail(reason="CI sometimes blocks this")
-    def test_nntp(self):
-        if ip := get_fastest_addrinfo("news.newshosting.com", port=119).ipaddress:
-            assert is_ipv4_addr(ip) or is_ipv6_addr(ip)
 
     @pytest.mark.skipif(sys.platform.startswith("darwin"), reason="Resolves strangely on macOS CI")
     @pytest.mark.parametrize("hostname", IPV6_MAPPING.keys())
