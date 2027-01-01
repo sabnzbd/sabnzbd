@@ -249,7 +249,8 @@ class TestRSS:
         reader.process_feed("Feed")
         job = repo.find_job_by_url("Feed", LINK)
         assert job.is_good
-        assert job.age == job.seen_at
+        # The clock is read twice
+        assert abs(job.age - job.seen_at) < timedelta(minutes=1)
 
     def test_age_rule(self):
         # Without a unit it is in days

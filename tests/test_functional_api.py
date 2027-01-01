@@ -203,7 +203,10 @@ def xml_fields(data):
             yield from xml_fields(value)
     elif isinstance(data, list):
         for item in data:
-            yield from xml_fields(item)
+            if isinstance(item, (dict, list)):
+                yield from xml_fields(item)
+            else:
+                yield "item", str(item)
 
 
 class ApiTestFunctions:
@@ -273,14 +276,15 @@ class ApiTestFunctions:
         data = json_response.json()
         check_format(data, expected)
 
-        # Lists need extra tags around every item in the xml
+        def without_disk_space(fields):
+            """The free space can change in between"""
+            return [(name, "" if "diskspace" in name else text) for name, text in fields]
+
+        # Lists need extra tags around every dict in the xml
         elements = ElementTree.fromstring(xml_response.content).iter()
         fields = [(element.tag, (element.text or "").strip()) for element in elements]
-        fields = [field for field in fields if field[0] not in ("result", "slot", "file", "item")]
-        # The free space can change in between
-        assert [field for field in fields if "diskspace" not in field[0]] == [
-            field for field in xml_fields(data) if "diskspace" not in field[0]
-        ]
+        fields = [field for field in fields if field[0] not in ("result", "slot", "file")]
+        assert without_disk_space(fields) == without_disk_space(xml_fields(data))
         return data
 
     def _get_api_history(self, extra=None):
