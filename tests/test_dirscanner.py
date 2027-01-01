@@ -97,7 +97,13 @@ class TestDirScanner:
                 file.unlink()
                 assert self.scan() == [], result
 
-        self.add_result = AddNzbFileResult.ERROR
-        self.scan("file.nzb")
-        file.write_text("changed")
-        assert self.scan() == [("file.nzb", None)]
+            self.scan("file.nzb")
+            file.write_text("changed")
+            assert self.scan() == [("file.nzb", None)], result
+            file.unlink()
+            self.scan()
+
+    def test_added_file_that_cannot_be_deleted(self):
+        self.add_result = AddNzbFileResult.OK
+        assert self.scan("file.nzb") == [("file.nzb", None)]
+        assert self.scan() == []
