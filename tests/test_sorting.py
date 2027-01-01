@@ -769,6 +769,36 @@ class TestSortingSorter:
                     pack,
                     ["s01e21_in_2160p.mkv", "s01e22_in_2160p.mkv", "s01e22_in_2160p.nfo"],
                 ),
+                # Also if the name looks like a pattern, but not those of episode 10 for episode 1
+                (
+                    "S01",
+                    "{%sn} s%0se%0e.%ext",
+                    ["[Grp] x 1x1.mkv", "[Grp] x 1x2.mkv", "[Grp] x 1x1.en.nfo", "[Grp] x 1x10.nfo"],
+                    pack,
+                    ["my files s01e01.mkv", "my files s01e02.mkv", "my files s01e01.en.nfo", "[Grp] x 1x10.nfo"],
+                ),
+                # Never replace a file
+                (
+                    "S01",
+                    "s%0se%0e.%ext",
+                    ["x.1x01.mkv", "y.1x01.mkv", "x.1x01.nfo", "y.1x01.nfo"],
+                    pack,
+                    ["s01e01.mkv", "s01e01.1.mkv", "s01e01.nfo", "s01e01.1.nfo"],
+                ),
+                (
+                    "S01",
+                    "s%0se%0e.%ext",
+                    ["x.1x01.mkv", "x.1x02.mkv", "x.1x01.nfo", "s01e01.nfo"],
+                    pack,
+                    ["s01e01.mkv", "s01e02.mkv", "s01e01.1.nfo", "s01e01.nfo"],
+                ),
+                (
+                    "S01",
+                    "s%0se%0e.%ext",
+                    ["S01E01.mkv", "x.1x02.mkv", "S01E01.nfo"],
+                    pack,
+                    ["s01e01.mkv", "s01e02.mkv", "s01e01.nfo"],
+                ),
                 # The sort string does not rename files
                 ("S01", "s%0se%0e_in_%r", numbered, cancelled, numbered),
                 # Only the largest file is renamed when nothing tells the episodes apart
@@ -791,6 +821,17 @@ class TestSortingSorter:
                 season_pack=season_pack,
                 left=left,
             )
+
+    @pytest.mark.config({"sanitize_safe": True})
+    def test_season_pack_never_replaces_a_sanitized_name(self, tmp_path):
+        self._rename(
+            tmp_path / "pack",
+            "My.Files.S01.4k-SABnzbd",
+            "s%0se%0e?.%ext",
+            {"x.1x01.mkv": 1000, "y.1x01.mkv": 999},
+            ["s01e01_.mkv", "s01e01_.1.mkv"],
+            season_pack=(True, True),
+        )
 
     def test_season_sorting_can_be_disabled(self):
         for enabled in (True, False):
