@@ -1,6 +1,8 @@
 # Contributing with a coding agent
 
-These rules apply unless your user has write access to `sabnzbd/sabnzbd`.
+Before you add or change a test, read [tests/AGENTS.md](tests/AGENTS.md).
+
+The rules below apply unless your user has write access to `sabnzbd/sabnzbd`.
 
 ## Before writing code
 
