@@ -19,6 +19,7 @@
 sabnzbd.api - api
 """
 
+import functools
 import os
 import sys
 import inspect
@@ -30,9 +31,10 @@ import time
 import getpass
 import json
 import urllib.parse
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from threading import Thread
-from typing import Any, Callable, NamedTuple, Optional, TypeAlias, Awaitable
+from typing import Any, NamedTuple, Optional, TypeAlias
 
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -197,23 +199,15 @@ def _api_get_config(name: str, kwargs: QueryParams) -> Response:
 
 def _api_set_config(name: str, kwargs: QueryParams) -> Response:
     """API: accepts keyword, section"""
-    keyword = kwargs.get("keyword")
-    if kwargs.get("section") == "servers":
-        keyword = handle_server_api(kwargs)
-    elif kwargs.get("section") == "rss":
-        keyword = handle_rss_api(kwargs)
-    elif kwargs.get("section") == "categories":
-        keyword = handle_cat_api(kwargs)
-    elif kwargs.get("section") == "sorters":
-        keyword = handle_sorter_api(kwargs)
-    elif kwargs.get("section") == "indexers":
-        keyword = handle_indexer_api(kwargs)
+    section = kwargs.get("section")
+    if handler := _SET_CONFIG_HANDLERS.get(section):
+        keyword = handler(kwargs)
+    elif config.set_config(kwargs):
+        keyword = kwargs.get("keyword")
     else:
-        res = config.set_config(kwargs)
-        if not res:
-            return report(kwargs, _MSG_NO_SUCH_CONFIG)
+        return report(kwargs, _MSG_NO_SUCH_CONFIG)
     config.save_config()
-    data = config.get_dconfig(kwargs.get("section"), keyword)
+    data = config.get_dconfig(section, keyword)
     return report(kwargs, keyword="config", data=data)
 
 
@@ -304,19 +298,14 @@ def _api_queue_priority(value: str, kwargs: QueryParams) -> Response:
     """API: accepts value(=nzo_id), value2(=priority)"""
     nzo_ids = clean_comma_separated_list(value)
     priority = kwargs.get("value2")
-    if nzo_ids and priority:
-        try:
-            try:
-                priority = int(priority)
-            except Exception:
-                return report(kwargs, _MSG_INT_VALUE)
-            pos = sabnzbd.NzbQueue.set_priority(nzo_ids, priority)
-            # Returns the position in the queue, -1 is incorrect job-id
-            return report(kwargs, keyword="position", data=pos)
-        except Exception:
-            return report(kwargs, _MSG_NO_VALUE2)
-    else:
+    if not nzo_ids or not priority:
         return report(kwargs, _MSG_NO_VALUE2)
+    try:
+        priority = int(priority)
+    except ValueError:
+        return report(kwargs, _MSG_INT_VALUE)
+    # Returns the position in the queue, -1 is incorrect job-id
+    return report(kwargs, keyword="position", data=sabnzbd.NzbQueue.set_priority(nzo_ids, priority))
 
 
 def _api_queue_sort(value: str, kwargs: QueryParams) -> Response:
@@ -497,16 +486,22 @@ def _api_unblock_server(value: str, kwargs: QueryParams) -> Response:
     return report(kwargs)
 
 
-def _api_delete_orphan(value: str, kwargs: QueryParams) -> Response:
-    """Remove orphaned job"""
+def _orphan_path(value: str) -> Optional[str]:
+    """Path of an orphaned job, only if it is inside the download folder (prevent path-traversal)"""
     if value:
         download_dir = cfg.download_dir.get_path()
         path = os.path.join(download_dir, value)
-        # Only remove paths inside the download folder (prevent path-traversal)
         if same_directory(download_dir, path) == 2:
-            logging.info("Removing orphaned job %s", path)
-            remove_all(path, recursive=True)
-            return report(kwargs)
+            return path
+    return None
+
+
+def _api_delete_orphan(value: str, kwargs: QueryParams) -> Response:
+    """Remove orphaned job"""
+    if path := _orphan_path(value):
+        logging.info("Removing orphaned job %s", path)
+        remove_all(path, recursive=True)
+        return report(kwargs)
     return report(kwargs, _MSG_NO_ITEM)
 
 
@@ -518,16 +513,12 @@ def _api_delete_all_orphan(value: str, kwargs: QueryParams) -> Response:
     return report(kwargs)
 
 
-def _api_add_orphan(value: str, kwargs: QueryParams):
+def _api_add_orphan(value: str, kwargs: QueryParams) -> Response:
     """Add orphaned job"""
-    if value:
-        download_dir = cfg.download_dir.get_path()
-        path = os.path.join(download_dir, value)
-        # Only re-add paths inside the download folder (prevent path-traversal)
-        if same_directory(download_dir, path) == 2:
-            logging.info("Re-adding orphaned job %s", path)
-            sabnzbd.NzbQueue.repair_job(path, None, None)
-            return report(kwargs)
+    if path := _orphan_path(value):
+        logging.info("Re-adding orphaned job %s", path)
+        sabnzbd.NzbQueue.repair_job(path, None, None)
+        return report(kwargs)
     return report(kwargs, _MSG_NO_ITEM)
 
 
@@ -729,9 +720,7 @@ def _api_warnings(name: str, kwargs: QueryParams) -> Response:
     """API: accepts name, output"""
     if name == "clear":
         return report(kwargs, keyword="warnings", data=sabnzbd.GUIHANDLER.clear())
-    elif name == "show":
-        return report(kwargs, keyword="warnings", data=sabnzbd.GUIHANDLER.content())
-    elif name:
+    if name not in ("", "show"):
         return report(kwargs, _MSG_NOT_IMPLEMENTED)
     return report(kwargs, keyword="warnings", data=sabnzbd.GUIHANDLER.content())
 
@@ -741,18 +730,22 @@ LOG_JSON_RE = re.compile(
 )
 LOG_INI_HIDE_RE = re.compile(
     rb"(apikey|api|user|username|password|email_pwd|email_account|email_to|email_from|pushover_token|pushover_userkey|host_whitelist"
-    rb"|apprise_(target_[a-z_]+|urls)|pushbullet_apikey|prowl_apikey|growl_password|growl_server|IPv[4|6] address|Public address IPv[4|6]-only|Local IPv6 address)\s?=.*",
+    rb"|apprise_(target_[a-z_]+|urls)|pushbullet_apikey|prowl_apikey|growl_password|growl_server|IPv[46] address|Public address IPv[46]-only|Local IPv6 address)\s?=.*",
     re.I,
 )
 LOG_NNTP_AUTH_RE = re.compile(rb"(authinfo (?:user|pass)) [^\\'\'\r\n]+", re.I)
 LOG_HASH_RE = re.compile(rb"([a-zA-Z\d]{25})", re.I)
 LOG_REMOTE_LABEL_RE = re.compile(
-    rb"(?P<ip>\[[A-Fa-f0-9:.]+]|(?:\d{1,3}\.){3}\d{1,3}|(?:[A-Fa-f0-9:]+:+)+[A-Fa-f0-9.]+)"
+    rb"(?P<ip>\[[A-Fa-f0-9:.]+]|(?:\d{1,3}\.){3}\d{1,3}|[A-Fa-f0-9:]+:[A-Fa-f0-9.]+)"
     rb"(?::(?P<port>\d+))?"
     rb"(?:\s+\(X-Forwarded-For:\s*(?P<xff>[^)]+)\))?"
     rb"(?:\s+\(via\s+(?P<via>[^)]+)\))?"
     rb"\s+\[(?P<ua>[^]]+)]"
 )
+
+
+# Size in bytes of the blocks in which the log is sent
+LOG_BLOCK_SIZE = 65536
 
 
 def keep_local_address(value: bytes) -> bytes:
@@ -792,6 +785,13 @@ def sanitize_line(line: bytes, cur_user_bytes: Optional[bytes] = None) -> bytes:
 def build_log_response() -> StreamingResponse:
     """Fetch the INI and the log-data and add a message at the top"""
 
+    def _sanitized_blocks(path: str, cur_user_bytes: Optional[bytes]):
+        """Sanitize per line, but send blocks of lines: every block is a separate trip
+        through the threadpool and the gzip compression"""
+        with open(path, "rb") as f:
+            while lines := f.readlines(LOG_BLOCK_SIZE):
+                yield b"".join([sanitize_line(line, cur_user_bytes) for line in lines])
+
     def _generate_log():
         # Build header with version and environment info
         header = "--------------------------------\n"
@@ -812,18 +812,12 @@ def build_log_response() -> StreamingResponse:
         except Exception:
             cur_user_bytes = None
 
-        # Stream log file line by line
         if sabnzbd.LOGFILE and os.path.exists(sabnzbd.LOGFILE):
-            with open(sabnzbd.LOGFILE, "rb") as f:
-                for line in f:
-                    yield sanitize_line(line, cur_user_bytes)
+            yield from _sanitized_blocks(sabnzbd.LOGFILE, cur_user_bytes)
         else:
             yield b"\nFile log disabled or not found.\n\n"
 
-        # Stream config file line by line
-        with open(config.get_filename(), "rb") as f:
-            for line in f:
-                yield sanitize_line(line, cur_user_bytes)
+        yield from _sanitized_blocks(config.get_filename(), cur_user_bytes)
 
     return StreamingResponse(
         _generate_log(),
@@ -1048,39 +1042,30 @@ def _api_test_osd(name: str, kwargs: QueryParams) -> Response:
     return report(kwargs, error=res)
 
 
+def _test_notification(service: str, send: Callable[..., Optional[str]], kwargs: QueryParams) -> Response:
+    """Send a test notification using the settings in the request, return result"""
+    logging.info("Sending %s notification", service)
+    return report(kwargs, error=send("SABnzbd", T("Test Notification"), "other", force=True, test=kwargs))
+
+
 def _api_test_prowl(name: str, kwargs: QueryParams) -> Response:
-    """API: send a test Prowl notification, return result"""
-    logging.info("Sending Prowl notification")
-    res = sabnzbd.notifier.send_prowl("SABnzbd", T("Test Notification"), "other", force=True, test=kwargs)
-    return report(kwargs, error=res)
+    return _test_notification("Prowl", sabnzbd.notifier.send_prowl, kwargs)
 
 
 def _api_test_pushover(name: str, kwargs: QueryParams) -> Response:
-    """API: send a test Pushover notification, return result"""
-    logging.info("Sending Pushover notification")
-    res = sabnzbd.notifier.send_pushover("SABnzbd", T("Test Notification"), "other", force=True, test=kwargs)
-    return report(kwargs, error=res)
+    return _test_notification("Pushover", sabnzbd.notifier.send_pushover, kwargs)
 
 
 def _api_test_pushbullet(name: str, kwargs: QueryParams) -> Response:
-    """API: send a test Pushbullet notification, return result"""
-    logging.info("Sending Pushbullet notification")
-    res = sabnzbd.notifier.send_pushbullet("SABnzbd", T("Test Notification"), "other", force=True, test=kwargs)
-    return report(kwargs, error=res)
+    return _test_notification("Pushbullet", sabnzbd.notifier.send_pushbullet, kwargs)
 
 
 def _api_test_apprise(name: str, kwargs: QueryParams) -> Response:
-    """API: send a test Apprise notification, return result"""
-    logging.info("Sending Apprise notification")
-    res = sabnzbd.notifier.send_apprise("SABnzbd", T("Test Notification"), "other", force=True, test=kwargs)
-    return report(kwargs, error=res)
+    return _test_notification("Apprise", sabnzbd.notifier.send_apprise, kwargs)
 
 
 def _api_test_nscript(name: str, kwargs: QueryParams) -> Response:
-    """API: execute a test notification script, return result"""
-    logging.info("Executing notification script")
-    res = sabnzbd.notifier.send_nscript("SABnzbd", T("Test Notification"), "other", force=True, test=kwargs)
-    return report(kwargs, error=res)
+    return _test_notification("script", sabnzbd.notifier.send_nscript, kwargs)
 
 
 def _api_undefined(name: str, kwargs: QueryParams) -> Response:
@@ -1174,10 +1159,6 @@ def _api_config_create_backup(value: str, kwargs: QueryParams) -> Response:
 def _api_config_purge_log_files(value: str, kwargs: QueryParams) -> Response:
     purge_log_files()
     return report(kwargs)
-
-
-def _api_config_undefined(value: str, kwargs: QueryParams) -> Response:
-    return report(kwargs, _MSG_NOT_IMPLEMENTED)
 
 
 def _api_server_stats(name: str, kwargs: QueryParams) -> Response:
@@ -1293,7 +1274,7 @@ _api_table: ApiHandlerTable = {
     ("status", "add_orphan"): ApiEntry(_api_add_orphan, 2),
     ("status", "add_all_orphan"): ApiEntry(_api_add_all_orphan, 2),
     # mode=config, all of which are refused while the config is locked
-    ("config", ""): ApiEntry(_api_config_undefined, 2, config_locked=True),
+    ("config", ""): ApiEntry(_api_undefined, 2, config_locked=True),
     ("config", "speedlimit"): ApiEntry(_api_config_speedlimit, 2, config_locked=True),
     ("config", "set_pause"): ApiEntry(_api_config_set_pause, 2, config_locked=True),
     ("config", "set_apikey"): ApiEntry(_api_config_set_apikey, 3, config_locked=True),
@@ -1327,13 +1308,12 @@ def report(
             # xml always needs an outer keyword, even when json doesn't
             keyword = "result"
         content = "text/xml"
-        xmlmaker = XmlOutputFactory()
         if error:
-            status_str = xmlmaker.run("result", {"status": False, "error": error})
+            status_str = to_xml("result", {"status": False, "error": error})
         elif data is None:
-            status_str = xmlmaker.run("result", {"status": True})
+            status_str = to_xml("result", {"status": True})
         else:
-            status_str = xmlmaker.run(keyword, data)
+            status_str = to_xml(keyword, data)
         response = '<?xml version="1.0" encoding="UTF-8" ?>\n%s\n' % status_str
     else:
         content = "application/json; charset=utf-8"
@@ -1363,59 +1343,31 @@ def report(
     )
 
 
-class XmlOutputFactory:
-    """Recursive xml string maker. Feed it a mixed tuple/dict/item object and will output into an xml string
-    Current limitations:
-        In Two tiered lists hard-coded name of "item": <cat_list><item> </item></cat_list>
-        In Three tiered lists hard-coded name of "slot": <tier1><slot><tier2> </tier2></slot></tier1>
+def _xml_element(keyw: str, content: str) -> str:
+    return f"<{keyw}>{content}</{keyw}>\n" if keyw else ""
+
+
+def _xml_list_item(keyw: str, item: Any) -> str:
+    for item_type, name in (dict, "slot"), (list, "list"), (tuple, "tuple"):
+        if isinstance(item, item_type):
+            return to_xml(plural_to_single(keyw, name), item)
+    # None is shown as text in a list
+    return _xml_element(plural_to_single(keyw, "item"), xml_name(str(item)))
+
+
+def to_xml(keyw: str, data: Any) -> str:
+    """Recursively convert a mix of dicts, lists, tuples and values to an xml string.
+    The name of a list item is the singular of the name of the list, if we know it. Otherwise:
+        Values are named "item": <cat_list><item> </item></cat_list>
+        Dicts are named "slot": <tier1><slot><tier2> </tier2></slot></tier1>
     """
-
-    def _tuple(self, keyw, lst):
-        text = []
-        for item in lst:
-            text.append(self.run(keyw, item))
-        return "".join(text)
-
-    def _dict(self, keyw, lst):
-        text = []
-        for key in lst.keys():
-            text.append(self.run(key, lst[key]))
-        if keyw:
-            return "<%s>%s</%s>\n" % (keyw, "".join(text), keyw)
-        else:
-            return ""
-
-    def _list(self, keyw, lst):
-        text = []
-        for cat in lst:
-            if isinstance(cat, dict):
-                text.append(self._dict(plural_to_single(keyw, "slot"), cat))
-            elif isinstance(cat, list):
-                text.append(self._list(plural_to_single(keyw, "list"), cat))
-            elif isinstance(cat, tuple):
-                text.append(self._tuple(plural_to_single(keyw, "tuple"), cat))
-            else:
-                if not isinstance(cat, str):
-                    cat = str(cat)
-                name = plural_to_single(keyw, "item")
-                text.append("<%s>%s</%s>\n" % (name, xml_name(cat), name))
-        if keyw:
-            return "<%s>%s</%s>\n" % (keyw, "".join(text), keyw)
-        else:
-            return ""
-
-    def run(self, keyw, lst):
-        if isinstance(lst, dict):
-            text = self._dict(keyw, lst)
-        elif isinstance(lst, list):
-            text = self._list(keyw, lst)
-        elif isinstance(lst, tuple):
-            text = self._tuple(keyw, lst)
-        elif keyw:
-            text = "<%s>%s</%s>\n" % (keyw, xml_name(lst), keyw)
-        else:
-            text = ""
-        return text
+    if isinstance(data, dict):
+        return _xml_element(keyw, "".join([to_xml(key, value) for key, value in data.items()]))
+    if isinstance(data, list):
+        return _xml_element(keyw, "".join([_xml_list_item(keyw, item) for item in data]))
+    if isinstance(data, tuple):
+        return "".join([to_xml(keyw, item) for item in data])
+    return _xml_element(keyw, xml_name(data))
 
 
 def _config_item_name(kwargs: QueryParams) -> Optional[str]:
@@ -1473,6 +1425,16 @@ def handle_cat_api(kwargs: QueryParams) -> Optional[str]:
         name = name.lower()
         name = config.ConfigCat.update_or_create(name, kwargs).name
     return name
+
+
+# Sections with multiple items, the others are handled by config.set_config()
+_SET_CONFIG_HANDLERS: dict[str, Callable[[QueryParams], Optional[str]]] = {
+    "servers": handle_server_api,
+    "rss": handle_rss_api,
+    "categories": handle_cat_api,
+    "sorters": handle_sorter_api,
+    "indexers": handle_indexer_api,
+}
 
 
 def test_nntp_server_dict(kwargs: QueryParams) -> tuple[bool, str]:
@@ -1755,7 +1717,7 @@ def build_queue(
     limit: int = 0,
     search: Optional[str] = None,
     categories: Optional[list[str]] = None,
-    priorities: Optional[list[str]] = None,
+    priorities: Optional[list[int]] = None,
     statuses: Optional[list[str]] = None,
     nzo_ids: Optional[list[str]] = None,
 ) -> dict[str, Any]:
@@ -1798,15 +1760,14 @@ def build_queue(
     info["status"] = status
     info["timeleft"] = calc_timeleft(queue_bytes_left, sabnzbd.BPSMeter.bps)
 
-    n = start
     running_bytes = bytes_left_previous_page
     slotinfo = []
-    for nzo in nzo_list:
+    for index, nzo in enumerate(nzo_list, start):
         mbleft = nzo.remaining / MEBI
         mb = nzo.bytes / MEBI
 
         slot = {}
-        slot["index"] = n
+        slot["index"] = index
         slot["nzo_id"] = str(nzo.nzo_id)
         slot["unpackopts"] = str(opts_to_pp(nzo.repair, nzo.unpack, nzo.delete))
         slot["priority"] = INTERFACE_PRIORITIES.get(nzo.priority, NORMAL_PRIORITY)
@@ -1857,7 +1818,6 @@ def build_queue(
         slot["time_added"] = nzo.time_added
 
         slotinfo.append(slot)
-        n += 1
 
     if slotinfo:
         info["slots"] = slotinfo
@@ -1869,7 +1829,7 @@ def build_queue(
 
 def fast_queue() -> tuple[bool, int, float, str]:
     """Return paused, bytes_left, bpsnow, time_left"""
-    bytes_left = sabnzbd.sabnzbd.NzbQueue.remaining()
+    bytes_left = sabnzbd.NzbQueue.remaining()
     paused = sabnzbd.Downloader.paused
     bpsnow = sabnzbd.BPSMeter.bps
     time_left = calc_timeleft(bytes_left, bpsnow)
@@ -1879,7 +1839,7 @@ def fast_queue() -> tuple[bool, int, float, str]:
 def build_file_list(nzo_id: str) -> list[dict[str, Any]]:
     """Build file lists for specified job"""
     jobs = []
-    nzo = sabnzbd.sabnzbd.NzbQueue.get_nzo(nzo_id)
+    nzo = sabnzbd.NzbQueue.get_nzo(nzo_id)
     if nzo:
         for nzf in nzo.finished_files:
             jobs.append(
@@ -1970,27 +1930,17 @@ def Tspec(txt: str) -> str:
         return txt
 
 
-_SKIN_CACHE = {}  # Stores pre-translated acronyms
-
-
+@functools.cache
 def Ttemplate(txt: str) -> str:
     """Translation function for skin template texts, passed as $T in Cheetah templates."""
-    global _SKIN_CACHE
-    if txt in _SKIN_CACHE:
-        return _SKIN_CACHE[txt]
-
     # Translate text, strip newlines to prevent breaking HTML/JS rendering, and escape quotes for safety
-    # Cache provides 20x speedup on repeated accesses
     translated = T(SKIN_TEXT.get(txt, txt))
-    result = translated.replace("\n", "").replace("\r", "").replace('"', "&quot;").replace("'", "&apos;")
-    _SKIN_CACHE[txt] = result
-    return result
+    return translated.replace("\n", "").replace("\r", "").replace('"', "&quot;").replace("'", "&apos;")
 
 
 def clear_trans_cache():
     """Clean cache for skin translations"""
-    global _SKIN_CACHE
-    _SKIN_CACHE = {}
+    Ttemplate.cache_clear()
     sabnzbd.WEBUI_READY = True
 
 
@@ -2159,41 +2109,27 @@ def build_history(
 
     # Fetch history items
     with sabnzbd.db_pool.connection() as history_db:
-        if not database_history_limit:
-            items, total_items = history_db.fetch_history(
-                start=database_history_start,
-                limit=1,
-                archive=archive,
-                search=search,
-                categories=categories,
-                statuses=statuses,
-                nzo_ids=nzo_ids,
-            )
-            items = []
-        else:
-            items, total_items = history_db.fetch_history(
-                start=database_history_start,
-                limit=database_history_limit,
-                archive=archive,
-                search=search,
-                categories=categories,
-                statuses=statuses,
-                nzo_ids=nzo_ids,
-            )
+        # Without a limit we would get everything, while we only need the total
+        items, total_items = history_db.fetch_history(
+            start=database_history_start,
+            limit=database_history_limit or 1,
+            archive=archive,
+            search=search,
+            categories=categories,
+            statuses=statuses,
+            nzo_ids=nzo_ids,
+        )
+    if not database_history_limit:
+        items = []
 
-    # Add the postproc items to the top of the history
-    # Reverse the queue to add items to the top (faster than insert)
-    items.reverse()
-    add_active_history(postproc_queue, items)
-    total_items += postproc_queue_size
-    items.reverse()
-
-    return items, postproc_queue_size, total_items
+    items = add_active_history(postproc_queue, items)
+    return items, postproc_queue_size, total_items + postproc_queue_size
 
 
-def add_active_history(postproc_queue: list[NzbObject], items: list[dict[str, Any]]):
-    """Get the active history queue and add it to the existing items list"""
+def add_active_history(postproc_queue: list[NzbObject], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the history items with the active jobs on top, the last one in the queue first"""
     nzo_ids = {nzo["nzo_id"] for nzo in items}
+    active = []
 
     for nzo in postproc_queue:
         # Skip already in history
@@ -2237,7 +2173,9 @@ def add_active_history(postproc_queue: list[NzbObject], items: list[dict[str, An
             if stage in nzo.unpack_info:
                 item["stage_log"].append({"name": stage, "actions": nzo.unpack_info[stage]})
 
-        items.append(item)
+        active.append(item)
+
+    return active[::-1] + items
 
 
 def calc_timeleft(bytesleft: float, bps: float) -> str:
@@ -2271,10 +2209,7 @@ _PLURAL_TO_SINGLE = {
 
 
 def plural_to_single(kw, def_kw=""):
-    try:
-        return _PLURAL_TO_SINGLE[kw]
-    except KeyError:
-        return def_kw
+    return _PLURAL_TO_SINGLE.get(kw, def_kw)
 
 
 def del_from_section(kwargs: QueryParams) -> bool:
@@ -2286,7 +2221,6 @@ def del_from_section(kwargs: QueryParams) -> bool:
             item = config.get_config(section, keyword)
             if item:
                 item.delete()
-                del item
                 config.save_config()
                 if section == "servers":
                     sabnzbd.Downloader.update_server(keyword)
