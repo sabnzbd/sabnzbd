@@ -181,6 +181,13 @@ jobs:
       with:
         archive: false
         path: "*-src.tar.gz"
+    - name: Cache signed files
+      # PyInstaller only signs files again if they changed, but always sign everything for a release
+      if: "!contains(github.ref, 'refs/tags/')"
+      uses: actions/cache@v6
+      with:
+        path: ~/Library/Application Support/pyinstaller
+        key: pyinstaller-macOS-${{ env.PYTHON_VERSION }}-${{ hashFiles('**/requirements.txt') }}
     - name: Build macOS binary
       env:
         SIGNING_AUTH: ${{ secrets.SIGNING_AUTH }}
