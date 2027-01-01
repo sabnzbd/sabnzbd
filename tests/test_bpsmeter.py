@@ -351,6 +351,25 @@ class TestUpdate:
         assert meter.day_total[SERVER] == 10
         assert meter.article_stats_tried[SERVER][meter.day_label] == 1
 
+    def test_speed_and_quota(self, clock, downloader, notifications):
+        meter = BPSMeter()
+        meter.init_server_stats(SERVER)
+        meter.init_server_stats(OTHER_SERVER)
+        meter.have_quota = True
+        meter.quota = meter.left = 1000.0
+
+        # The average speed of the last seconds
+        for amount, left, speed in ((600, 400, 600), (200, 200, 400), (400, -200, 400)):
+            downloader.pause.assert_not_called()
+            clock.value += 1
+            meter.update(SERVER, amount)
+            meter.update()
+            assert meter.left == left
+            assert meter.bps == meter.server_bps[SERVER] == pytest.approx(speed, rel=1e-3), amount
+        assert meter.server_bps[OTHER_SERVER] == 0
+        downloader.pause.assert_called_once_with()
+        assert notifications == ["Quota limit warning (80%)", "Quota spent, pausing downloading"]
+
     @pytest.mark.parametrize("refresh_rate, expected", [(0, 275), (1, 275), (5, 55)])
     def test_bps_list(self, config_env, clock, refresh_rate, expected):
         sabnzbd.cfg.refresh_rate.set(refresh_rate)
@@ -583,6 +602,16 @@ class TestQuota:
         assert (hour, minute) == expected[1:]
         assert (meter.q_day, meter.q_hour, meter.q_minute) == expected
         assert time.localtime(meter.q_time)[3:5] == expected[1:]
+
+    def test_new_quota_counts_what_was_already_used(self, downloader):
+        meter = BPSMeter()
+        meter.day_total, meter.week_total, meter.month_total = {SERVER: 100}, {SERVER: 200}, {SERVER: 300}
+        sabnzbd.cfg.quota_size.set("1000")
+        for period, left in (("d", 900), ("w", 800), ("m", 700)):
+            meter.have_quota, meter.quota = False, 0.0
+            sabnzbd.cfg.quota_period.set(period)
+            meter.change_quota()
+            assert meter.left == left, period
 
     def test_one_notification_per_threshold(self, downloader, notifications):
         meter = BPSMeter()

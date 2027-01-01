@@ -19,16 +19,35 @@
 tests.test_internetspeed - Testing SABnzbd internetspeed
 """
 
+import socket
+
 import pytest
 
+import sabnzbd.cfg as cfg
 from sabnzbd.internetspeed import internetspeed
 
 
-@pytest.mark.usefixtures("clean_cache_dir")
 class TestInternetSpeed:
     def test_internet_speed(self, monkeypatch):
+        """Needs the internet"""
         monkeypatch.setattr("sabnzbd.internetspeed.TIME_LIMIT", 1)
-        curr_speed_mbps = internetspeed()
+        # In MB/s, anything faster is another unit
+        assert 0 < internetspeed() < 10_000
 
-        assert isinstance(curr_speed_mbps, float)
-        assert curr_speed_mbps > 0
+    @pytest.mark.parametrize(
+        "ipv6_staging, speeds, expected",
+        [
+            (False, {socket.AF_UNSPEC: 12.346}, 12.35),
+            # The fastest of the two
+            (True, {socket.AF_INET: 30.04, socket.AF_INET6: 20.0}, 30.0),
+            (True, {socket.AF_INET: 20.0, socket.AF_INET6: 30.04}, 30.0),
+            (True, {socket.AF_INET: 0.0, socket.AF_INET6: 12.34}, 12.3),
+            (True, {socket.AF_INET: 0.0, socket.AF_INET6: 0.0}, 0.0),
+        ],
+    )
+    def test_ipv6_staging(self, monkeypatch, ipv6_staging, speeds, expected):
+        cfg.ipv6_staging.set(ipv6_staging)
+        monkeypatch.setattr(
+            "sabnzbd.internetspeed.internetspeed_interal", lambda family=socket.AF_UNSPEC: speeds[family]
+        )
+        assert internetspeed() == expected

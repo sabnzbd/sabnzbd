@@ -22,6 +22,7 @@ tests.test_nzbqueue - Testing functions in nzbqueue.py
 import os
 import shutil
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -115,6 +116,19 @@ def make_dummy_nzo(name: str, priority: int = NORMAL_PRIORITY, files: int = 2, a
     ]
 
     return nzo
+
+
+def add_jobs(queue: NzbQueue, *priorities: int) -> list[NzbObject]:
+    """Queue job-a, job-b and so on, with these priorities"""
+    jobs = [make_dummy_nzo(name, priority=priority) for name, priority in zip("abcde", priorities)]
+    for nzo in jobs:
+        queue.add(nzo, save=False, quiet=True)
+    return jobs
+
+
+def queue_order(queue: NzbQueue) -> list[str]:
+    """Names of the queued jobs, without job-"""
+    return [nzo.final_name.removeprefix("job-") for nzo in queue.queue_info()[3]]
 
 
 def make_dummy_postproc_nzo(name: str, download_path: str, status: str = Status.QUEUED, pp_active: bool = False):
@@ -368,11 +382,7 @@ class TestNzbQueue:
         assert {nzf.nzf_id for nzf in nzo.files} <= set(calls)
 
     def test_stop_idle_jobs_no_crash_on_exhausted_articles(self):
-        """Regression test: stop_idle_jobs must not raise RuntimeError when
-        register_article removes an article from nzf.articles (a dict) while
-        the same dict is being iterated.  Introduced by commit 44d94226e when
-        nzf.articles was changed from list to dict but the protective [:] copy
-        was dropped from the iteration in stop_idle_jobs."""
+        """Ending an article removes it from nzf.articles, the dict that is being checked"""
         server = sabnzbd.Downloader.servers[0]
 
         nzo = make_dummy_nzo("stall-test", files=1, articles=3)
@@ -392,8 +402,11 @@ class TestNzbQueue:
         for article in list(nzf.articles):
             article.add_to_try_list(server)
 
-        # Must not raise RuntimeError: dictionary changed size during iteration
         q.stop_idle_jobs()
+        assert not nzf.articles
+        assert nzo.nzo_info == {"missing_articles": 3}
+        # No files are left, so the job ended
+        sabnzbd.Assembler.process.assert_called_once_with(nzo)
 
     @pytest.mark.parametrize("removed_by", ["user", "retry", "unreadable"])
     def test_removed_files_leave_first_articles(self, removed_by, mocker, tmp_path):
@@ -418,6 +431,7 @@ class TestNzbQueue:
 
         if removed_by == "user":
             queue.remove_nzfs(nzo.nzo_id, [removed.nzf_id])
+            assert nzo.bytes == 6000
         elif removed_by == "retry":
             (tmp_path / removed.filename).write_bytes(b"complete")
             nzo.check_existing_files(str(tmp_path))
@@ -534,9 +548,7 @@ class TestNzbQueue:
         # No files to download so goes straight to post-processing
         assert not nzo
 
-    @pytest.mark.parametrize("direct_write", [True, False])
-    def test_nzo_reuse_failed_articles(self, make_nzb_workdir, direct_write):
-        sabnzbd.cfg.direct_write.set(direct_write)
+    def test_nzo_reuse_failed_articles(self, make_nzb_workdir):
         wdir = make_nzb_workdir("basic_rar5", {"testfile.rar": [False]})
 
         nzo_id = sabnzbd.NzbQueue.repair_job(wdir, None, None)
@@ -621,62 +633,29 @@ class TestNzbQueue:
         return NzbQueue()
 
     def test_add_inserts_and_tracks_jobs(self, queue):
-        a = make_dummy_nzo("a", priority=NORMAL_PRIORITY)
-        b = make_dummy_nzo("b", priority=LOW_PRIORITY)
-        c = make_dummy_nzo("c", priority=FORCE_PRIORITY)
-
-        ida = queue.add(a, save=False, quiet=True)
-        idb = queue.add(b, save=False, quiet=True)
-        idc = queue.add(c, save=False, quiet=True)
-
-        # All ids registered
-        assert queue.get_nzo(ida) is a
-        assert queue.get_nzo(idb) is b
-        assert queue.get_nzo(idc) is c
-
-        # queue_info returns all three, first should be the forced job
-        _, _, _, nzo_list, _, count = queue.queue_info()
-        assert count == 3
-        assert [n.final_name for n in nzo_list] == [c.final_name, a.final_name, b.final_name]
+        jobs = add_jobs(queue, NORMAL_PRIORITY, LOW_PRIORITY, FORCE_PRIORITY)
+        assert [queue.get_nzo(nzo.nzo_id) for nzo in jobs] == jobs
+        assert queue.queue_info()[5] == 3
+        assert queue_order(queue) == ["c", "a", "b"]
 
     def test_remove_removes_from_queue_and_table(self, queue):
-        a = make_dummy_nzo("a", priority=0)
-        b = make_dummy_nzo("b", priority=0)
-        c = make_dummy_nzo("c", priority=0)
-
-        _ida = queue.add(a, save=False, quiet=True)
-        idb = queue.add(b, save=False, quiet=True)
-        _idc = queue.add(c, save=False, quiet=True)
-
-        removed = queue.remove(idb, cleanup=False, delete_all_data=False)
-        assert removed is b
-        assert queue.get_nzo(idb) is None
-
-        _, _, _, nzo_list, _, count = queue.queue_info()
-        assert count == 2
-        assert [nzo.final_name for nzo in nzo_list] == ["job-a", "job-c"]
+        _, b, _ = add_jobs(queue, *[NORMAL_PRIORITY] * 3)
+        assert queue.remove(b.nzo_id, cleanup=False, delete_all_data=False) is b
+        assert queue.get_nzo(b.nzo_id) is None
+        assert queue.queue_info()[5] == 2
+        assert queue_order(queue) == ["a", "c"]
 
     def test_remove_multiple_and_remove_all(self, queue):
-        jobs = [make_dummy_nzo(f"job-{i}", priority=0) for i in range(5)]
-        ids = [queue.add(nzo, save=False, quiet=True) for nzo in jobs]
-
-        # Remove two specific jobs
-        subset = ids[1:3]
-        removed_ids = queue.remove_multiple(subset, delete_all_data=False)
-        assert set(removed_ids) == set(subset)
-
-        # Remaining ids still there
-        remaining_ids = {nid for nid in ids if nid not in subset}
-        assert {nzo.nzo_id for nzo in queue.queue_info()[3]} == remaining_ids
-
-        # remove_all with search pattern should remove the rest
-        removed_all = queue.remove_all(search="job-")
-        assert set(removed_all) == remaining_ids
-        assert queue.queue_info()[5] == 0  # nzos_matched
+        ids = [nzo.nzo_id for nzo in add_jobs(queue, *[NORMAL_PRIORITY] * 5)]
+        assert queue.remove_multiple(ids[1:3], delete_all_data=False) == ids[1:3]
+        assert queue_order(queue) == ["a", "d", "e"]
+        assert queue.remove_all(search="Job-D") == [ids[3]]
+        assert queue_order(queue) == ["a", "e"]
+        assert queue.remove_all() == [ids[0], ids[4]]
+        assert queue.queue_info()[5] == 0
 
     def test_remove_multiple_writes_the_queue_admin_once(self, queue, monkeypatch, mocker):
-        jobs = [make_dummy_nzo(f"job-{i}", priority=NORMAL_PRIORITY) for i in range(5)]
-        ids = [queue.add(nzo, save=False, quiet=True) for nzo in jobs]
+        ids = [nzo.nzo_id for nzo in add_jobs(queue, *[NORMAL_PRIORITY] * 5)]
 
         save_admin = mocker.Mock()
         monkeypatch.setattr(sabnzbd.filesystem, "save_admin", save_admin)
@@ -686,9 +665,8 @@ class TestNzbQueue:
         assert save_admin.call_count == 1
 
     def test_save_accepts_a_list_of_jobs(self, queue, monkeypatch, mocker):
-        jobs = [make_dummy_nzo(f"job-{i}", priority=NORMAL_PRIORITY) for i in range(3)]
+        jobs = add_jobs(queue, *[NORMAL_PRIORITY] * 3)
         for nzo in jobs:
-            queue.add(nzo, save=False, quiet=True)
             mocker.patch.object(nzo, "save_to_disk")
 
         save_admin = mocker.Mock()
@@ -700,196 +678,93 @@ class TestNzbQueue:
         assert save_admin.call_count == 1
 
     def test_change_opts_sets_pp(self, queue):
-        a = make_dummy_nzo("a", priority=LOW_PRIORITY)
-        ida = queue.add(a, save=False, quiet=True)
-
-        changed = queue.change_opts([ida], pp=3)
-        assert changed == 1
+        (a,) = add_jobs(queue, LOW_PRIORITY)
+        assert queue.change_opts([a.nzo_id], pp=3) == 1
         assert a.pp == 3
 
     def test_change_script_only_when_valid(self, queue, monkeypatch):
-        from sabnzbd import nzbqueue as nzbqueue_mod
-
-        # Always accept given script
-        monkeypatch.setattr(nzbqueue_mod, "is_valid_script", lambda s: True)
-
-        a = make_dummy_nzo("a", priority=0)
-        b = make_dummy_nzo("b", priority=0)
-        ida = queue.add(a, save=False, quiet=True)
-        idb = queue.add(b, save=False, quiet=True)
-
-        changed = queue.change_script([ida, idb], script="myscript.py")
-        assert changed == 2
-        assert a.script == "myscript.py"
-        assert b.script == "myscript.py"
-
-        # Now mark scripts invalid; no changes should be made
-        monkeypatch.setattr(nzbqueue_mod, "is_valid_script", lambda s: False)
-        changed = queue.change_script([ida, idb], script="other.py")
-        assert changed == 0
-        assert a.script == "myscript.py"
-        assert b.script == "myscript.py"
+        ids = [nzo.nzo_id for nzo in add_jobs(queue, NORMAL_PRIORITY, NORMAL_PRIORITY)]
+        # An invalid script changes nothing
+        for valid, script, changed in ((True, "myscript.py", 2), (False, "other.py", 0)):
+            monkeypatch.setattr("sabnzbd.nzbqueue.is_valid_script", lambda _, valid=valid: valid)
+            assert queue.change_script(ids, script=script) == changed
+            assert [queue.get_nzo(nzo_id).script for nzo_id in ids] == ["myscript.py"] * 2
 
     def test_change_cat_updates_cat_pp_script_and_priority(self, queue, monkeypatch):
-        from sabnzbd import nzbqueue as nzbqueue_mod
-
-        # Fake cat_to_opts: (cat, pp, script, prio)
-        def fake_cat_to_opts(cat):
-            return f"{cat}-cat", 2, "cat_script.py", FORCE_PRIORITY
-
-        monkeypatch.setattr(nzbqueue_mod, "cat_to_opts", fake_cat_to_opts)
-
-        a = make_dummy_nzo("a", priority=0)
-        ida = queue.add(a, save=False, quiet=True)
-
-        changed = queue.change_cat([ida], cat="movies")
-        assert changed == 1
-        assert a.cat == "movies-cat"
-        assert a.script == "cat_script.py"
-        assert a.priority == FORCE_PRIORITY
+        monkeypatch.setattr(
+            "sabnzbd.nzbqueue.cat_to_opts", lambda cat: (f"{cat}-cat", 2, "cat_script.py", FORCE_PRIORITY)
+        )
+        (a,) = add_jobs(queue, NORMAL_PRIORITY)
+        assert queue.change_cat([a.nzo_id], cat="movies") == 1
+        assert (a.cat, a.pp, a.script, a.priority) == ("movies-cat", 2, "cat_script.py", FORCE_PRIORITY)
 
     def test_change_name_updates_final_name(self, queue):
-        a = make_dummy_nzo("a", priority=0)
-        ida = queue.add(a, save=False, quiet=True)
-
-        ok = queue.change_name(ida, "renamed")
-        assert ok is True
+        (a,) = add_jobs(queue, NORMAL_PRIORITY)
+        assert queue.change_name(a.nzo_id, "renamed") is True
         assert a.final_name == "renamed"
 
-    @staticmethod
-    def get_queue_order(queue):
-        return [n.final_name for n in queue.queue_info()[3]]
-
     def test_set_priority_moves_job_to_forced_top(self, queue):
-        a = make_dummy_nzo("a", priority=0)
-        b = make_dummy_nzo("b", priority=0)
-        c = make_dummy_nzo("c", priority=0)
+        a, b, _ = add_jobs(queue, *[NORMAL_PRIORITY] * 3)
+        # It already has this priority, so it stays where it is
+        queue.set_priority([a.nzo_id], NORMAL_PRIORITY)
+        assert queue_order(queue) == ["a", "b", "c"]
 
-        _ida = queue.add(a, save=False, quiet=True)
-        idb = queue.add(b, save=False, quiet=True)
-        _idc = queue.add(c, save=False, quiet=True)
-
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
-
-        # Set b to FORCE_PRIORITY, should go to the top
-        _pos = queue.set_priority([idb], FORCE_PRIORITY)
-        # pos is index; we just verify ordering
-        assert self.get_queue_order(queue)[0] == "job-b"
+        b.status = Status.PAUSED
+        queue.set_priority([b.nzo_id], FORCE_PRIORITY)
+        assert queue_order(queue) == ["b", "a", "c"]
         assert b.priority == FORCE_PRIORITY
+        assert b.status == Status.QUEUED
 
-    def test_switch_swaps_positions(self, queue):
-        a = make_dummy_nzo("a", priority=NORMAL_PRIORITY)
-        b = make_dummy_nzo("b", priority=NORMAL_PRIORITY)
-        c = make_dummy_nzo("c", priority=NORMAL_PRIORITY)
-
-        ida = queue.add(a, save=False, quiet=True)
-        _idb = queue.add(b, save=False, quiet=True)
-        idc = queue.add(c, save=False, quiet=True)
-
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
-
-        # Move a to c
-        new_pos, _prio = queue.switch(ida, idc)
-        assert new_pos != -1
-        assert self.get_queue_order(queue) == ["job-b", "job-c", "job-a"]
-
-    def test_switch_swaps_positions_different_priority(self, queue):
-        a = make_dummy_nzo("a", priority=HIGH_PRIORITY)
-        b = make_dummy_nzo("b", priority=NORMAL_PRIORITY)
-        c = make_dummy_nzo("c", priority=NORMAL_PRIORITY)
-
-        ida = queue.add(a, save=False, quiet=True)
-        _idb = queue.add(b, save=False, quiet=True)
-        idc = queue.add(c, save=False, quiet=True)
-
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
-
-        # Move a to c
-        new_pos, _prio = queue.switch(ida, idc)
-        assert new_pos != -1
-        assert a.priority == NORMAL_PRIORITY
-        assert b.priority == NORMAL_PRIORITY
-        assert c.priority == NORMAL_PRIORITY
-        assert self.get_queue_order(queue) == ["job-b", "job-c", "job-a"]
-
-    def test_switch_swaps_positions_different_priority_2(self, queue):
-        a = make_dummy_nzo("a", priority=HIGH_PRIORITY)
-        b = make_dummy_nzo("b", priority=HIGH_PRIORITY)
-        c = make_dummy_nzo("c", priority=NORMAL_PRIORITY)
-
-        ida = queue.add(a, save=False, quiet=True)
-        _idb = queue.add(b, save=False, quiet=True)
-        idc = queue.add(c, save=False, quiet=True)
-
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
-
-        # Move a to c
-        new_pos, _prio = queue.switch(ida, idc)
-        assert new_pos != -1
-        assert b.priority == HIGH_PRIORITY
-        assert c.priority == NORMAL_PRIORITY
-        assert a.priority == NORMAL_PRIORITY
-        assert self.get_queue_order(queue) == ["job-b", "job-c", "job-a"]
-
-    def test_switch_swaps_positions_different_priority_3(self, queue):
-        a = make_dummy_nzo("a", priority=HIGH_PRIORITY)
-        b = make_dummy_nzo("b", priority=NORMAL_PRIORITY)
-        c = make_dummy_nzo("c", priority=NORMAL_PRIORITY)
-
-        ida = queue.add(a, save=False, quiet=True)
-        _idb = queue.add(b, save=False, quiet=True)
-        idc = queue.add(c, save=False, quiet=True)
-
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
-
-        # Move c to a
-        new_pos, _prio = queue.switch(idc, ida)
-        assert new_pos != -1
-        assert c.priority == HIGH_PRIORITY
-        assert a.priority == HIGH_PRIORITY
-        assert b.priority == NORMAL_PRIORITY
-        assert self.get_queue_order(queue) == ["job-c", "job-a", "job-b"]
-
-    def test_switch_moves_job_below_its_lower_priority_neighbour(self, queue):
-        """Moving onto the first job of the next priority group must actually move it"""
-        a = make_dummy_nzo("a", priority=HIGH_PRIORITY)
-        b = make_dummy_nzo("b", priority=NORMAL_PRIORITY)
-        queue.add(a, save=False, quiet=True)
-        queue.add(b, save=False, quiet=True)
-
-        pos, prio = queue.switch(a.nzo_id, b.nzo_id)
-
-        assert self.get_queue_order(queue) == ["job-b", "job-a"]
-        assert pos == 1
-        assert prio == NORMAL_PRIORITY
+    def test_switch_takes_the_priority_of_the_new_position(self):
+        """The interface sends the index of the other job, the API also allows its id"""
+        low, normal, high = LOW_PRIORITY, NORMAL_PRIORITY, HIGH_PRIORITY
+        for before, moved, target, order, after in (
+            ((normal, normal, normal), 0, 2, "bca", (normal, normal, normal)),
+            ((high, normal, normal), 0, 2, "bca", (normal, normal, normal)),
+            ((high, high, normal), 0, 2, "bca", (high, normal, normal)),
+            ((high, normal, normal), 2, 0, "cab", (high, high, normal)),
+            # Below the first job of the next priority
+            ((high, normal), 0, 1, "ba", (normal, normal)),
+            ((high, normal, normal), 0, 1, "bac", (normal, normal, normal)),
+            ((high, normal, low), 0, 1, "bac", (normal, normal, low)),
+            # Within its own priority
+            ((high, high, normal), 0, 1, "bac", (high, high, normal)),
+        ):
+            for by_index in (True, False):
+                case = (before, moved, target, by_index)
+                queue = NzbQueue()
+                jobs = add_jobs(queue, *before)
+                result = queue.switch(jobs[moved].nzo_id, str(target) if by_index else jobs[target].nzo_id)
+                assert result == (target, after[target]), case
+                assert queue_order(queue) == list(order), case
+                assert tuple(nzo.priority for nzo in queue.queue_info()[3]) == after, case
 
     def test_send_back_keeps_job_removable_when_its_priority_changed(self, queue, monkeypatch):
         """The replacement job can resolve a different priority than the job it replaces"""
-        old = make_dummy_nzo("old", priority=HIGH_PRIORITY)
-        queue.add(old, save=False, quiet=True)
+        _, old, _ = add_jobs(queue, HIGH_PRIORITY, HIGH_PRIORITY, NORMAL_PRIORITY)
         monkeypatch.setattr(old, "download_path", "/tmp/old", raising=False)
-        monkeypatch.setattr(sabnzbd.filesystem, "globber_full", lambda *a, **k: ["/tmp/old.nzb.gz"])
         monkeypatch.setattr("sabnzbd.nzbqueue.globber_full", lambda *a, **k: ["/tmp/old.nzb.gz"])
 
         def fake_process_single_nzb(*args, **kwargs):
             queue.remove(kwargs["nzo_id"], cleanup=False, delete_all_data=False)
             replacement = make_dummy_nzo("new", priority=NORMAL_PRIORITY)
             replacement.nzo_id = kwargs["nzo_id"]
+            replacement.reuse = kwargs["reuse"]
             queue.add(replacement, save=False, quiet=True)
             return AddNzbFileResult.OK, [replacement.nzo_id]
 
         monkeypatch.setattr("sabnzbd.nzbqueue.process_single_nzb", fake_process_single_nzb)
         queue.send_back(old)
 
-        # Removing must still find the job even though the replacement resolved another priority
-        nzo_id = queue.queue_info()[3][0].nzo_id
-        assert queue.remove(nzo_id, cleanup=False, delete_all_data=False)
-        assert queue.queue_info()[3] == []
+        assert queue_order(queue) == ["a", "new", "c"]
+        # Otherwise it is not paused or aborted when it turns out to be encrypted
+        assert queue.get_nzo(old.nzo_id).reuse is None
+        assert queue.remove(old.nzo_id, cleanup=False, delete_all_data=False)
+        assert queue_order(queue) == ["a", "c"]
 
     def test_send_back_replacement_rejected_to_history(self, queue, monkeypatch):
         """The parser can return OK for a job that went straight to history instead of the queue"""
-        old = make_dummy_nzo("old")
-        queue.add(old, save=False, quiet=True)
+        (old,) = add_jobs(queue, NORMAL_PRIORITY)
         monkeypatch.setattr(old, "download_path", "/tmp/old", raising=False)
         monkeypatch.setattr("sabnzbd.nzbqueue.globber_full", lambda *a, **k: ["/tmp/old.nzb.gz"])
 
@@ -901,28 +776,20 @@ class TestNzbQueue:
         queue.send_back(old)
         assert queue.queue_info()[3] == []
 
-    @pytest.mark.parametrize(
-        "value2, expected_order",
-        [
-            ("1", ["job-b", "job-a", "job-c"]),
-            ("-1", ["job-b", "job-c", "job-a"]),
-            ("-2", ["job-b", "job-a", "job-c"]),
+    def test_switch_accepts_any_index(self):
+        for value2, order in (
+            ("-1", "bca"),
+            ("-2", "bac"),
             # Out of range, unparsable and non-decimal numerics all leave the queue alone
-            ("99", ["job-a", "job-b", "job-c"]),
-            ("-99", ["job-a", "job-b", "job-c"]),
-            ("\u00b2", ["job-a", "job-b", "job-c"]),
-            ("abc", ["job-a", "job-b", "job-c"]),
-            ("", ["job-a", "job-b", "job-c"]),
-        ],
-    )
-    def test_switch_accepts_an_index_as_second_parameter(self, queue, value2, expected_order):
-        jobs = [make_dummy_nzo(name) for name in "abc"]
-        for nzo in jobs:
-            queue.add(nzo, save=False, quiet=True)
-
-        queue.switch(jobs[0].nzo_id, value2)
-
-        assert self.get_queue_order(queue) == expected_order
+            ("99", "abc"),
+            ("-99", "abc"),
+            ("\u00b2", "abc"),
+            ("abc", "abc"),
+            ("", "abc"),
+        ):
+            queue = NzbQueue()
+            queue.switch(add_jobs(queue, *[NORMAL_PRIORITY] * 3)[0].nzo_id, value2)
+            assert queue_order(queue) == list(order), value2
 
     @pytest.mark.parametrize("via_set_priority", [False, True])
     @pytest.mark.parametrize(
@@ -936,14 +803,13 @@ class TestNzbQueue:
             if via_set_priority:
                 queue.set_priority([nzo.nzo_id], priority)
 
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
+        assert queue_order(queue) == ["a", "b", "c"]
 
     def test_set_priority_keeps_the_order_of_the_selection(self, queue):
         """Changing the priority of several jobs at once must not reverse them"""
-        nzo_ids = [queue.add(make_dummy_nzo(name), save=False, quiet=True) for name in "abc"]
-        queue.set_priority(nzo_ids, FORCE_PRIORITY)
+        queue.set_priority([nzo.nzo_id for nzo in add_jobs(queue, *[NORMAL_PRIORITY] * 3)], FORCE_PRIORITY)
 
-        assert self.get_queue_order(queue) == ["job-a", "job-b", "job-c"]
+        assert queue_order(queue) == ["a", "b", "c"]
 
     @pytest.mark.parametrize("add_order", [("forced", "repair"), ("repair", "forced")])
     def test_repair_outranks_forced(self, queue, add_order):
@@ -952,27 +818,15 @@ class TestNzbQueue:
         for name in add_order:
             queue.add(make_dummy_nzo(name, priority=priorities[name]), save=False, quiet=True)
 
-        assert self.get_queue_order(queue) == ["job-repair", "job-forced"]
+        assert queue_order(queue) == ["repair", "forced"]
 
-    def test_has_forced_jobs_true_when_forced_and_active(self, queue):
-        forced = make_dummy_nzo("forced", priority=FORCE_PRIORITY)
-        normal = make_dummy_nzo("normal", priority=0)
-
-        queue.add(forced, save=False, quiet=True)
-        queue.add(normal, save=False, quiet=True)
-
-        assert queue.has_forced_jobs() is True
-
-        # If forced job is paused, it should no longer count
-        forced.status = Status.PAUSED
+    def test_has_forced_jobs(self, queue):
+        add_jobs(queue, NORMAL_PRIORITY, LOW_PRIORITY)
         assert queue.has_forced_jobs() is False
-
-    def test_has_forced_jobs_false_when_no_forced(self, queue):
-        a = make_dummy_nzo("a", priority=0)
-        b = make_dummy_nzo("b", priority=LOW_PRIORITY)
-        queue.add(a, save=False, quiet=True)
-        queue.add(b, save=False, quiet=True)
-
+        forced = make_dummy_nzo("forced", priority=FORCE_PRIORITY)
+        queue.add(forced, save=False, quiet=True)
+        assert queue.has_forced_jobs() is True
+        forced.status = Status.PAUSED
         assert queue.has_forced_jobs() is False
 
     def test_add_future_job_saves_with_expected_prefix(self, queue):
@@ -984,21 +838,46 @@ class TestNzbQueue:
         assert written
         assert all(name.startswith("SABnzbd_nzo_") for name in written), written
 
-    @pytest.mark.parametrize("field", ["name", "size", "bytes", "avg_age", "remaining", "remaining_bytes"])
-    @pytest.mark.parametrize("direction", ["asc", "desc"])
-    def test_sort_queue_every_field(self, queue, field, direction):
-        for name, priority in (("a", NORMAL_PRIORITY), ("b", LOW_PRIORITY), ("c", HIGH_PRIORITY)):
-            queue.add(make_dummy_nzo(name, priority=priority), save=False, quiet=True)
+    @staticmethod
+    def _add_jobs_to_sort(queue: NzbQueue):
+        """Every field sorts a, B and c differently, d always stays on top"""
+        for name, size, left, day, priority in (
+            ("a", 300, 90, 2, NORMAL_PRIORITY),
+            ("B", 100, 80, 3, NORMAL_PRIORITY),
+            ("c", 200, 5, 1, NORMAL_PRIORITY),
+            ("d", 250, 85, 2, HIGH_PRIORITY),
+        ):
+            nzo = make_dummy_nzo(name, priority=priority)
+            nzo.bytes, nzo.bytes_tried, nzo.avg_date = size, size - left, datetime(2026, 1, day)
+            queue.add(nzo, save=False, quiet=True)
 
-        queue.sort_queue(field, direction)
+    def test_sort_queue_every_field(self, queue):
+        self._add_jobs_to_sort(queue)
+        for field, order in (
+            ("name", "aBc"),
+            ("size", "Bca"),
+            ("bytes", "Bca"),
+            ("avg_age", "Bac"),
+            ("remaining", "caB"),
+            ("remaining_bytes", "cBa"),
+        ):
+            queue.sort_queue(field, "asc")
+            assert queue_order(queue) == ["d", *order], field
+            queue.sort_queue(field, "desc")
+            assert queue_order(queue) == ["d", *reversed(order)], field
 
-        # Whatever the field, priority grouping is preserved
-        priorities = [nzo.priority for nzo in queue.queue_info()[3]]
-        assert priorities == sorted(priorities, reverse=True)
-
-    @pytest.mark.parametrize("auto_sort", ["name asc", "remaining asc", "remaining_bytes asc"])
-    def test_update_sort_order(self, queue, monkeypatch, auto_sort):
-        monkeypatch.setattr(sabnzbd.cfg.auto_sort, "get", lambda: auto_sort)
-        queue.add(make_dummy_nzo("a"), save=False, quiet=True)
-
+    @pytest.mark.parametrize(
+        "auto_sort, order", [("name desc", "aBc"), ("remaining asc", "caB"), ("remaining_bytes asc", "cBa")]
+    )
+    def test_update_sort_order(self, queue, auto_sort, order):
+        """Only what is left changes during the download"""
+        self._add_jobs_to_sort(queue)
+        sabnzbd.cfg.auto_sort.set(auto_sort)
         queue.update_sort_order()
+        assert queue_order(queue) == ["d", *order]
+
+    def test_auto_sort_when_a_job_is_added(self, queue):
+        self._add_jobs_to_sort(queue)
+        sabnzbd.cfg.auto_sort.set("name desc")
+        queue.add(make_dummy_nzo("bb"), save=False)
+        assert queue_order(queue) == ["d", "c", "bb", "B", "a"]

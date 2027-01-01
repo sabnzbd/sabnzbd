@@ -32,93 +32,22 @@ import sabnzbd.cfg
 from sabnzbd.constants import NNTP_BUFFER_SIZE
 from sabnzbd.downloader import Server, Downloader
 from sabnzbd.newswrapper import NewsWrapper
+from sabnzbd.nzb import Article
 from sabnzbd.get_addrinfo import AddrInfo
 from tests.testhelper import wait_for
 
 
-class FakeNNTPServer:
-    """Minimal NNTP server for testing connection state machine"""
-
-    def __init__(self, host: str = "127.0.0.1", port: int = 0):
-        self.host: str = host
-        self.port: int = port
-        self.server_socket = None
-        self.connections = []
-        self._stop = threading.Event()
-        self._thread = None
-
-    def start(self):
-        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server_socket.bind((self.host, self.port))
-        self.port = self.server_socket.getsockname()[1]  # Get assigned port
-        self.server_socket.listen(5)
-        # Closing the socket does not interrupt accept() on Linux and macOS
-        self.server_socket.settimeout(0.05)
-        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
-        self._thread.start()
-
-    def _accept_loop(self):
-        while not self._stop.is_set():
-            try:
-                conn, _addr = self.server_socket.accept()
-                self.connections.append(conn)
-                threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
-            except OSError:
-                pass
-
-    def _handle_client(self, conn):
-        try:
-            conn.sendall(b"200 Welcome\r\n")
-            # Keep connection alive until stop
-            while not self._stop.is_set():
-                conn.settimeout(0.5)
-                try:
-                    data = conn.recv(1024)
-                    if not data:
-                        break
-                    if data.startswith(b"QUIT"):
-                        conn.sendall(b"205 Goodbye\r\n")
-                        break
-                    # Simple auth responses
-                    if data.startswith(b"authinfo user"):
-                        conn.sendall(b"381 More auth required\r\n")
-                    elif data.startswith(b"authinfo pass"):
-                        conn.sendall(b"281 Auth accepted\r\n")
-                except TimeoutError:
-                    continue
-        except Exception:
-            pass
-        finally:
-            conn.close()
-
-    def stop(self):
-        self._stop.set()
-        for conn in self.connections:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        if self.server_socket:
-            self.server_socket.close()
-        if self._thread:
-            self._thread.join(timeout=2)
-
-
 @pytest.fixture
-def fake_nntp_server(request):
-    """Fixture that provides a fake NNTP server"""
-    server = FakeNNTPServer()
-    server.start()
-    yield server
-    server.stop()
+def nntp_listener():
+    """Connections are made without accepting them, a test does that to answer"""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        yield listener
 
 
 @pytest.fixture
 def mock_downloader(mocker):
     """Create a minimal mock Downloader for testing"""
-    import selectors
-
     downloader = mock.Mock(spec=Downloader)
     downloader.selector = selectors.DefaultSelector()
     downloader.shutdown = False
@@ -137,20 +66,15 @@ def mock_downloader(mocker):
 
 
 @pytest.fixture
-def test_server(request, fake_nntp_server):
-    """Create a Server pointing to the fake NNTP server"""
-    addrinfo = AddrInfo(
-        *socket.getaddrinfo(fake_nntp_server.host, fake_nntp_server.port, socket.AF_INET, socket.SOCK_STREAM)[0]
-    )
-
-    params = getattr(request, "param", {})
-
+def test_server(nntp_listener):
+    """Create a Server pointing to the listener"""
+    host, port = nntp_listener.getsockname()
     server = Server(
         server_id="test_server",
         displayname="Test Server",
-        host=fake_nntp_server.host,
-        port=fake_nntp_server.port,
-        timeout=params.get("timeout", 5),
+        host=host,
+        port=port,
+        timeout=5,
         threads=0,  # Don't auto-create connections
         priority=0,
         use_ssl=False,
@@ -158,8 +82,32 @@ def test_server(request, fake_nntp_server):
         ssl_ciphers="",
         pipelining_requests=1,
     )
-    server.addrinfo = addrinfo
+    server.addrinfo = AddrInfo(*socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0])
     return server
+
+
+@pytest.fixture
+def nw(test_server, mock_downloader):
+    """Idle NewsWrapper"""
+    nw = NewsWrapper(test_server, thrdnum=1)
+    test_server.idle_threads.add(nw)
+    yield nw
+    if nw.nntp:
+        nw.nntp.close(send_quit=False)
+
+
+@pytest.fixture
+def connection(nw, nntp_listener):
+    """The server side of the connection of nw, which still has to read the welcome"""
+    nw.init_connect()
+    wait_for(lambda: nw.connected)
+    # Wait for the data when reading
+    nw.nntp.sock.settimeout(2)
+    nw.blocking = True
+    server_side, _ = nntp_listener.accept()
+    with server_side:
+        server_side.sendall(b"200 Welcome\r\n")
+        yield server_side
 
 
 class FinishedThread(threading.Thread):
@@ -192,98 +140,63 @@ def ready_nw(test_server, mock_downloader):
 class TestConnectionStateMachine:
     """Test the init_connect / socket_connected / connected state transitions"""
 
-    def test_socket_connected_set_after_successful_connect_no_auth(self, test_server, mock_downloader):
-        """socket_connected should be True after NNTP.connect succeeds"""
-        nw = NewsWrapper(test_server, thrdnum=1)
-        test_server.idle_threads.add(nw)
-
-        nw.init_connect()
-
-        # Wait for async connect to complete
-        for _ in range(50):
-            if nw.connected:
-                break
-            time.sleep(0.1)
-
-        assert nw.connected is True
+    def test_connect_without_login(self, nw, connection):
         assert nw.ready is False
-        assert nw.nntp is not None
-
-        # Read the 200 Welcome
-        nw.nntp.sock.setblocking(True)
-        nw.blocking = True
-        nw.nntp.sock.settimeout(2)
-
-        try:
-            nw.read()
-        except Exception:
-            pass
-
-        # Server has no user/pass so finish_connect_nw goes directly to connected state
+        nw.read()
         assert nw.connected is True
         assert nw.ready is True
-        assert nw.nntp is not None
+        assert nw.next_request is None
 
-    def test_socket_connected_enables_auth_flow(self, test_server, mock_downloader):
-        """connected should be True after auth completes"""
-        nw = NewsWrapper(test_server, thrdnum=1)
-        test_server.idle_threads.add(nw)
-        test_server.username = "user"
-        test_server.password = "pass"
-
-        nw.init_connect()
-
-        # Wait for socket_connected
-        for _ in range(50):
-            if nw.connected:
-                break
-            time.sleep(0.1)
-
-        assert nw.connected is True
+    @pytest.mark.parametrize(
+        "code, message, ready, active",
+        [
+            (281, "Welcome", True, True),
+            (481, "Wrong password", False, False),
+            # Only this connection is dropped
+            (502, "Too many connections", False, True),
+        ],
+    )
+    def test_login(self, nw, connection, test_server, mock_downloader, code, message, ready, active):
+        test_server.username, test_server.password = "user", "secret"
+        nw.read()
+        assert nw.next_request == (b"authinfo user user\r\n", None)
         assert nw.ready is False
-        assert nw.user_sent is False
 
-        # Read the 200 Welcome
-        nw.nntp.sock.setblocking(True)
-        nw.blocking = True
-        nw.nntp.sock.settimeout(2)
+        nw.next_request = None
+        assert mock_downloader.finish_connect_nw(nw, mock.Mock(status_code=381, message="Password?"))
+        assert nw.next_request == (b"authinfo pass secret\r\n", None)
+        assert nw.ready is False
 
-        try:
-            nw.read()
-        except Exception:
-            pass
+        nw.next_request = None
+        assert mock_downloader.finish_connect_nw(nw, mock.Mock(status_code=code, message=message)) is ready
+        assert nw.ready is ready
+        assert nw.connected is ready
+        assert test_server.active is active
+        # When to try again
+        assert mock_downloader.plan_server.called is not ready
 
-        # Auth should have started
-        assert nw.user_sent is True
-        assert nw.next_request is not None  # Auth command queued
-
-    def test_hard_reset_clears_all_state(self, test_server, mock_downloader):
-        """hard_reset should clear nntp, socket_connected, and connected"""
-        nw = NewsWrapper(test_server, thrdnum=1)
-        test_server.idle_threads.add(nw)
-
-        nw.init_connect()
-
-        # Wait for connection
-        for _ in range(50):
-            if nw.connected:
-                break
-            time.sleep(0.1)
-
-        assert nw.nntp is not None
-        assert nw.connected is True
+    def test_hard_reset_returns_its_articles(self, nw, connection, test_server):
+        """Articles that are not given back are never downloaded, so their job would not finish"""
+        nzf = mock.MagicMock()
+        nzf.nzo.removed_from_queue = False
+        in_flight, queued = (Article("%s@test" % name, 100, nzf) for name in ("in-flight", "queued"))
+        for article in (in_flight, queued):
+            assert article.get_article(test_server, [test_server])
+        nw.read()
+        nw.decoder.expect(in_flight)
+        nw.next_request = (b"BODY <queued@test>\r\n", queued)
 
         nw.hard_reset(wait=False)
 
+        for article in (in_flight, queued):
+            assert article.get_article(test_server, [test_server]), article
         assert nw.nntp is None
+        assert nw.next_request is None
         assert nw.connected is False
         assert nw.ready is False
 
-    def test_instant_connect_is_watched(self, test_server, mock_downloader, instant_connect):
+    def test_instant_connect_is_watched(self, nw, test_server, mock_downloader, instant_connect):
         """A connection that is made instantly should be watched right away, not after the server timeout"""
-        nw = NewsWrapper(test_server, thrdnum=1)
-        test_server.idle_threads.add(nw)
-
         nw.init_connect()
 
         assert nw.connected is True
@@ -292,14 +205,9 @@ class TestConnectionStateMachine:
         assert mock_downloader.selector.get_key(nw.nntp.fileno).data is nw
         assert nw.decoder.expected == 1
 
-        nw.hard_reset(wait=False)
-
     @pytest.mark.config({"outgoing_nntp_ip": "192.0.2.1"})
-    def test_instant_connect_failure_resets_once(self, test_server, mock_downloader, instant_connect):
+    def test_instant_connect_failure_resets_once(self, nw, test_server, instant_connect):
         """A connection that fails instantly should be reset by the failure, without init_connect raising"""
-        nw = NewsWrapper(test_server, thrdnum=1)
-        test_server.idle_threads.add(nw)
-
         nw.init_connect()
 
         assert "192.0.2.1" in test_server.warning
@@ -327,23 +235,14 @@ def test_one_read_per_select_event(monkeypatch):
 class TestRequestTracking:
     """Requests in flight are counted by the decoder"""
 
-    def test_unsolicited_response_resets_connection(self, fake_nntp_server, test_server, mock_downloader):
+    def test_unsolicited_response_resets_connection(self, nw, connection, test_server, mock_downloader):
         """A line the server sends to an idle connection should reset it, not stop the downloader"""
         mock_downloader.force_disconnect = False
-        nw = NewsWrapper(test_server, thrdnum=1)
-        test_server.idle_threads.add(nw)
-        nw.init_connect()
-        wait_for(lambda: nw.connected)
-
-        # Read the 200 Welcome
-        nw.nntp.sock.setblocking(True)
-        nw.blocking = True
-        nw.nntp.sock.settimeout(2)
         nw.read()
         assert nw.ready is True
         assert nw.decoder.expected == 0
 
-        fake_nntp_server.connections[0].sendall(b"400 Idle timeout\r\n")
+        connection.sendall(b"400 Idle timeout\r\n")
         generation = nw.generation
         Downloader.process_nw_read(mock_downloader, nw, generation)
 

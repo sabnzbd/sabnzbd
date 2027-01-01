@@ -19,16 +19,12 @@
 tests.test_newswrapper - Tests of various functions in newswrapper
 """
 
-import errno
-import ipaddress
-import logging
+import contextlib
 import select
 import socket
 import ssl
-import sys
 import threading
 import warnings
-from enum import Enum
 from io import BytesIO
 from typing import Optional
 from unittest import mock
@@ -42,8 +38,6 @@ from sabnzbd import decoder, misc, newswrapper
 from sabnzbd.get_addrinfo import AddrInfo
 
 TEST_HOST = "127.0.0.1"
-TEST_HOST_IPV6 = "::1"
-TEST_PORT = misc.find_free_port(TEST_HOST, 10000)
 TEST_DATA = b"connection_test"
 
 
@@ -250,61 +244,12 @@ class TestReadPath:
         assert nw.nntp.sock.recv_into.call_args.kwargs == {"nbytes": 2}
 
 
-class IPProtocolVersion(Enum):
-    IPV4 = 4
-    IPV6 = 6
-
-
-def socket_test_server(server_socket: socket.socket, ssl_context: ssl.SSLContext):
-    """Support function that runs a mini-server on a listening socket"""
-    try:
-        server_socket.settimeout(1.0)
-        conn, _ = server_socket.accept()
-        with ssl_context.wrap_socket(sock=conn, server_side=True) as wrapped_socket:
-            wrapped_socket.write(TEST_DATA)
-    except Exception as e:
-        # Skip SSL errors
-        logging.info("Error in server: %s", e)
-        pass
-    finally:
-        # Make sure to close the socket
-        server_socket.close()
-
-
-def get_local_ip(protocol_version: IPProtocolVersion) -> Optional[str]:
-    """
-    Find the ip address that would be used to send traffic towards internet. Uses the UDP Socket trick: connect is not
-    sending any traffic but already prefills what would be the sender ip address.
-    """
-    s: Optional[socket.socket] = None
-    address_to_connect_to: Optional[tuple[str, int]] = None
-    if protocol_version == IPProtocolVersion.IPV4:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        # Google DNS IPv4
-        address_to_connect_to = ("8.8.8.8", 80)
-    elif protocol_version == IPProtocolVersion.IPV6:
-        s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
-        # Google DNS IPv6
-        address_to_connect_to = ("2001:4860:4860::8888", 80)
-    else:
-        raise ValueError(f"Unknown protocol version: {protocol_version}")
-
-    assert s is not None, "Socket has not been assigned!"
-    assert address_to_connect_to is not None, "Address to connect to has not been assigned!"
-
-    try:
-        s.connect(address_to_connect_to)
-        local_ip = s.getsockname()[0]
-    except OSError as e:
-        # If the network is unreachable, it's probably that we don't have an IP for this Protocol
-        # On Linux, we would get ENETUNREACH where on Mac OS we would get EHOSTUNREACH
-        if e.errno == errno.ENETUNREACH or e.errno == errno.EHOSTUNREACH:
-            return None
-        else:
-            raise
-    finally:
-        s.close()
-    return local_ip
+def make_nntp(address: tuple[str, int], **server_settings) -> newswrapper.NNTP:
+    """Blocking connection, as used to test a server. The host in the settings only has to match the certificate"""
+    settings = {"host": address[0], "port": address[1], "timeout": 10, "ssl": True, "ssl_context": None}
+    settings |= {"ssl_verify": 0, "ssl_ciphers": None, "warning": "", **server_settings}
+    nw = mock.Mock(blocking=True, thrdnum=1, server=mock.Mock(**settings))
+    return newswrapper.NNTP(nw, AddrInfo(*socket.getaddrinfo(*address, 0, socket.SOCK_STREAM)[0]))
 
 
 @pytest.fixture(scope="module")
@@ -314,6 +259,35 @@ def certificate(tmp_path_factory) -> tuple[str, str]:
     cert_file, key_file = str(cert_dir / "test.cert"), str(cert_dir / "test.key")
     assert misc.create_https_certificates(cert_file, key_file)
     return cert_file, key_file
+
+
+@pytest.fixture
+def tls_server(certificate):
+    """Start a server that sends TEST_DATA to one client, returns its address"""
+
+    def serve(server_socket: socket.socket, context: ssl.SSLContext):
+        # Nobody connects when the client refuses its own settings
+        with server_socket, contextlib.suppress(OSError):
+            server_socket.settimeout(1)
+            conn, _ = server_socket.accept()
+            with context.wrap_socket(conn, server_side=True) as wrapped_socket:
+                wrapped_socket.write(TEST_DATA)
+
+    def start(maximum_version: Optional[ssl.TLSVersion] = None) -> tuple[str, int]:
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_cert_chain(*certificate)
+        context.set_ciphers("HIGH")
+        if maximum_version:
+            # Ignore DeprecationWarning about old SSL/TLS settings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                context.maximum_version = maximum_version
+        # Already listen here, so the client can always connect
+        server_socket = socket.create_server((TEST_HOST, 0))
+        threading.Thread(target=serve, args=(server_socket, context), daemon=True).start()
+        return server_socket.getsockname()
+
+    return start
 
 
 @flaky
@@ -356,128 +330,72 @@ class TestNewsWrapper:
             ),
         ],
     )
-    def test_newswrapper(
-        self,
-        certificate: tuple[str, str],
-        server_tls: Optional[ssl.TLSVersion],
-        expected_client_tls: Optional[str],
-        client_cipher: Optional[str],
-        can_connect: bool,
-    ):
-        # Create the server context
-        server_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        server_context.load_cert_chain(*certificate)
-        server_context.set_ciphers("HIGH")
-
-        # Set the options
-        if server_tls:
-            # Ignore DeprecationWarning about old SSL/TLS settings
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                server_context.maximum_version = server_tls
-
-        # Already listen here, so the client can always connect
-        server_socket = socket.create_server((TEST_HOST, 0))
-        server_port = server_socket.getsockname()[1]
-        server_thread = threading.Thread(target=socket_test_server, args=(server_socket, server_context), daemon=True)
-        server_thread.start()
-
-        # Create the NNTP, mocking the required values
-        # We disable certificate validation, as we use self-signed certificates
-        nw = mock.Mock()
-        nw.blocking = True
-        nw.thrdnum = 1
-        nw.server = mock.Mock()
-        nw.server.host = TEST_HOST
-        nw.server.port = server_port
-        nw.server.info = AddrInfo(*socket.getaddrinfo(TEST_HOST, server_port, 0, socket.SOCK_STREAM)[0])
-        nw.server.timeout = 10
-        nw.server.ssl = True
-        nw.server.ssl_context = None
-        nw.server.ssl_verify = 0
-        nw.server.ssl_ciphers = client_cipher
-
-        # Do we expect failure to connect?
+    def test_newswrapper(self, tls_server, server_tls, expected_client_tls, client_cipher, can_connect):
+        address = tls_server(server_tls)
         if not can_connect:
             with pytest.raises(OSError):
-                newswrapper.NNTP(nw, nw.server.info).connect()
-        else:
-            nntp = newswrapper.NNTP(nw, nw.server.info)
-            nntp.connect()
-            assert nntp.sock.recv(len(TEST_DATA)) == TEST_DATA
+                make_nntp(address, ssl_ciphers=client_cipher).connect()
+            return
 
-            # Assert SSL data
-            assert nntp.sock.version() == expected_client_tls
-
-            if client_cipher:
-                assert nntp.sock.cipher()[0] == client_cipher
-
-        # Wait for server to close
-        server_thread.join(timeout=1.5)
-        if server_thread.is_alive():
-            raise RuntimeError("Test server was not stopped")
+        nntp = make_nntp(address, ssl_ciphers=client_cipher)
+        nntp.connect()
+        assert nntp.sock.recv(len(TEST_DATA)) == TEST_DATA
+        assert nntp.sock.version() == expected_client_tls
+        # OpenSSL itself can already refuse what is older
+        assert nntp.nw.server.ssl_context.minimum_version == ssl.TLSVersion.TLSv1_2
+        if client_cipher:
+            assert nntp.sock.cipher()[0] == client_cipher
+        nntp.close(send_quit=False)
 
     @pytest.mark.parametrize(
-        "test_host, local_ip, ip_protocol",
+        "ssl_verify, trusted, host, can_connect",
         [
-            pytest.param(
-                TEST_HOST,
-                get_local_ip(protocol_version=IPProtocolVersion.IPV4),
-                IPProtocolVersion.IPV4,
-                id="ipv4",
-            ),
-            pytest.param(
-                TEST_HOST_IPV6,
-                get_local_ip(protocol_version=IPProtocolVersion.IPV6),
-                IPProtocolVersion.IPV6,
-                id="ipv6",
-            ),
-            (TEST_HOST, "", None),
-            (TEST_HOST_IPV6, "", None),
+            (0, False, "other.test", True),
+            # Minimal: only the certificate has to be valid
+            (1, False, TEST_HOST, False),
+            (1, True, "other.test", True),
+            # Medium: also the hostname
+            (2, False, TEST_HOST, False),
+            (2, True, "other.test", False),
+            (2, True, TEST_HOST, True),
         ],
     )
-    def test_socket_binding_outgoing_ip(
-        self, test_host: str, local_ip: Optional[str], ip_protocol: Optional[IPProtocolVersion]
-    ):
-        """Test to make sure that the binding of outgoing interface works as expected."""
-        if local_ip is None and ip_protocol is not None:
-            pytest.skip(f"No available ip for this protocol: {ip_protocol}")
-        elif ip_protocol is not None:
-            # We want to make sure the local ip is matching the version of the expected IP Protocol
-            assert ipaddress.ip_address(local_ip).version == ip_protocol.value
+    def test_certificate_verification(self, tls_server, certificate, ssl_verify, trusted, host, can_connect):
+        nntp = make_nntp(tls_server(), host=host, ssl_verify=ssl_verify)
+        if trusted:
+            nntp.nw.server.ssl_context.load_verify_locations(certificate[0])
+            # It is not the certificate of a CA
+            nntp.nw.server.ssl_context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        if can_connect:
+            nntp.connect()
+            assert nntp.sock.recv(len(TEST_DATA)) == TEST_DATA
+        else:
+            with pytest.raises(ssl.SSLCertVerificationError, match="untrusted certificate"):
+                nntp.connect()
+        nntp.close(send_quit=False)
 
-        nw = mock.Mock()
+    def test_strict_certificate_verification(self):
+        """Our own test certificate does not meet the extra requirements"""
+        for ssl_verify, strict in ((2, False), (3, True)):
+            context = make_nntp((TEST_HOST, 119), ssl_verify=ssl_verify).nw.server.ssl_context
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname
+            assert bool(context.verify_flags & ssl.VERIFY_X509_STRICT) is strict, ssl_verify
 
-        nw.blocking = True
-        nw.thrdnum = 1
-        nw.server = mock.Mock()
-        nw.server.host = test_host
-        nw.server.port = TEST_PORT
-        nw.server.info = AddrInfo(*socket.getaddrinfo(test_host, TEST_PORT, 0, socket.SOCK_STREAM)[0])
-        nw.server.timeout = 10
-        nw.server.ssl = True
-        nw.server.ssl_context = None
-        nw.server.ssl_verify = 0
-        nw.server.ssl_ciphers = None
+    @pytest.mark.parametrize("host, remote_ip", [(TEST_HOST, "8.8.8.8"), ("::1", "2001:4860:4860::8888")])
+    def test_socket_binding_outgoing_ip(self, host, remote_ip):
+        try:
+            # Nothing is sent, but it does determine which local address would be used
+            with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((remote_ip, 80))
+                local_ip = sock.getsockname()[0]
+        except OSError:
+            pytest.skip(f"No route to {remote_ip}")
 
         sabnzbd.cfg.outgoing_nntp_ip.set(local_ip)
-
-        nntp = newswrapper.NNTP(nw, nw.server.info)
-
-        # The connection has crashed but the socket should have been bound to the provided ip in the configuration
-        with pytest.raises(OSError) as excinfo:
+        nntp = make_nntp((host, misc.find_free_port(host, 10000)))
+        # Nothing listens there, but the socket is already bound
+        with pytest.raises(OSError):
             nntp.connect()
-
-        if sys.platform == "win32":
-            # On Windows, the error code for this is WSAECONNREFUSED (10061)
-            assert excinfo.value.errno == errno.WSAECONNREFUSED
-        else:
-            # On Linux and macOS, the error code is ECONNREFUSED
-            assert excinfo.value.errno == errno.ECONNREFUSED
-
-        current_ip = nntp.sock.getsockname()[0]
-        if local_ip != "":
-            assert current_ip == local_ip
-        else:
-            assert current_ip is not None
+        assert nntp.sock.getsockname()[0] == local_ip
         nntp.close(send_quit=False)

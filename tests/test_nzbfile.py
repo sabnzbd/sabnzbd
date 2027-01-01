@@ -31,72 +31,64 @@ from sabnzbd.nzb import NzbFile, NzbObject
 from tests.testhelper import SAB_CACHE_DIR
 
 
+def make_nzf(filename: str = "file.bin", articles: str = "abc") -> NzbFile:
+    """File with articles of 10 bytes, only the first one is imported"""
+    return NzbFile(datetime.now(), filename, [(name, 10) for name in articles], 10 * len(articles), NzbObject("test"))
+
+
+def restore(nzf: NzbFile) -> NzbFile:
+    """The file as the queue file would restore it, its job is not part of these tests"""
+    state = {**nzf.__getstate__(), "nzo": None}
+    with mock.patch.object(sabnzbd, "Downloader", mock.Mock(servers=[]), create=True):
+        restored = NzbFile.__new__(NzbFile)
+        restored.__setstate__(pickle.loads(pickle.dumps(state)))
+    return restored
+
+
 @pytest.mark.usefixtures("clean_cache_dir")
+@pytest.mark.config({"download_dir": SAB_CACHE_DIR})
 class TestNzbFile:
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
-    @pytest.mark.parametrize(
-        "filenames",
-        [
+    def test_sort(self):
+        """Small par2 files first and volumes last, whatever the order was"""
+        for expected in (
             [
                 "hello.world.par2",
                 "hello.world.part01.rar",
                 "hello.world.part02.rar",
                 "hello.world.part03.rar",
-                "hello.world.sample.mkv",
-                "hello.world.sfv",
                 "hello.world.nfo",
+                "hello.world.sfv",
+                "hello.world.sample.mkv",
                 "hello.world.vol000-001.par2",
                 "hello.world.vol001-003.par2",
             ],
             [
                 "a.s01e01.par2",
-                "a.s01e01.vol000-001.par2",
-                "a.s01e01.vol001-003.par2",
                 "a.s01e02.par2",
-                "a.s01e02.vol000-001.par2",
-                "a.s01e02.rar",
-                "a.s01e02.vol000-001.par2",
-                "a.s01e03.rar",
-                "a.s01e03.r00",
+                "a.s01e03.par2",
                 "a.s01e01.rar",
                 "a.s01e01.sfv",
-                "a.s01e03.r01",
-                "a.s01e02.r00",
-                "a.s01e03.par2",
                 "a.s01e01.sample.mkv",
+                "a.s01e02.rar",
+                "a.s01e02.r00",
                 "a.s01e02.sample.mkv",
+                "a.s01e03.rar",
+                "a.s01e03.r00",
+                "a.s01e03.r01",
                 "a.s01e03.sample.mkv",
+                "a.s01e01.vol000-001.par2",
+                "a.s01e01.vol001-003.par2",
+                "a.s01e02.vol000-001.par2",
             ],
-        ],
-    )
-    def test_sort_is_consistent(self, filenames: list[str]):
-        """Test sorting of nzb files is deterministic, this is that the order of input does not matter."""
-        nzo = NzbObject("test")
+        ):
+            files = [make_nzf(filename, "a") for filename in expected]
+            for shuffled in (files[::-1], files[1::2] + files[::2]):
+                assert [nzf.filename for nzf in sorted(shuffled)] == expected
 
-        def make_nzf(filename: str):
-            return NzbFile(
-                date=datetime.now(),
-                subject=filename,
-                raw_article_db=[(filename, 0)],
-                file_bytes=0,
-                nzo=nzo,
-            )
-
-        files1 = [make_nzf(filename) for filename in filenames]
-        files2 = [make_nzf(filename) for filename in reversed(filenames)]
-
-        files1.sort()
-        files2.sort()
-
-        assert [f.filename for f in files1] == [f.filename for f in files2]
-
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     def test_remove_article_releases_table(self):
         """The articles dict never shrinks on pop, so it is cleared once the file is done"""
-        nzo = NzbObject("test")
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10), ("c", 10)], 30, nzo)
+        nzf = make_nzf()
         nzf.finish_import()
-        nzf.import_finished = True
         articles = list(nzf.articles)
         assert len(articles) == 3
         size_before = sys.getsizeof(nzf.articles)
@@ -112,52 +104,30 @@ class TestNzbFile:
         # Articles stay reachable for the assembler and par2
         assert len(nzf.decodetable) == 3
 
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     def test_restored_articles_share_file_lock(self):
         """Finished articles are not in nzf.articles, but must still share the file lock"""
-        nzo = NzbObject("test")
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10), ("c", 10)], 30, nzo)
+        nzf = make_nzf()
         nzf.finish_import()
         nzf.remove_article(nzf.decodetable[0], True)
         assert len(nzf.articles) == 2
 
-        # Restore the state like the queue file does, the nzo is not part of this test
-        state = nzf.__getstate__()
-        state["nzo"] = None
-        with mock.patch.object(sabnzbd, "Downloader", mock.Mock(servers=[]), create=True):
-            restored = NzbFile.__new__(NzbFile)
-            restored.__setstate__(pickle.loads(pickle.dumps(state)))
-
+        restored = restore(nzf)
         assert len(restored.decodetable) == 3
         assert all(article.lock is restored.lock for article in restored.decodetable)
 
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
-    @pytest.mark.parametrize("import_finished", [True, False])
-    def test_article_count_after_a_restart(self, import_finished):
+    def test_article_count_after_a_restart(self):
         """Only the first article is known until the import is finished"""
-        nzo = NzbObject("test")
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10), ("c", 10)], 30, nzo)
+        nzf = make_nzf()
         assert nzf.article_count == 3
-        if import_finished:
-            nzf.finish_import()
+        restored = restore(nzf)
+        assert restored.article_count is None
+        restored.nzo = nzf.nzo
+        restored.finish_import()
+        assert restored.article_count == 3
+        assert restore(restored).article_count == 3
 
-        state = nzf.__getstate__()
-        state["nzo"] = None
-        with mock.patch.object(sabnzbd, "Downloader", mock.Mock(servers=[]), create=True):
-            restored = NzbFile.__new__(NzbFile)
-            restored.__setstate__(pickle.loads(pickle.dumps(state)))
-
-        if import_finished:
-            assert restored.article_count == 3
-        else:
-            assert restored.article_count is None
-            restored.nzo = nzo
-            restored.finish_import()
-            assert restored.article_count == 3
-
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     def test_a_failed_write_leaves_the_file_unverified(self):
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10)], 20, NzbObject("test"))
+        nzf = make_nzf(articles="ab")
         nzf.finish_import()
         for article in nzf.decodetable:
             article.on_disk, article.crc32, article.decoded_size = True, 1, 10
@@ -170,12 +140,11 @@ class TestNzbFile:
         assert nzf.crc32 is None
         assert [article.crc32 for article in nzf.decodetable] == [None, None]
         assert nzf.on_disk() == [False, False]
-        assert nzf.__getstate__()["write_failed"] is True
+        assert restore(nzf).write_failed is True
 
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     def test_a_file_with_only_its_first_article_loaded_is_not_complete(self):
         """A job can be aborted before the other articles of a file are loaded"""
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10)], 20, NzbObject("test"))
+        nzf = make_nzf(articles="ab")
         nzf.decodetable[0].on_disk = True
         assert not nzf.import_finished
         assert nzf.on_disk() == [False]
@@ -183,10 +152,9 @@ class TestNzbFile:
         nzf.assembled = True
         assert nzf.on_disk() is None
 
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     def test_a_packed_file_is_retried_in_full(self):
         """Without offsets the missing articles left no gap that can be filled"""
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10)], 20, NzbObject("test"))
+        nzf = make_nzf(articles="ab")
         nzf.finish_import()
         nzf.decodetable[1].on_disk = True
         assert nzf.on_disk() == [False, True]
@@ -195,7 +163,6 @@ class TestNzbFile:
         nzf.decodetable[0].on_disk = True
         assert nzf.on_disk() is None
 
-    @pytest.mark.config({"download_dir": SAB_CACHE_DIR})
     @pytest.mark.parametrize(
         "crc32, failed, on_disk",
         [
@@ -206,7 +173,7 @@ class TestNzbFile:
     )
     def test_overlapping_articles_are_not_trusted(self, crc32, failed, on_disk):
         """One was written over the other, so neither the crc32 nor a retry can rely on them"""
-        nzf = NzbFile(datetime.now(), "file.bin", [("a", 10), ("b", 10), ("c", 10)], 30, NzbObject("test"))
+        nzf = make_nzf()
         nzf.finish_import()
         for index, article in enumerate(nzf.decodetable):
             article.on_disk, article.crc32, article.decoded_size = True, 1, 10
