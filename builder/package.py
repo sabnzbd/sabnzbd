@@ -386,46 +386,8 @@ if __name__ == "__main__":
         notarization_user = os.environ.get("NOTARIZATION_USER")
         notarization_pass = os.environ.get("NOTARIZATION_PASS")
 
-        # We need to sign all the included binaries before packaging them
-        # Otherwise the signature of the main application becomes invalid
-        if authority:
-            files_to_sign = [
-                "macos/7zip/7zz",
-                "macos/7zip/arm64/7zz",
-            ]
-            for file_to_sign in files_to_sign:
-                # Make sure it supports the macOS versions we want first
-                test_macos_min_version(file_to_sign)
-
-                # Notarization accepts any valid Developer ID signature that has the
-                # hardened runtime and a secure timestamp, so no need to replace it
-                signature_info = get_codesign_info(file_to_sign)
-                if all(
-                    required in signature_info
-                    for required in ("Authority=Developer ID Application", "(runtime)", "Timestamp=")
-                ):
-                    logging.info("Skipping %s, already has a valid signature with hardened runtime", file_to_sign)
-                    continue
-
-                # Then sign in
-                logging.info("Signing %s with hardened runtime", file_to_sign)
-                run_external_command(
-                    [
-                        "codesign",
-                        "--deep",
-                        "--force",
-                        "--timestamp",
-                        "--options",
-                        "runtime",
-                        "--entitlements",
-                        "builder/macos/entitlements.plist",
-                        "-s",
-                        authority,
-                        file_to_sign,
-                    ],
-                    capture_output=True,
-                )
-                logging.info("Signed %s!", file_to_sign)
+        # Make sure 7-Zip supports the macOS versions we want, PyInstaller signs it together with the app
+        test_macos_min_version("macos/7zip/7zz")
 
         # Run PyInstaller and check output
         logging.info("Running PyInstaller")
