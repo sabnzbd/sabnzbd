@@ -37,6 +37,7 @@ from sabnzbd.filesystem import (
     get_filename,
     globber,
     renamer,
+    sanitize_filename,
     sanitize_foldername,
     clip_path,
 )
@@ -451,8 +452,9 @@ class Sorter:
 
                 try:
                     logging.debug("Renaming season pack file %s to %s", f, f_new)
-                    new_filepath = renamer(self._to_filepath(f, base_path), self._to_filepath(f_new, base_path))
-                    update_tracked_file(all_job_files, self._to_filepath(f, base_path), new_filepath)
+                    filepath = self._to_filepath(f, base_path)
+                    new_filepath = rename_unique(filepath, self._to_filepath(f_new, base_path))
+                    update_tracked_file(all_job_files, filepath, new_filepath)
                     success = True
                 except Exception:
                     logging.error("Failed to rename file %s to %s in season pack %s", f, f_new, self.original_job_name)
@@ -461,17 +463,22 @@ class Sorter:
                     continue
 
                 # Rename similar files and move to base_path
-                for sim_f in globber(base_path, f_name + "*"):
+                new_name = get_filename(new_filepath).removesuffix(f_ext)
+                for sim_f in globber(base_path):
+                    # Episode 1 is not similar to episode 10
+                    suffix = sim_f.removeprefix(f_name)
+                    if suffix == sim_f or suffix[:1].isdigit():
+                        continue
                     sim_filepath = self._to_filepath(sim_f, base_path)
                     # Only take into consideration:
                     # * existing files (but not directories),
                     # * that were created as part of this job,
                     # * and didn't qualify for processing in the own right.
                     if os.path.isfile(sim_filepath) and sim_filepath in all_job_files and sim_filepath not in files:
-                        sim_f_new = get_filename(sim_f).replace(f_name, f_name_new, 1)
+                        sim_f_new = new_name + suffix
                         logging.debug("Renaming %s to %s (alongside season pack file %s)", sim_f, sim_f_new, f)
                         try:
-                            sim_filepath_new = renamer(sim_filepath, self._to_filepath(sim_f_new, base_path))
+                            sim_filepath_new = rename_unique(sim_filepath, self._to_filepath(sim_f_new, base_path))
                             update_tracked_file(all_job_files, sim_filepath, sim_filepath_new)
                         except Exception:
                             logging.error(
@@ -626,6 +633,16 @@ class BasicAnalyzer(Sorter):
 def ends_in_file(path: str) -> bool:
     """Return True when path ends with '.%ext' or '%fn' while allowing for a lowercase marker"""
     return bool(RE_ENDEXT.search(path) or RE_ENDFN.search(path))
+
+
+def rename_unique(old_path: str, new_path: str) -> str:
+    """Rename a file without replacing another one, returns the new path"""
+    folder, name = os.path.split(new_path)
+    new_path = os.path.join(folder, sanitize_filename(name))
+    # Only a difference in case can be the same file
+    if os.path.exists(new_path) and not os.path.samefile(old_path, new_path):
+        new_path = get_unique_filename(new_path)
+    return renamer(old_path, new_path)
 
 
 def update_tracked_file(tracked_files: list[str], old_path: str, new_path: str):
