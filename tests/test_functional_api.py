@@ -183,7 +183,7 @@ def check_format(value, expected, path="output"):
         for key in expected:
             check_format(value[key], expected[key], f"{path}.{key}")
     elif isinstance(expected, list):
-        assert bool(value) == bool(expected), path
+        assert isinstance(value, list) and bool(value) == bool(expected), path
         for item in value:
             check_format(item, expected[0], path)
     elif isinstance(expected, str):
@@ -352,6 +352,7 @@ class TestOtherApi(ApiTestFunctions):
 
     def test_api_version(self):
         self._check_output("version", {"version": VERSION})
+        assert self._get_api_xml("version") == {"version": sabnzbd.__version__}
 
     def test_api_server_stats(self):
         self._check_output("server_stats", {"total": int, "month": int, "week": int, "day": int, "servers": dict})
