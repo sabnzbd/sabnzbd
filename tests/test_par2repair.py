@@ -490,7 +490,8 @@ class TestPar2MemoryLimit:
 
     def test_a_quarter_of_available_memory(self):
         with mock.patch("sabnzbd.par2repair.get_memory", return_value=int(8192 * MEBI)):
-            assert memory_limit() == int(2048 * MEBI)
+            with mock.patch.object(sys, "maxsize", 2**63 - 1):
+                assert memory_limit() == int(2048 * MEBI)
 
     def test_the_article_cache_has_its_own_claim(self):
         """Both are taken out of the same memory, so the cache's share is not par2's."""
@@ -522,8 +523,9 @@ class TestPar2MemoryLimit:
         with mock.patch("sabnzbd.par2repair.get_memory", return_value=int(16384 * MEBI)):
             with mock.patch.object(sys, "maxsize", 2**31 - 1):
                 assert memory_limit() == int(1024 * MEBI)
-            # 64-bit gets the full quarter
-            assert memory_limit() == int(4096 * MEBI)
+            with mock.patch.object(sys, "maxsize", 2**63 - 1):
+                # 64-bit gets the full quarter
+                assert memory_limit() == int(4096 * MEBI)
 
 
 class TestPar2Threads:
