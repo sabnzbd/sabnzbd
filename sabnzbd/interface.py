@@ -96,7 +96,6 @@ from sabnzbd.api import (
     build_header,
     build_log_response,
     url_netloc,
-    Ttemplate,
 )
 from sabnzbd.security import (
     ProxyTrustMiddleware,
@@ -1576,90 +1575,69 @@ _SCHED_ACTIONS = (
 _SCHED_ROOT = "/config/scheduling"
 
 
+def describe_days(days: list[int]) -> str:
+    """Readable version of the days of a schedule"""
+    if days == [1, 2, 3, 4, 5, 6, 7]:
+        return T("Daily")
+    if days == [1, 2, 3, 4, 5]:
+        return T("Weekdays")
+    if days == [6, 7]:
+        return T("Weekends")
+
+    # Translated per request, so the names follow the currently active language
+    names = {
+        1: T("Monday"),
+        2: T("Tuesday"),
+        3: T("Wednesday"),
+        4: T("Thursday"),
+        5: T("Friday"),
+        6: T("Saturday"),
+        7: T("Sunday"),
+    }
+    return ", ".join(names.get(day, "**") for day in days)
+
+
+def describe_value(action: str, value: str) -> str:
+    """Readable version of the value that belongs to the action of a schedule"""
+    if action == "speedlimit" and value and not value.lower().strip("0123456789kmgtp%."):
+        if "%" not in value:
+            if from_units(value) < 1.0:
+                return T("off")  # : "Off" value for speedlimit in scheduler
+            if 1 < int_conv(value) < 101:
+                value += "%"
+        return value.upper()
+
+    if action in ("enable_server", "disable_server"):
+        if server := config.get_servers().get(value):
+            return '"%s"' % server.displayname()
+        return '"%s" <<< %s' % (value, T("Undefined server!"))
+
+    if action in ("pause_cat", "resume_cat"):
+        if value in config.get_categories():
+            return '"%s"' % value
+        return '"%s" <<< %s' % (value, T("Incorrect parameter"))
+
+    return value
+
+
 @secured_expose(route="/config/scheduling", check_configlock=True, methods=["GET"])
 def config_scheduling_index(request: Request):
     conf = build_header(sabnzbd.WEB_DIR_CONFIG, request=request)
 
-    actions = []
-    actions.extend(_SCHED_ACTIONS)
-    # Translated per request, so the names follow the currently active language
-    day_names = {
-        "*": T("Daily"),
-        "1": T("Monday"),
-        "2": T("Tuesday"),
-        "3": T("Wednesday"),
-        "4": T("Thursday"),
-        "5": T("Friday"),
-        "6": T("Saturday"),
-        "7": T("Sunday"),
-    }
-    categories = list_cats(False)
-    snum = 1
-    conf["schedlines"] = []
-    conf["taskinfo"] = []
-    for ev in sabnzbd.scheduler.sort_schedules(all_events=False):
-        line = ev[3]
-        conf["schedlines"].append(line)
-        try:
-            enabled, m, h, day_numbers, action = line.split(" ", 4)
-        except Exception:
-            continue
-        action = action.strip()
-        try:
-            action, value = action.split(" ", 1)
-        except Exception:
-            value = ""
-        value = value.strip()
-        if value and not value.lower().strip("0123456789kmgtp%."):
-            if "%" not in value and from_units(value) < 1.0:
-                value = T("off")  # : "Off" value for speedlimit in scheduler
-            else:
-                if "%" not in value and 1 < int_conv(value) < 101:
-                    value += "%"
-                value = value.upper()
-        if action in actions:
-            action = Ttemplate("sch-" + action)
-        else:
-            if action in ("enable_server", "disable_server"):
-                try:
-                    value = '"%s"' % config.get_servers()[value].displayname()
-                except KeyError:
-                    value = '"%s" <<< %s' % (value, T("Undefined server!"))
-                action = Ttemplate("sch-" + action)
-            if action in ("pause_cat", "resume_cat"):
-                action = Ttemplate("sch-" + action)
-                if value not in categories:
-                    value = '"%s" <<< %s' % (value, T("Incorrect parameter"))
-                else:
-                    value = '"%s"' % value
-
-        if day_numbers == "1234567":
-            days_of_week = "Daily"
-        elif day_numbers == "12345":
-            days_of_week = "Weekdays"
-        elif day_numbers == "67":
-            days_of_week = "Weekends"
-        else:
-            days_of_week = ", ".join([day_names.get(i, "**") for i in day_numbers])
-
-        item = (snum, "%02d" % int(h), "%02d" % int(m), days_of_week, "%s %s" % (action, value), enabled)
-
-        conf["taskinfo"].append(item)
-        snum += 1
-
-    actions_lng = {}
-    for action in actions:
-        actions_lng[action] = Ttemplate("sch-" + action)
-
-    actions_servers = {}
-    servers = config.get_servers()
-    for srv in servers:
-        actions_servers[srv] = servers[srv].displayname()
-
-    conf["actions_servers"] = actions_servers
-    conf["actions"] = actions
-    conf["actions_lng"] = actions_lng
-    conf["categories"] = categories
+    conf["schedules"] = [
+        {
+            "line": schedule.line,
+            "enabled": schedule.enabled,
+            "time": "%02d:%02d" % schedule.time_of_day,
+            "days": describe_days(schedule.days),
+            "action": schedule.action,
+            "value": describe_value(schedule.action, schedule.value),
+        }
+        for schedule in sabnzbd.scheduler.sort_schedules(all_events=False)
+    ]
+    conf["actions"] = _SCHED_ACTIONS
+    conf["actions_servers"] = {name: server.displayname() for name, server in config.get_servers().items()}
+    conf["categories"] = list_cats(False)
 
     return config_page_response("config_scheduling.tmpl", conf)
 

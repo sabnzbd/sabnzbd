@@ -22,6 +22,7 @@ sabnzbd.scheduler - Event Scheduler
 import random
 import logging
 import time
+from dataclasses import dataclass
 from typing import Optional
 
 import sabnzbd.utils.kronos as kronos
@@ -33,6 +34,45 @@ from sabnzbd.filesystem import diskspace_single
 from sabnzbd.constants import LOW_PRIORITY, NORMAL_PRIORITY, HIGH_PRIORITY
 
 DAILY_RANGE = list(range(1, 8))
+
+
+# TODO: Move the parsing to an option class in config.py, together with the add/remove/toggle of interface.py
+@dataclass(frozen=True, slots=True)
+class Schedule:
+    """One line of cfg.schedules: "enabled minute hour days action [value]" """
+
+    line: str
+    enabled: bool
+    time_of_day: tuple[int, int]  # Hour and minute
+    days: list[int]  # Monday is 1
+    action: str
+    value: str  # Empty if the action has none, can contain spaces
+
+
+def get_schedules() -> list[Schedule]:
+    """Parse the configured schedules, bad ones are skipped"""
+    schedules = []
+    for line in cfg.schedules():
+        try:
+            enabled, minute, hour, days, action, *value = line.split(None, 5)
+        except ValueError:
+            continue
+
+        action = action.lower()
+        try:
+            schedules.append(
+                Schedule(
+                    line=line,
+                    enabled=enabled == "1",
+                    time_of_day=(int(hour), int(minute)),
+                    days=[int(day) for day in days] if days.isdigit() else DAILY_RANGE,
+                    action=action,
+                    value="".join(value).strip(),
+                )
+            )
+        except ValueError:
+            logging.warning(T("Bad schedule %s at %s:%s"), action, minute, hour)
+    return schedules
 
 
 class Scheduler:
@@ -80,59 +120,33 @@ class Scheduler:
     def load_schedules(self):
         rss_planned = False
 
-        for schedule in cfg.schedules():
+        for schedule in get_schedules():
+            action_name = schedule.action
             arguments = []
-            argument_list = None
-
-            try:
-                enabled, m, h, d, action_name = schedule.split()
-            except Exception:
-                try:
-                    enabled, m, h, d, action_name, argument_list = schedule.split(None, 5)
-                except Exception:
-                    continue  # Bad schedule, ignore
-
-            if argument_list:
-                arguments = argument_list.split()
-
-            action_name = action_name.lower()
-            try:
-                m = int(m)
-                h = int(h)
-            except Exception:
-                logging.warning(T("Bad schedule %s at %s:%s"), action_name, m, h)
-                continue
-
-            if d.isdigit():
-                d = [int(i) for i in d]
-            else:
-                d = DAILY_RANGE
 
             if action_name == "resume":
                 action = self.scheduled_resume
-                arguments = []
             elif action_name == "pause":
                 action = sabnzbd.Downloader.pause
-                arguments = []
             elif action_name == "pause_all":
                 action = sabnzbd.downloader.pause_all
-                arguments = []
             elif action_name == "shutdown":
                 action = sabnzbd.shutdown_program
-                arguments = []
             elif action_name == "restart":
                 action = restart_program
-                arguments = []
             elif action_name == "pause_post":
                 action = pp_pause
             elif action_name == "resume_post":
                 action = pp_resume
-            elif action_name == "speedlimit" and arguments != []:
+            elif action_name == "speedlimit" and schedule.value:
                 action = sabnzbd.Downloader.limit_speed
-            elif action_name == "enable_server" and arguments != []:
+                arguments = [schedule.value]
+            elif action_name == "enable_server" and schedule.value:
                 action = enable_server
-            elif action_name == "disable_server" and arguments != []:
+                arguments = [schedule.value]
+            elif action_name == "disable_server" and schedule.value:
                 action = disable_server
+                arguments = [schedule.value]
             elif action_name == "scan_folder":
                 action = sabnzbd.DirScanner.scan
             elif action_name == "rss_scan":
@@ -170,19 +184,22 @@ class Scheduler:
                 arguments = [HIGH_PRIORITY]
             elif action_name == "pause_cat":
                 action = sabnzbd.NzbQueue.pause_on_cat
-                arguments = [argument_list]
+                arguments = [schedule.value]
             elif action_name == "resume_cat":
                 action = sabnzbd.NzbQueue.resume_on_cat
-                arguments = [argument_list]
+                arguments = [schedule.value]
             else:
                 logging.warning(T("Unknown action: %s"), action_name)
                 continue
 
-            if enabled == "1":
-                logging.info("Scheduling %s(%s) on days %s at %02d:%02d", action_name, arguments, d, h, m)
-                self.scheduler.add_daytime_task(action, action_name, d, None, (h, m), args=arguments)
+            planned = (action_name, arguments, schedule.days, *schedule.time_of_day)
+            if schedule.enabled:
+                logging.info("Scheduling %s(%s) on days %s at %02d:%02d", *planned)
+                self.scheduler.add_daytime_task(
+                    action, action_name, schedule.days, None, schedule.time_of_day, args=arguments
+                )
             else:
-                logging.debug("Skipping %s(%s) on days %s at %02d:%02d", action_name, arguments, d, h, m)
+                logging.debug("Skipping %s(%s) on days %s at %02d:%02d", *planned)
 
         # Set RSS check interval
         if not rss_planned:
@@ -263,19 +280,14 @@ class Scheduler:
         quota = True
         servers = {}
 
-        for ev in sort_schedules(all_events=True):
+        for schedule in sort_schedules(all_events=True):
             if priority is None:
-                logging.debug("Schedule check result = %s", ev)
+                logging.debug("Schedule check result = %s", schedule)
 
-            # Skip if disabled
-            if ev[4] == "0":
+            if not schedule.enabled:
                 continue
 
-            action = ev[1]
-            try:
-                value = ev[2]
-            except Exception:
-                value = None
+            action = schedule.action
             if action == "pause":
                 paused = True
             elif action == "pause_all":
@@ -290,8 +302,8 @@ class Scheduler:
             elif action == "resume_post":
                 pause_post = False
                 self.pp_pause_event = True
-            elif action == "speedlimit" and value is not None:
-                speedlimit = ev[2]
+            elif action == "speedlimit" and schedule.value:
+                speedlimit = schedule.value
             elif action == "pause_all_low":
                 pause_low = True
             elif action == "pause_all_normal":
@@ -309,15 +321,9 @@ class Scheduler:
             elif action == "disable_quota":
                 quota = False
             elif action == "enable_server":
-                try:
-                    servers[value] = 1
-                except Exception:
-                    logging.warning(T("Schedule for non-existing server %s"), value)
+                servers[schedule.value] = 1
             elif action == "disable_server":
-                try:
-                    servers[value] = 0
-                except Exception:
-                    logging.warning(T("Schedule for non-existing server %s"), value)
+                servers[schedule.value] = 0
 
         # Special case, a priority was passed, so evaluate only that and return state
         if priority == LOW_PRIORITY:
@@ -469,49 +475,27 @@ class Scheduler:
         self.rss_task = self.scheduler.add_interval_task(sabnzbd.RSSReader.run, "RSS", 0, interval)
 
 
-def sort_schedules(all_events, now=None):
+def sort_schedules(all_events: bool) -> list[Schedule]:
     """Sort the schedules, based on order of happening from now
     `all_events=True`: Return an event for each active day
     `all_events=False`: Return only first occurring event of the week
-    `now` : for testing: simulated localtime()
     """
-
     day_min = 24 * 60
-    week_min = 7 * day_min
+    now = time.localtime()
+    now_min = now.tm_wday * day_min + now.tm_hour * 60 + now.tm_min
+
     events = []
-
-    now = now or time.localtime()
-    now_hm = now[3] * 60 + now[4]
-    now = now[6] * day_min + now_hm
-
-    for schedule in cfg.schedules():
-        parms = None
-        try:
-            # Note: the last parameter can have spaces (category name)!
-            enabled, m, h, dd, action, parms = schedule.split(None, 5)
-        except Exception:
-            try:
-                enabled, m, h, dd, action = schedule.split(None, 4)
-            except Exception:
-                continue  # Bad schedule, ignore
-        action = action.strip()
-        if dd == "*":
-            dd = "1234567"
-        if not dd.isdigit():
-            continue  # Bad schedule, ignore
-        for d in dd:
-            then = (int(d) - 1) * day_min + int(h) * 60 + int(m)
-            dif = then - now
+    for schedule in get_schedules():
+        hour, minute = schedule.time_of_day
+        for day in schedule.days if all_events else schedule.days[:1]:
+            dif = (day - 1) * day_min + hour * 60 + minute - now_min
             if all_events and dif < 0:
                 # Expired event will occur again after a week
-                dif = dif + week_min
+                dif += 7 * day_min
+            events.append((dif, schedule))
 
-            events.append((dif, action, parms, schedule, enabled))
-            if not all_events:
-                break
-
-    events.sort(key=lambda x: x[0])
-    return events
+    events.sort(key=lambda event: event[0])
+    return [schedule for _, schedule in events]
 
 
 def pp_pause():
