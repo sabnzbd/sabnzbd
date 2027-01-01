@@ -89,8 +89,8 @@ class DirScanner(threading.Thread):
                 self.ignored = {}
                 self.suspected = {}
         except Exception:
-            self.ignored = {}  # Will hold all unusable files and the
-            # successfully processed ones that cannot be deleted
+            self.ignored = {}  # Will hold all files with another extension and
+            # the successfully processed ones that cannot be deleted
             self.suspected = {}  # Will hold name/attributes of suspected candidates
 
     def newdir(self):
@@ -211,13 +211,14 @@ class DirScanner(threading.Thread):
 
         # Add the NZB's
         res, _ = sabnzbd.nzbparser.add_nzbfile(path, catdir=catdir, keep=False)
-        if res is AddNzbFileResult.RETRY or res is AddNzbFileResult.ERROR:
-            # Retry later, for example when we can't read the file
-            self.suspected[path] = stat_tuple
-        elif res is AddNzbFileResult.OK:
+        if res is AddNzbFileResult.OK:
             self.error_reported = False
+            if os.path.exists(path):
+                # Could not be deleted
+                self.ignored[path] = 1
         else:
-            self.ignored[path] = 1
+            # Retry when the file is changed
+            self.suspected[path] = stat_tuple
 
     def scan(self):
         """Schedule a scan of the watched folder"""
