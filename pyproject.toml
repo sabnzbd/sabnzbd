@@ -7,7 +7,7 @@ exclude = [
     "tools",
     "sabnzbd/utils"
 ]
-builtins = ["T", "TT"]
+builtins = ["T", "TN", "TT"]
 line-length = 120
 target-version = "py311"
 

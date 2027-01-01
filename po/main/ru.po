@@ -882,10 +882,13 @@ msgstr "Ограничение скорости"
 msgid "Pause"
 msgstr "Приостановить"
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr "мин"
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] "%d минута"
+msgstr[1] "%d минуты"
+msgstr[2] "%d минут"
+msgstr[3] "%d минуты"
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py,
@@ -973,6 +976,30 @@ msgstr "Доступно обновление!"
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr ""
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d день"
+msgstr[1] "%d дня"
+msgstr[2] "%d дней"
+msgstr[3] "%d дня"
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d час"
+msgstr[1] "%d часа"
+msgstr[2] "%d часов"
+msgstr[3] "%d часа"
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] "%d секунда"
+msgstr[1] "%d секунды"
+msgstr[2] "%d секунд"
+msgstr[3] "%d секунды"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -2059,20 +2086,15 @@ msgstr "низкий"
 msgid "hour"
 msgstr "час"
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
-msgstr "часов"
+msgid "min"
+msgstr "мин"
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
 msgstr "минут"
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
-msgstr "с"
 
 #. Multiple seconds
 #: sabnzbd/skintext.py

@@ -339,16 +339,9 @@
                                 <label class="col-sm-6 control-label" for="refreshRate-option">$T('Glitter-interfaceRefresh')</label>
                                 <div class="col-sm-4">
                                     <select id="refreshRate-option" class="form-control" data-bind="value: refreshRate">
-                                        <option value="1">1 $T('second')</option>
-                                        <option value="2">2 $T('second')</option>
-                                        <option value="4">4 $T('second')</option>
-                                        <option value="8">8 $T('second')</option>
-                                        <option value="16">16 $T('second')</option>
-                                        <option value="30">30 $T('second')</option>
-                                        <option value="60">1 $T('minute')</option>
-                                        <option value="120">2 $T('minute')</option>
-                                        <option value="900">15 $T('minute')</option>
-                                        <option value="1800">30 $T('minute')</option>
+                                        <!--#for $seconds in (1, 2, 4, 8, 16, 30, 60, 120, 900, 1800)#-->
+                                        <option value="$seconds">$format_time($seconds)</option>
+                                        <!--#end for#-->
                                         <option value="100000000000">$T('Glitter-disabled')</option>
                                     </select>
                                 </div>

@@ -76,10 +76,8 @@ SKIN_TEXT = {
     "default": TT("Default"),  #: Default value, used in dropdown menus
     "none": TT("None"),  #: No value, used in dropdown menus
     "hour": TT("hour"),  #: One hour
-    "hours": TT("hours"),  #: Multiple hours
     "minute": TT("min"),  #: One minute
     "minutes": TT("mins"),  #: Multiple minutes
-    "second": TT("sec"),  #: One second
     "seconds": TT("seconds"),  #: Multiple seconds
     "day": TT("day"),
     "days": TT("days"),

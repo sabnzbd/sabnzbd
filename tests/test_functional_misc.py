@@ -151,6 +151,7 @@ class TestExtractPot:
         main_pot = (tmp_path / "po/main/SABnzbd.pot").read_text()
         assert '#. Notification\n#: SABnzbd.py, sabnzbd/notifier.py\nmsgid "Error"\nmsgstr ""' in main_pot
         assert '#. Error message\n#: sabnzbd/postproc.py\nmsgid "Cannot create final folder %s"' in main_pot
+        assert 'msgid "%d hour"\nmsgid_plural "%d hours"\nmsgstr[0] ""' in main_pot
         email_pot = (tmp_path / "po/email/SABemail.pot").read_text()
         for template in ("email", "rss", "badfetch"):
             assert "#: email/%s.tmpl:1" % template in email_pot

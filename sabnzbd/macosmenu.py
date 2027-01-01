@@ -197,11 +197,11 @@ class SABnzbdDelegate(NSObject):
         self.pause_menu_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(T("Pause"), "pauseAction:", "")
         self.pause_menu_item.setRepresentedObject_("0")
         self.menu_pause = NSMenu.alloc().init()
-        for i in range(6):
+        for minutes in range(10, 61, 10):
             menu_pause_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                "%s %s" % ((i + 1) * 10, T("min")), "pauseAction:", ""
+                TN("%d min", "%d mins", minutes) % minutes, "pauseAction:", ""
             )
-            menu_pause_item.setRepresentedObject_("%s" % ((i + 1) * 10))
+            menu_pause_item.setRepresentedObject_("%s" % minutes)
             self.menu_pause.addItem_(menu_pause_item)
 
         self.pause_menu_item.setSubmenu_(self.menu_pause)

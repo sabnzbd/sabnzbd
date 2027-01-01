@@ -907,10 +907,12 @@ msgstr "Limitare de Viteză"
 msgid "Pause"
 msgstr "Pauză"
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr "min"
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] "%d minut"
+msgstr[1] "%d minute"
+msgstr[2] "%d de minute"
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py,
@@ -998,6 +1000,27 @@ msgstr "Actualizare Disponibilă!"
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr "Eșuare la încărcarea fișierului: %s"
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d zi"
+msgstr[1] "%d zile"
+msgstr[2] "%d de zile"
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d oră"
+msgstr[1] "%d ore"
+msgstr[2] "%d de ore"
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] "%d secundă"
+msgstr[1] "%d secunde"
+msgstr[2] "%d de secunde"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -2093,20 +2116,15 @@ msgstr "Scăzută"
 msgid "hour"
 msgstr "oră"
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
-msgstr "ore"
+msgid "min"
+msgstr "min"
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
 msgstr "minute"
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
-msgstr "sec"
 
 #. Multiple seconds
 #: sabnzbd/skintext.py

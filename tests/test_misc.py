@@ -61,6 +61,7 @@ def reset_language(monkeypatch):
     monkeypatch.setattr(lang, "_DOMAIN", lang._DOMAIN)
     monkeypatch.setattr(lang, "_LOCALEDIR", lang._LOCALEDIR)
     monkeypatch.setitem(builtins.__dict__, "T", builtins.__dict__.get("T"))
+    monkeypatch.setitem(builtins.__dict__, "TN", builtins.__dict__.get("TN"))
     monkeypatch.setitem(builtins.__dict__, "TT", builtins.__dict__.get("TT"))
     yield
     # Reset to the default (English) translators regardless of what the test selected
@@ -455,10 +456,19 @@ class TestMisc:
         lang.set_language("de")
         assert "1 Sekunde" == misc.format_time_string(1)
         assert "10 Sekunden" == misc.format_time_string(10)
-        assert "1 Minuten" == misc.format_time_string(60)
-        assert "1 Stunde 1 Minuten 1 Sekunde" == misc.format_time_string(60 * 60 + 60 + 1)
+        assert "1 Minute" == misc.format_time_string(60)
+        assert "1 Stunde 1 Minute 1 Sekunde" == misc.format_time_string(60 * 60 + 60 + 1)
         assert "1 Tag 59 Sekunden" == misc.format_time_string(86400 + 59)
         assert "2 Tage 2 Stunden 2 Sekunden" == misc.format_time_string(2 * 86400 + 2 * 60 * 60 + 2)
+
+        # Languages with more than one plural form
+        for language, hours in {
+            "cs": ("1 hodina", "2 hodiny", "5 hodin"),
+            "pl": ("1 godzina", "2 godziny", "5 godzin"),
+            "ru": ("1 час", "2 часа", "5 часов"),
+        }.items():
+            lang.set_language(language)
+            assert hours == tuple(misc.format_time_string(hour * 3600) for hour in (1, 2, 5)), language
 
     def test_format_time_left(self):
         assert "0:00:00" == misc.format_time_left(0)

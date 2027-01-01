@@ -1108,36 +1108,19 @@ def loadavg() -> str:
 
 def format_time_string(seconds: float) -> str:
     """Return a formatted and translated time string"""
+    minutes, seconds = divmod(max(int_conv(seconds), 0), 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
 
-    def unit(single, n):
-        # Seconds and minutes are special due to historical reasons
-        if single == "minute" or (single == "second" and n == 1):
-            single = single[:3]
-        if n == 1:
-            return T(single)
-        return T(single + "s")
-
-    # Format the string, size by size
-    seconds = int_conv(seconds)
     completestr = []
-    days = seconds // 86400
-    if days >= 1:
-        completestr.append("%s %s" % (days, unit("day", days)))
-        seconds -= days * 86400
-    hours = seconds // 3600
-    if hours >= 1:
-        completestr.append("%s %s" % (hours, unit("hour", hours)))
-        seconds -= hours * 3600
-    minutes = seconds // 60
-    if minutes >= 1:
-        completestr.append("%s %s" % (minutes, unit("minute", minutes)))
-        seconds -= minutes * 60
-    if seconds > 0:
-        completestr.append("%s %s" % (seconds, unit("second", seconds)))
-
-    # Zero or invalid integer
-    if not completestr:
-        completestr.append("0 %s" % unit("second", 0))
+    if days:
+        completestr.append(TN("%d day", "%d days", days) % days)
+    if hours:
+        completestr.append(TN("%d hour", "%d hours", hours) % hours)
+    if minutes:
+        completestr.append(TN("%d min", "%d mins", minutes) % minutes)
+    if seconds or not completestr:
+        completestr.append(TN("%d sec", "%d seconds", seconds) % seconds)
 
     return " ".join(completestr)
 

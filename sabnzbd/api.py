@@ -71,6 +71,7 @@ from sabnzbd.misc import (
     calc_age,
     opts_to_pp,
     format_time_left,
+    format_time_string,
     is_none,
     history_updated,
     request_repair,
@@ -2058,6 +2059,7 @@ def build_header(
         if trans_functions:
             header["T"] = Ttemplate
             header["Tspec"] = Tspec
+            header["format_time"] = format_time_string
             header["url"] = url_for
 
         header["uptime"] = calc_age(sabnzbd.START)

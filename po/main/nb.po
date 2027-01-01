@@ -886,10 +886,11 @@ msgstr "Hastighetsbegrensning"
 msgid "Pause"
 msgstr "Stans midlertidig"
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr "minutt"
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] "%d minutt"
+msgstr[1] "%d minutter"
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py,
@@ -977,6 +978,24 @@ msgstr "Oppdatering tilgjengelig"
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr ""
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d dag"
+msgstr[1] "%d dager"
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d time"
+msgstr[1] "%d timer"
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] "%d sekund"
+msgstr[1] "%d sekunder"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -2063,20 +2082,15 @@ msgstr "Lav"
 msgid "hour"
 msgstr "time"
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
-msgstr "timer"
+msgid "min"
+msgstr "minutt"
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
 msgstr "minutter"
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
-msgstr "sekund"
 
 #. Multiple seconds
 #: sabnzbd/skintext.py

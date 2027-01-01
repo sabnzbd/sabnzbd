@@ -19,7 +19,13 @@
 tests.test_lang - Test stuff in sabnzbd/lang.py
 """
 
+import os
+
+from sabnzbd import lang
 from sabnzbd.lang import is_rtl
+from tests.testhelper import SAB_BASE_DIR
+
+ROOT_DIR = os.path.dirname(SAB_BASE_DIR)
 
 
 def test_is_rtl():
@@ -30,3 +36,26 @@ def test_is_rtl():
     # edge cases
     assert not is_rtl("blabla")
     assert not is_rtl(None)
+
+
+def test_list_languages(monkeypatch, tmp_path):
+    monkeypatch.setattr(lang, "_DOMAIN", "SABnzbd")
+    monkeypatch.setattr(lang, "_LOCALEDIR", str(tmp_path))
+    assert lang.list_languages() == [("en", "English")]
+
+    # Only languages with a compiled translation are listed
+    for code in ("pt_BR", "cs", "nl"):
+        (tmp_path / code / "LC_MESSAGES").mkdir(parents=True)
+    for code in ("pt_BR", "cs"):
+        (tmp_path / code / "LC_MESSAGES" / "SABnzbd.mo").touch()
+    assert lang.list_languages() == [("cs", "Čeština"), ("en", "English"), ("pt_BR", "Português Brasileiro")]
+
+
+def test_translations_are_available():
+    """Every translation needs a name and, except for English, the dates of moment.js"""
+    translations = {name.removesuffix(".po") for name in os.listdir(f"{ROOT_DIR}/po/main") if name.endswith(".po")}
+    assert translations == set(lang.LANGUAGES)
+
+    moment_dir = f"{ROOT_DIR}/interfaces/Glitter/templates/static/javascripts/momentjs_locale"
+    moment_locales = {name.removesuffix(".js") for name in os.listdir(moment_dir)}
+    assert {code.replace("_", "-").lower() for code in translations - {"en"}} == moment_locales

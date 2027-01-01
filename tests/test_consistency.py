@@ -69,7 +69,7 @@ class TestSkintext:
                     combined_files = combined_files + data
 
         # Items to ignore, we might use them in the future!
-        to_ignore = ("sch-", "hours", "removeNZB", "purgeNZBs", "purgeQueue", "menu-home")
+        to_ignore = ("sch-", "removeNZB", "purgeNZBs", "purgeQueue", "menu-home")
 
         # Search for translation function
         not_found = []

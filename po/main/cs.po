@@ -933,10 +933,13 @@ msgstr "Omezit rychlost"
 msgid "Pause"
 msgstr "Pozastavit"
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr "minuta"
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] "%d minuta"
+msgstr[1] "%d minuty"
+msgstr[2] "%d minuty"
+msgstr[3] "%d minut"
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py,
@@ -1026,6 +1029,30 @@ msgstr "Dostupná aktualizace!"
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr "Nezdařilo se nahrát soubor: %s"
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d den"
+msgstr[1] "%d dny"
+msgstr[2] "%d dne"
+msgstr[3] "%d dní"
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d hodina"
+msgstr[1] "%d hodiny"
+msgstr[2] "%d hodiny"
+msgstr[3] "%d hodin"
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] "%d sekunda"
+msgstr[1] "%d sekundy"
+msgstr[2] "%d sekundy"
+msgstr[3] "%d sekund"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -2127,20 +2154,15 @@ msgstr "Nízká"
 msgid "hour"
 msgstr "hodina"
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
-msgstr "hodin"
+msgid "min"
+msgstr "minuta"
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
 msgstr "minut"
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
-msgstr "sekunda"
 
 #. Multiple seconds
 #: sabnzbd/skintext.py

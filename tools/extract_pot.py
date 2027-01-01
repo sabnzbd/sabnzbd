@@ -54,7 +54,7 @@ EMAIL_DIR = "email"
 DOMAIN = "SABnzbd"
 DOMAIN_EMAIL = "SABemail"
 DOMAIN_NSIS = "SABnsis"
-PARMS = "-d %s -p %s -w500 -k T -k TT -o %s.pot.tmp" % (DOMAIN, PO_DIR, DOMAIN)
+PARMS = "-d %s -p %s -w500 -k T -k TT -k TN:1,2 -o %s.pot.tmp" % (DOMAIN, PO_DIR, DOMAIN)
 FILES = "SABnzbd.py sabnzbd/*.py sabnzbd/*/*.py"
 
 FILE_CACHE = {}

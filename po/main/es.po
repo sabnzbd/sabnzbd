@@ -949,10 +949,12 @@ msgstr "Limitar Velocidad"
 msgid "Pause"
 msgstr "Pausar"
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr "mín"
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] "%d min"
+msgstr[1] "%d min"
+msgstr[2] "%d min"
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py,
@@ -1042,6 +1044,27 @@ msgstr "¡Actualización Disponible!"
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr "Error al subir archivo: %s"
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d día"
+msgstr[1] "%d días"
+msgstr[2] "%d días"
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d hora"
+msgstr[1] "%d horas"
+msgstr[2] "%d horas"
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] "%d segundo"
+msgstr[1] "%d segundos"
+msgstr[2] "%d segundos"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -2160,20 +2183,15 @@ msgstr "Baja"
 msgid "hour"
 msgstr "hora"
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
-msgstr "horas"
+msgid "min"
+msgstr "min"
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
 msgstr "mins"
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
-msgstr "seg"
 
 #. Multiple seconds
 #: sabnzbd/skintext.py

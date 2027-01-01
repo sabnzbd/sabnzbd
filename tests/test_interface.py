@@ -653,6 +653,21 @@ class TestGeneralConfigSave:
         assert render.call_args.kwargs["search_list"]["username"] == "user"
 
 
+class TestWizardLanguages:
+    def test_missing_language_files(self, monkeypatch):
+        """The wizard explains what to do when only English is available"""
+        header = {name: lambda *args, **kwargs: "" for name in ("T", "url")}
+        header |= dict.fromkeys(("active_lang", "color_scheme", "csrf_token", "cache_buster", "version"), "")
+        monkeypatch.setattr(sabnzbd, "WIZARD_DIR", os.path.abspath("interfaces/wizard"))
+        monkeypatch.setattr(interface, "build_header", lambda webdir, request: {"webdir": webdir, **header})
+
+        for languages, hint in (([("en", "English")], True), ([("en", "English"), ("nl", "Nederlands")], False)):
+            monkeypatch.setattr(interface, "list_languages", lambda: languages)
+            page = interface.wizard_index(mock_request()).body.decode()
+            assert 'value="en"' in page
+            assert ("No language files detected" in page) is hint, languages
+
+
 class TestThreadedServerHttpSockets:
     def test_http_sockets_served_without_tls(self, tmp_path):
         """One server can serve HTTPS and plain HTTP side by side, each request seeing its own scheme"""

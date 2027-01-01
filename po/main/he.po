@@ -905,10 +905,12 @@ msgstr "הגבל מהירות"
 msgid "Pause"
 msgstr "השהה"
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr "דקה"
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] "%d דקה"
+msgstr[1] "%d דקות"
+msgstr[2] "%d דקות"
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py,
@@ -997,6 +999,27 @@ msgstr "עדכון זמין!"
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr "כישלון בהעלאת קובץ: %s"
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] "%d יום"
+msgstr[1] "%d ימים"
+msgstr[2] "%d ימים"
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] "%d שעה"
+msgstr[1] "%d שעות"
+msgstr[2] "%d שעות"
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] "%d שניה"
+msgstr[1] "%d שניות"
+msgstr[2] "%d שניות"
 
 #. Error message
 #: sabnzbd/misc.py
@@ -2090,20 +2113,15 @@ msgstr "נמוכה"
 msgid "hour"
 msgstr "שעה"
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
-msgstr "שעות"
+msgid "min"
+msgstr "דקה"
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
 msgstr "דקות"
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
-msgstr "שניה"
 
 #. Multiple seconds
 #: sabnzbd/skintext.py

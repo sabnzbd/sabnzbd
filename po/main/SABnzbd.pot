@@ -809,10 +809,11 @@ msgstr ""
 msgid "Pause"
 msgstr ""
 
-#. One minute
-#: sabnzbd/macosmenu.py, sabnzbd/skintext.py
-msgid "min"
-msgstr ""
+#: sabnzbd/macosmenu.py, sabnzbd/misc.py
+msgid "%d min"
+msgid_plural "%d mins"
+msgstr[0] ""
+msgstr[1] ""
 
 #. Notification - Resume downloading - Config->Scheduling
 #: sabnzbd/macosmenu.py, sabnzbd/notifier.py, sabnzbd/sabtraylinux.py, sabnzbd/sabtraywin.py, sabnzbd/skintext.py
@@ -897,6 +898,24 @@ msgstr ""
 #: sabnzbd/misc.py, sabnzbd/skintext.py
 msgid "Failed to upload file: %s"
 msgstr ""
+
+#: sabnzbd/misc.py
+msgid "%d day"
+msgid_plural "%d days"
+msgstr[0] ""
+msgstr[1] ""
+
+#: sabnzbd/misc.py
+msgid "%d hour"
+msgid_plural "%d hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#: sabnzbd/misc.py
+msgid "%d sec"
+msgid_plural "%d seconds"
+msgstr[0] ""
+msgstr[1] ""
 
 #. Error message
 #: sabnzbd/misc.py
@@ -1956,19 +1975,14 @@ msgstr ""
 msgid "hour"
 msgstr ""
 
-#. Multiple hours
+#. One minute
 #: sabnzbd/skintext.py
-msgid "hours"
+msgid "min"
 msgstr ""
 
 #. Multiple minutes
 #: sabnzbd/skintext.py
 msgid "mins"
-msgstr ""
-
-#. One second
-#: sabnzbd/skintext.py
-msgid "sec"
 msgstr ""
 
 #. Multiple seconds
