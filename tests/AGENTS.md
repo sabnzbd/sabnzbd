@@ -24,8 +24,8 @@ right assert, and restore the code. Do this for every test that you add or chang
 
 ## Structure
 
-- Fixtures are in `conftest.py`, other helpers in `testhelper.py`. The `config`, `platform` and `fake_fs` markers set up
-  the configuration, operating system and filesystem.
+- Shared fixtures are in `conftest.py`, other shared helpers in `testhelper.py`. The `config`, `platform` and `fake_fs`
+  markers set up the configuration, operating system and filesystem.
 - Write files to `tmp_path` and copy test data there first, so the repository stays unchanged.
-- Keep helpers that only one file uses in that file.
+- Keep fixtures and helpers that only one file uses in that file.
 - Random values are repeatable: run again with the `TEST_SEED` that pytest shows at the start.

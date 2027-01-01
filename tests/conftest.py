@@ -71,6 +71,12 @@ def pytest_collectstart(collector):
     random.seed(TEST_SEED + collector.nodeid)
 
 
+@pytest.fixture(scope="class", autouse=True)
+def seed_random_class(request):
+    """For the fixtures that are shared by a class"""
+    random.seed(TEST_SEED + request.node.nodeid)
+
+
 @pytest.fixture(autouse=True)
 def seed_random(request):
     """Random values do not depend on which other tests ran before"""

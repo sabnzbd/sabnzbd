@@ -65,6 +65,26 @@ class TestOptions:
         assert test_option.keyword in config.CONFIG.database[test_option.section]
         assert config.CONFIG.database[test_option.section][test_option.keyword] == test_option
 
+    def test_option_list(self):
+        option = config.OptionList(self.test_section, self.test_keyword)
+        for value, expected in (
+            ("http://a.test http://b.test", ["http://a.test", "http://b.test"]),
+            ("a b, c", ["a b", "c"]),
+            ('"a, b" c', ['"a, b"', "c"]),
+            (["a b"], ["a b"]),
+        ):
+            option.set(value)
+            assert option() == expected, value
+
+    def test_sort_type_is_a_number(self):
+        """Also if it was read from the INI file"""
+        assert config.ConfigSorter("sorter", {"sort_type": ["1", "3"]}).get_dict()["sort_type"] == [1, 3]
+
+    def test_option_dir_without_a_value(self, tmp_path):
+        option = config.OptionDir(self.test_section, self.test_keyword, str(tmp_path))
+        assert option.set(None, create=True) is None
+        assert option() == str(tmp_path)
+
     def test_non_public(self):
         test_option = config.Option(self.test_section, self.test_keyword, public=True)
         assert test_option.get_dict() == {self.test_keyword: None}
@@ -137,14 +157,15 @@ class TestConfig:
 
         restored = self.read_files(admin_dir)
         # Saved again after the restore, so not the same as in the backup
-        for ini_file in (DEF_INI_FILE, DEF_INI_FILE + ".bak"):
-            restored.pop(ini_file, None)
+        restored_ini = restored.pop(DEF_INI_FILE).decode()
+        restored.pop(DEF_INI_FILE + ".bak", None)
         del expected[DEF_INI_FILE]
         assert restored == expected
         for basename, setting in CONFIG_BACKUP_HTTPS.items():
             if basename in must_haves:
                 # Points to the restored file
                 assert getattr(sabnzbd.cfg, setting)() == basename
+                assert f"\n{setting} = {basename}\n" in restored_ini.replace("\r\n", "\n")
 
         for setting, value in settings.items():
             getattr(sabnzbd.cfg, setting).set(value)
@@ -168,6 +189,17 @@ class TestConfig:
         config.restore_config_backup(self.create_zip({DEF_INI_FILE: backup_ini, BYTES_FILE_NAME: "totals"}))
         assert sabnzbd.cfg.cache_limit() == "456M"
         assert not os.path.exists(os.path.join(admin_dir, BYTES_FILE_NAME))
+
+    def test_only_save_changes(self, tmp_path):
+        ini_path = tmp_path / DEF_INI_FILE
+        # Nothing was read yet, so there is nowhere to save
+        assert not config.save_config(force=True)
+        config.read_config(str(ini_path))
+        original = ini_path.read_bytes()
+        assert config.save_config()
+        assert ini_path.read_bytes() == original
+        assert config.save_config(force=True)
+        assert ini_path.read_bytes() != original
 
     def test_settings_survive_a_failed_save(self, tmp_path, monkeypatch):
         """For example when the disk is full"""

@@ -893,12 +893,13 @@ def test_remove_all(tmp_path):
         ("keep the folder", {"keep_folder": True, "recursive": True}, ["job"]),
         # Only removes the folder if nothing is left in it
         ("only files", {}, ["job", "job/sub", "job/sub/.hidden", "job/sub/two.nfo"]),
+        ("only files in a subfolder", {"folder": "job/sub"}, ["job", "job/.hidden", "job/one.nfo"]),
         ("pattern", {"pattern": "*.nfo"}, ["job", "job/.hidden", "job/sub", "job/sub/.hidden", "job/sub/two.nfo"]),
     ):
         base = tmp_path / case
         for name in ("one.nfo", ".hidden", "sub/two.nfo", "sub/.hidden"):
             create_file(str(base / "job" / name))
-        filesystem.remove_all(str(base / "job"), **arguments)
+        filesystem.remove_all(str(base / arguments.pop("folder", "job")), **arguments)
         assert sorted(path.relative_to(base).as_posix() for path in base.rglob("*")) == expected, case
 
 
