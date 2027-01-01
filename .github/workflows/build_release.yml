@@ -15,8 +15,7 @@ concurrency:
 env:
   # Setting PYTHONNODEBUGRANGES reduces binary size
   PYTHONNODEBUGRANGES: 1
-  # For macOS we download the official Python, because the GitHub one only support newer macOS 11+ versions
-  # We also use the specific pin for Windows release, so Renovate can update it all at once
+  # Use a specific version for the Windows and macOS release, so Renovate can update it all at once
   PYTHON_VERSION: "3.15.3"
 
 jobs:
@@ -130,26 +129,12 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Set up Python
-      # Only use this for the caching of pip packages!
+      # On macOS this is the official universal2 version of python.org
       uses: actions/setup-python@v7
       with:
-        python-version: "3.15"
+        python-version: ${{ env.PYTHON_VERSION }}
         cache: pip
         cache-dependency-path: "**/requirements.txt"
-    - name: Cache Python download
-      id: cache-python-download
-      uses: actions/cache@v6
-      with:
-        path: ~/python.pkg
-        key: cache-macOS-Python-${{ env.PYTHON_VERSION }}
-    - name: Get Python from python.org
-      if: steps.cache-python-download.outputs.cache-hit != 'true'
-      run: curl -fsSL --retry 3 https://www.python.org/ftp/python/${PYTHON_VERSION}/python-${PYTHON_VERSION}-macos11.pkg -o ~/python.pkg
-    - name: Install Python
-      run: |
-        set -o pipefail
-        pkgutil --check-signature ~/python.pkg | grep "Developer ID Installer: Python Software Foundation"
-        sudo installer -pkg ~/python.pkg -target /
     - name: Install Python dependencies
       # We have to manually compile some modules as they don't automatically fetch universal2 binaries
       run: |
